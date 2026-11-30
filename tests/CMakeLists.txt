@@ -65,7 +65,7 @@ gtest_discover_tests(lumora_tests DISCOVERY_TIMEOUT 30)
 
 if(LUMORA_BUILD_APP)
     # UI integration tests: real Hub/Editor widgets on Qt's offscreen platform, isolated config dir.
-    add_executable(lumora_ui_tests UiTestMain.cpp EditorUiTests.cpp GizmoTests.cpp HubUiTests.cpp CollabTests.cpp ScriptTests.cpp GraphEditorTests.cpp StbWriteImpl.cpp ${CMAKE_SOURCE_DIR}/application/common/resources.qrc)
+    add_executable(lumora_ui_tests UiTestMain.cpp EditorUiTests.cpp GizmoTests.cpp HubUiTests.cpp CollabTests.cpp DiscordPresenceTests.cpp ScriptTests.cpp GraphEditorTests.cpp StbWriteImpl.cpp ${CMAKE_SOURCE_DIR}/application/common/resources.qrc)
     set_target_properties(lumora_ui_tests PROPERTIES AUTORCC ON)
     target_link_libraries(lumora_ui_tests PRIVATE lumora_shell lumora_collab stb GTest::gtest lumora_compile_options)
     gtest_discover_tests(lumora_ui_tests DISCOVERY_TIMEOUT 30

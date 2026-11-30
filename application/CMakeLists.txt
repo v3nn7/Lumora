@@ -32,8 +32,14 @@ lumora_qt_module(appcommon
         common/WaylandPointerLock.cpp
         common/ScriptBuilder.cpp
         common/GameExporter.cpp
+        common/DiscordPresence.cpp
         common/resources.qrc
-    DEPS lumora_project lumora_renderer lumora_runtime lumora_cli Qt6::Widgets Qt6::Svg)
+    DEPS lumora_project lumora_renderer lumora_runtime lumora_cli Qt6::Widgets Qt6::Svg Qt6::Network)
+# Discord Rich Presence reports as this Discord application (Developer Portal > Application ID; it
+# is public, not a secret). Empty: the feature is off unless LUMORA_DISCORD_APPLICATION_ID is set
+# in the environment.
+set(LUMORA_DISCORD_APPLICATION_ID "" CACHE STRING "Discord application id for Rich Presence (empty = off)")
+target_compile_definitions(lumora_appcommon PRIVATE LUMORA_DISCORD_APPLICATION_ID="${LUMORA_DISCORD_APPLICATION_ID}")
 # Development builds find the scripting SDK headers in the source tree; packages ship them in include/.
 target_compile_definitions(lumora_appcommon PRIVATE LUMORA_SDK_INCLUDE_DIR="${CMAKE_SOURCE_DIR}/sdk/include")
 if(LUMORA_WAYLAND_POINTER_LOCK)

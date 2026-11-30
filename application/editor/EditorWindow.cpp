@@ -1,6 +1,8 @@
 #include "editor/EditorWindow.hpp"
 
 #include "common/AppContext.hpp"
+#include "common/DiscordPresence.hpp"
+#include "common/Preferences.hpp"
 #include "common/ProjectUi.hpp"
 #include "common/GameExporter.hpp"
 #include "common/ScriptBuilder.hpp"
@@ -263,9 +265,34 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
         setEditScene(createTemplateScene(ProjectTemplate::Empty), defaultScene);
         ctx_.setDirty(true);
     }
+    // Discord Rich Presence, as chosen in Hub > Settings (needs a build with a Discord application id).
+    const auto discordMode = app::Preferences::load().discordActivity;
+    const QString discordApplication = app::discord::applicationId();
+    if (discordMode != app::Preferences::DiscordActivity::Off && !discordApplication.isEmpty()) {
+        discord_ = std::make_unique<app::DiscordPresence>(discordApplication);
+        discordDetails_ = discordMode == app::Preferences::DiscordActivity::WithProject ? QString::fromStdString(project_.name())
+                                                                                        : tr("Making a game");
+        discord_->connectNow();
+    }
     updatePlayState();
     updateSessionUi();
     log::info("Editor", "opened project '{}'", project_.name());
+}
+
+void EditorWindow::updateDiscordActivity() {
+    if (discord_ == nullptr) return;
+    app::discord::Activity activity;
+    activity.details = discordDetails_;
+    if (simulation_ != nullptr) {
+        activity.state = paused_ ? tr("Playtesting (paused)") : tr("Playtesting");
+    } else {
+        activity.state = collabServer_ != nullptr || collabClient_ != nullptr ? tr("Editing together") : tr("Editing");
+    }
+    activity.started = openedAt_;
+    activity.largeText = QStringLiteral("%1 %2").arg(QString::fromLatin1(version::kEngineName), QString::fromLatin1(version::kString));
+    activity.buttonLabel = tr("Visit website");
+    activity.buttonUrl = QStringLiteral("https://lumoraengine.xyz");
+    discord_->setActivity(activity);
 }
 
 EditorWindow::~EditorWindow() {
@@ -1743,6 +1770,7 @@ void EditorWindow::updatePlayState() {
         undo_->setEnabled(ctx_.undoStack().canUndo());
         redo_->setEnabled(ctx_.undoStack().canRedo());
     }
+    updateDiscordActivity();
 }
 
 bool EditorWindow::handleShortcut(int key, Qt::KeyboardModifiers mods) {
@@ -1968,6 +1996,7 @@ void EditorWindow::updateSessionUi() {
     } else {
         statusCollab_->hide();
     }
+    updateDiscordActivity();
 }
 
 void EditorWindow::updateRemoteMarkers() {

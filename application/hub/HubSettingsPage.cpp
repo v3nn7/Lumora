@@ -24,6 +24,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <format>
 
 namespace lumora::app {
@@ -111,6 +112,13 @@ HubSettingsPage::HubSettingsPage(AppContext& app, QWidget* parent)
     // Editor
     QFormLayout* editor = nullptr;
     layout->addWidget(card(tr("Editor"), tr("Window layout is remembered between sessions."), editor));
+    discord_ = new QComboBox;
+    discord_->addItem(tr("Off"));
+    discord_->addItem(tr("Lumora only"));
+    discord_->addItem(tr("Lumora and the project's name"));
+    discord_->setToolTip(tr("Shows on your Discord profile that you are working in Lumora, while Discord runs on this computer.\n"
+                            "Takes effect the next time a project opens."));
+    editor->addRow(tr("Discord activity"), discord_);
     auto* resetLayout = new QPushButton(tr("Reset editor window layout"));
     editor->addRow(QString(), resetLayout);
 
@@ -124,6 +132,7 @@ HubSettingsPage::HubSettingsPage(AppContext& app, QWidget* parent)
     backend_->setCurrentIndex(std::max(backend_->findData(prefs_.backend), 0));
     vsync_->setChecked(prefs_.vsync);
     location_->setText(prefs_.projectsDirectory);
+    discord_->setCurrentIndex(static_cast<int>(prefs_.discordActivity));
     loading_ = false;
 
     connect(backend_, &QComboBox::currentIndexChanged, this, &HubSettingsPage::commit);
@@ -131,6 +140,7 @@ HubSettingsPage::HubSettingsPage(AppContext& app, QWidget* parent)
     connect(validation_, &QComboBox::currentIndexChanged, this, &HubSettingsPage::commit);
     connect(vsync_, &QCheckBox::toggled, this, &HubSettingsPage::commit);
     connect(location_, &QLineEdit::editingFinished, this, &HubSettingsPage::commit);
+    connect(discord_, &QComboBox::currentIndexChanged, this, &HubSettingsPage::commit);
     connect(browse, &QPushButton::clicked, this, [this] {
         const QString dir = QFileDialog::getExistingDirectory(this, tr("Default project location"),
                                                               prefs_.effectiveProjectsDirectory());
@@ -208,6 +218,7 @@ void HubSettingsPage::commit() {
     prefs_.validation = static_cast<Preferences::Validation>(validation_->currentIndex());
     prefs_.vsync = vsync_->isChecked();
     prefs_.projectsDirectory = location_->text().trimmed();
+    prefs_.discordActivity = static_cast<Preferences::DiscordActivity>(std::clamp(discord_->currentIndex(), 0, 2));
     prefs_.save();
     const bool restart = before.backend != prefs_.backend || before.gpuIndex != prefs_.gpuIndex || before.validation != prefs_.validation ||
                          before.vsync != prefs_.vsync;

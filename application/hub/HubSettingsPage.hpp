@@ -38,6 +38,7 @@ private:
     QComboBox* gpu_ = nullptr;
     QComboBox* validation_ = nullptr;
     QCheckBox* vsync_ = nullptr;
+    QComboBox* discord_ = nullptr;
     QLineEdit* location_ = nullptr;
     QLabel* status_ = nullptr;
     QLabel* activeGpu_ = nullptr;

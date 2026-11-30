@@ -8,6 +8,7 @@
 #             R2_BUCKET          lumora
 #             LUMORA_RELEASE_PUBLIC_KEY                from keygen (baked into the Hub)
 #             LUMORA_RELEASE_FEED                      https://<public url>/editor/manifest.json
+#             LUMORA_DISCORD_APPLICATION_ID            Discord Developer Portal > Application ID (Rich Presence)
 #
 # Release: set VERSION in CMakeLists.txt, commit, then push a tag. The tag's suffix picks the channel:
 #   v0.2.0          stable          v0.2.0-beta.1 / v0.2.0-rc.1   beta          v0.2.0-alpha.3   alpha
@@ -170,6 +171,7 @@ jobs:
         env:
           PUBLIC_KEY: ${{ vars.LUMORA_RELEASE_PUBLIC_KEY }}
           FEED: ${{ vars.LUMORA_RELEASE_FEED }}
+          DISCORD_APPLICATION_ID: ${{ vars.LUMORA_DISCORD_APPLICATION_ID }}  # Rich Presence (empty = off)
         run: |
           launcher=ccache
           compilers=()
@@ -178,6 +180,7 @@ jobs:
           compilers+=(-DCMAKE_C_COMPILER_LAUNCHER=$launcher -DCMAKE_CXX_COMPILER_LAUNCHER=$launcher)
           cmake --preset release "${compilers[@]}" -DLUMORA_RELEASE_PUBLIC_KEY="$PUBLIC_KEY" \
             -DLUMORA_VERSION_SUFFIX="${{ steps.version.outputs.suffix }}" \
+            -DLUMORA_DISCORD_APPLICATION_ID="$DISCORD_APPLICATION_ID" \
             ${FEED:+-DLUMORA_RELEASE_FEED="$FEED"}
 
       - name: Build

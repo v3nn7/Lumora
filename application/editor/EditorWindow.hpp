@@ -7,6 +7,7 @@
 #include "project/Project.hpp"
 #include "renderer/Renderer.hpp"
 
+#include <QDateTime>
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QImage>
@@ -33,6 +34,7 @@ class Simulation;
 
 namespace lumora::app {
 class AppContext;
+class DiscordPresence;
 class ScriptBuilder;
 class VulkanViewport;
 }
@@ -161,6 +163,7 @@ private:
 
     void updatePlayState();
     void updateTitle();
+    void updateDiscordActivity();  // Rich Presence: project, editing or playtesting
     bool handleShortcut(int key, Qt::KeyboardModifiers modifiers);
     void beginSession(bool hosting, const QString& publicAddress, const nlohmann::json& scene, quint64 seq);
     void retireClient();
@@ -188,6 +191,10 @@ private:
     std::unique_ptr<Simulation> simulation_;
     // Gameplay scripts: Scripts/*.cpp built into the game library, reloaded when they change.
     std::unique_ptr<app::ScriptBuilder> scripts_;
+    // Discord Rich Presence (null when off in Hub > Settings or the build has no application id).
+    std::unique_ptr<app::DiscordPresence> discord_;
+    QDateTime openedAt_ = QDateTime::currentDateTimeUtc();
+    QString discordDetails_;  // first line: the project's name, or a neutral text
     std::shared_ptr<ScriptModule> gameModule_;
     bool paused_ = false;
     QString scenePath_;

@@ -17,6 +17,8 @@ Preferences Preferences::load() {
     p.vsync = s.value(QStringLiteral("preferences/vsync"), true).toBool();
     p.backend = s.value(QStringLiteral("preferences/backend"), QStringLiteral("vulkan")).toString();
     p.projectsDirectory = s.value(QStringLiteral("preferences/projectsDirectory")).toString();
+    const int discord = s.value(QStringLiteral("preferences/discordActivity"), static_cast<int>(DiscordActivity::WithProject)).toInt();
+    p.discordActivity = discord >= 0 && discord <= 2 ? static_cast<DiscordActivity>(discord) : DiscordActivity::WithProject;
     return p;
 }
 
@@ -27,6 +29,7 @@ void Preferences::save() const {
     s.setValue(QStringLiteral("preferences/vsync"), vsync);
     s.setValue(QStringLiteral("preferences/backend"), backend);
     s.setValue(QStringLiteral("preferences/projectsDirectory"), projectsDirectory);
+    s.setValue(QStringLiteral("preferences/discordActivity"), static_cast<int>(discordActivity));
 }
 
 void Preferences::applyTo(AppOptions& options) const {

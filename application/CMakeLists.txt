@@ -67,6 +67,10 @@ lumora_qt_module(collab
         collab/HostIdentity.cpp
     DEPS lumora_scene lumora_core Qt6::Network Qt6::Widgets)
 target_link_libraries(lumora_collab PRIVATE lumora_uecc lumora_monocypher)
+if(WIN32)
+    # Windows CNG: RSA host keys, which Qt's Schannel backend needs (HostIdentity.cpp).
+    target_link_libraries(lumora_collab PRIVATE bcrypt)
+endif()
 
 add_subdirectory(launcher)
 

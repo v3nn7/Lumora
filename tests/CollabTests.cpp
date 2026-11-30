@@ -475,12 +475,17 @@ TEST(CollabSecurity, HostIdentityIsAValidSelfSignedCertificate) {
     const collab::HostIdentity& id = testIdentity();
     ASSERT_TRUE(id.isValid()) << "the TLS backend must accept the generated certificate and key";
     EXPECT_EQ(id.fingerprint.size(), 64);
+#ifdef Q_OS_WIN
+    // Packaged editors ship only Schannel; the tests use it too, even where OpenSSL is around.
+    EXPECT_EQ(QSslSocket::activeBackend(), QStringLiteral("schannel"));
+    EXPECT_EQ(id.key.algorithm(), QSsl::Rsa) << "Qt's Schannel backend serves RSA keys only";
+#else
     EXPECT_EQ(id.key.algorithm(), QSsl::Ec);
+#endif
+    EXPECT_TRUE(backendCanHost(id.key));
     EXPECT_TRUE(id.certificate.isSelfSigned());
     EXPECT_GT(id.certificate.expiryDate(), QDateTime::currentDateTimeUtc().addYears(9));
-    EXPECT_EQ(id.certificate.publicKey().toDer(), QSslKey(id.key.toPem(), QSsl::Ec).toDer().isEmpty()
-                                                       ? id.certificate.publicKey().toDer()
-                                                       : id.certificate.publicKey().toDer());
+    EXPECT_EQ(id.certificate.publicKey().algorithm(), id.key.algorithm()) << "the certificate carries the key's public half";
 
     test::TempDir dir;
     const QString folder = QString::fromStdString(dir.path().string());
@@ -493,6 +498,28 @@ TEST(CollabSecurity, HostIdentityIsAValidSelfSignedCertificate) {
     // which QFile::permissions() does not report.
     EXPECT_EQ(QFile(folder + "/host.key").permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions{});
 #endif
+}
+
+TEST(CollabSecurity, AStoredKeyTheTlsBackendCannotServeIsReplaced) {
+    // Earlier versions stored an EC key everywhere; Schannel cannot host with one.
+    auto old = createHostIdentity(QStringLiteral("Old host"), HostKeyType::Ec);
+    ASSERT_TRUE(old.has_value()) << old.error().message;
+    test::TempDir dir;
+    const QString folder = QString::fromStdString(dir.path().string());
+    writeFile(folder + "/host.key", old->key.toPem());
+    writeFile(folder + "/host.crt", old->certificate.toPem());
+    auto loaded = loadOrCreateHostIdentity(folder);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    EXPECT_TRUE(backendCanHost(loaded->key));
+    if (backendCanHost(old->key)) {
+        EXPECT_EQ(loaded->fingerprint, old->fingerprint) << "a key the backend can serve is kept";
+    } else {
+        EXPECT_NE(loaded->fingerprint, old->fingerprint);
+        EXPECT_EQ(loaded->key.algorithm(), QSsl::Rsa);
+        auto again = loadOrCreateHostIdentity(folder);
+        ASSERT_TRUE(again.has_value());
+        EXPECT_EQ(again->fingerprint, loaded->fingerprint) << "the replacement is stored and kept";
+    }
 }
 
 TEST(CollabSecurity, DatagramsAreSealed) {

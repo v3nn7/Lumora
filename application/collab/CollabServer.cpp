@@ -82,10 +82,15 @@ Result<> CollabServer::start(const Options& options, const json& sceneDocument) 
     document_ = std::move(*scene);
     seq_ = 0;
 
+    useSystemTlsBackend();
     if (!QSslSocket::supportsSsl()) {
-        return makeError("TLS is not available: Qt's OpenSSL backend (or OpenSSL itself) is missing");
+        return makeError("TLS is not available: no TLS backend of Qt could be loaded");
     }
     if (!options.identity.isValid()) return makeError("the session needs a host certificate");
+    if (!backendCanHost(options.identity.key)) {
+        return makeError("the host certificate's key cannot be served by this system's TLS ({}): it needs an RSA key",
+                         QSslSocket::activeBackend().toStdString());
+    }
     tcp_ = std::make_unique<QSslServer>();
     QSslConfiguration tls = QSslConfiguration::defaultConfiguration();
     tls.setLocalCertificate(options.identity.certificate);

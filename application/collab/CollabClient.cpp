@@ -74,6 +74,7 @@ void CollabClient::connectTo(const Address& address, const QString& name, const 
     password_ = password;
     state_ = State::Connecting;
     reader_ = FrameReader{};
+    useSystemTlsBackend();
     socket_ = std::make_unique<QSslSocket>();
     socket_->setSocketOption(QAbstractSocket::LowDelayOption, 1);
     QSslConfiguration tls = socket_->sslConfiguration();

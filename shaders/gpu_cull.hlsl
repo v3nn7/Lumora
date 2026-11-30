@@ -165,14 +165,17 @@ uint instanceCountFor(CullInstance inst) {
     return inst.reserved > 0u ? inst.reserved : 1u;
 }
 
-void writeSlotIndirect(RWStructuredBuffer<DrawIndexedIndirectCommand> buf, uint slot, CullInstance inst, uint count) {
+// The per-slot draw of an instance (`count` copies; 0 = not drawn). Returned rather than written
+// into a buffer parameter: glslc's HLSL front end gives an RWStructuredBuffer passed to a function
+// a counter block without a layout, which the SPIR-V validator rejects.
+DrawIndexedIndirectCommand slotDraw(CullInstance inst, uint count) {
     DrawIndexedIndirectCommand cmd;
     cmd.indexCount = inst.indexCount;
     cmd.instanceCount = count;
     cmd.firstIndex = inst.firstIndex;
     cmd.vertexOffset = inst.vertexOffset;
     cmd.firstInstance = 0u;
-    buf[slot] = cmd;
+    return cmd;
 }
 
 void emitIndirectDraw(CullInstance inst) {
@@ -197,19 +200,19 @@ void CSPhase1(uint3 id : SV_DispatchThreadID) {
     const uint instCount = instanceCountFor(inst);
     if (!testFrustumAabb(inst)) {
         gVisibilityMask[idx] = CULL_VIS_CULLED;
-        writeSlotIndirect(gSlotIndirect, idx, inst, 0u);
-        writeSlotIndirect(gFinalSlotIndirect, idx, inst, 0u);
+        gSlotIndirect[idx] = slotDraw(inst, 0u);
+        gFinalSlotIndirect[idx] = slotDraw(inst, 0u);
         return;
     }
     if (!testHiZAabb(inst)) {
         gVisibilityMask[idx] = CULL_VIS_OCCLUDED;
-        writeSlotIndirect(gSlotIndirect, idx, inst, 0u);
-        writeSlotIndirect(gFinalSlotIndirect, idx, inst, 0u);
+        gSlotIndirect[idx] = slotDraw(inst, 0u);
+        gFinalSlotIndirect[idx] = slotDraw(inst, 0u);
         return;
     }
     gVisibilityMask[idx] = CULL_VIS_PHASE1;
-    writeSlotIndirect(gSlotIndirect, idx, inst, instCount);
-    writeSlotIndirect(gFinalSlotIndirect, idx, inst, instCount);
+    gSlotIndirect[idx] = slotDraw(inst, instCount);
+    gFinalSlotIndirect[idx] = slotDraw(inst, instCount);
     emitIndirectDraw(inst);
 }
 
@@ -221,23 +224,23 @@ void CSPhase2(uint3 id : SV_DispatchThreadID) {
     }
     const CullInstance inst = gCullInstances[idx];
     if (gVisibilityMask[idx] != CULL_VIS_OCCLUDED) {
-        writeSlotIndirect(gSlotIndirect, idx, inst, 0u);
+        gSlotIndirect[idx] = slotDraw(inst, 0u);
         return;
     }
     if (!testFrustumAabb(inst)) {
         gVisibilityMask[idx] = CULL_VIS_CULLED;
-        writeSlotIndirect(gSlotIndirect, idx, inst, 0u);
-        writeSlotIndirect(gFinalSlotIndirect, idx, inst, 0u);
+        gSlotIndirect[idx] = slotDraw(inst, 0u);
+        gFinalSlotIndirect[idx] = slotDraw(inst, 0u);
         return;
     }
     if (!testHiZAabb(inst)) {
-        writeSlotIndirect(gSlotIndirect, idx, inst, 0u);
-        writeSlotIndirect(gFinalSlotIndirect, idx, inst, 0u);
+        gSlotIndirect[idx] = slotDraw(inst, 0u);
+        gFinalSlotIndirect[idx] = slotDraw(inst, 0u);
         return;
     }
     const uint instCount = instanceCountFor(inst);
     gVisibilityMask[idx] = CULL_VIS_PHASE2;
-    writeSlotIndirect(gSlotIndirect, idx, inst, instCount);
-    writeSlotIndirect(gFinalSlotIndirect, idx, inst, instCount);
+    gSlotIndirect[idx] = slotDraw(inst, instCount);
+    gFinalSlotIndirect[idx] = slotDraw(inst, instCount);
     emitIndirectDraw(inst);
 }

@@ -10,6 +10,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QDialog>
+#include <QDir>
 #include <QDoubleSpinBox>
 #include <QDrag>
 #include <QFile>
@@ -848,6 +849,8 @@ GraphView::GraphView(QGraphicsScene* scene, GraphEditorPanel& panel) : QGraphics
     setRenderHint(QPainter::Antialiasing);
     setDragMode(QGraphicsView::RubberBandDrag);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+    setMouseTracking(true);
+    cursorThrottle_.start();
     setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
     setFocusPolicy(Qt::StrongFocus);
 }
@@ -870,6 +873,15 @@ void GraphView::mousePressEvent(QMouseEvent* event) {
 }
 
 void GraphView::mouseMoveEvent(QMouseEvent* event) {
+    if (!panel_.file().isEmpty() && (!cursorThrottle_.isValid() || cursorThrottle_.elapsed() >= 50)) {
+        cursorThrottle_.restart();
+        const QPointF sp = mapToScene(event->pos());
+        QString rel = QDir(panel_.root_).relativeFilePath(panel_.file());
+        rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        if (!rel.startsWith(QLatin1String(".."))) {
+            emit panel_.localCursorMoved(rel, qRound(sp.x()), qRound(sp.y()));
+        }
+    }
     if (panning_) {
         const QPoint delta = event->pos() - lastPan_;
         lastPan_ = event->pos();
@@ -1031,6 +1043,37 @@ void GraphView::drawBackground(QPainter* painter, const QRectF& rect) {
         painter->setPen(std::fmod(std::abs(y), step * 4) < 0.5 ? major : minor);
         painter->drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
     }
+}
+
+void GraphView::drawForeground(QPainter* painter, const QRectF&) {
+    const auto& cursors = panel_.remoteCursors();
+    if (cursors.empty()) return;
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    QFont f = painter->font();
+    f.setPointSizeF(8.5);
+    f.setBold(true);
+    painter->setFont(f);
+    const QFontMetrics fm(f);
+    for (const RemoteGraphCursor& rc : cursors) {
+        const QColor c = rc.color.isValid() ? rc.color : QColor(QStringLiteral("#4fb3ff"));
+        const QPointF tip = rc.pos;
+        const QPolygonF arrow({tip, tip + QPointF(0, 14), tip + QPointF(4, 10), tip + QPointF(10, 10)});
+        painter->setPen(QPen(QColor(0x10, 0x12, 0x16), 1.5));
+        painter->setBrush(c);
+        painter->drawPolygon(arrow);
+        const QRectF pill(tip.x() + 10.0, tip.y() + 10.0, fm.horizontalAdvance(rc.name) + 10.0, fm.height() + 4.0);
+        painter->setPen(Qt::NoPen);
+        painter->drawRoundedRect(pill, 4.0, 4.0);
+        painter->setPen(QColor(0x0b, 0x0d, 0x10));
+        painter->drawText(pill, Qt::AlignCenter, rc.name);
+    }
+    painter->restore();
+}
+
+void GraphEditorPanel::setRemoteCursors(std::vector<RemoteGraphCursor> cursors) {
+    remoteCursors_ = std::move(cursors);
+    if (view_ != nullptr && view_->viewport() != nullptr) view_->viewport()->update();
 }
 
 // ---- GraphEditorPanel ---------------------------------------------------------------------------
@@ -2266,6 +2309,7 @@ bool GraphEditorPanel::save() {
     f.write(text.data(), static_cast<qint64>(text.size()));
     f.close();
     setDirty(false);
+    emit graphSaved(file_);
     if (kind_ == GraphKind::Material) {
         emit materialSaved(file_);  // first: the scene (and the preview) re-read the file
         materialChanged();

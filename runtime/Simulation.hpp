@@ -115,6 +115,8 @@ public:
     bool reloadUi(const std::filesystem::path& file);
     /// Immediately hot-reloads a saved Luau (.luau/.lua) script in the running simulation.
     bool reloadScript(const std::filesystem::path& file);
+    /// Executes a Luau snippet inside the active simulation's Luau state (for live console/MCP).
+    bool runLua(const std::string& code, std::string& error);
 
 private:
     void runOscillators(float dt);

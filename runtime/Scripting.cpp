@@ -1187,4 +1187,9 @@ void ScriptRunner::restart() {
     created_ = false;
 }
 
+bool ScriptRunner::runLua(const std::string& code, std::string& error) {
+    if (!lua_) lua_ = std::make_unique<LuaHost>(&api_, context_.projectRoot);
+    return lua_->run(code, error);
+}
+
 } // namespace lumora

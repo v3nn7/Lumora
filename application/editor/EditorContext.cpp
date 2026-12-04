@@ -119,8 +119,26 @@ void EditorContext::applyPatch(const ScenePatch& patch) {
     if (auto applied = patch.applyTo(*scene_); !applied) {
         log::error("Editor", "scene change only partly applied: {}", applied.error().message);
     }
-    if (pruneSelection()) emit selectionChanged(selected_);
-    emit structureChanged();
+    const bool selectionPruned = pruneSelection();
+    if (selectionPruned) emit selectionChanged(selected_);
+    bool structural = !patch.removals.empty() || patch.name.has_value();
+    if (!structural) {
+        for (const nlohmann::json& rec : patch.upserts) {
+            if (rec.value("full", false) || rec.contains("name") || rec.contains("move") || rec.contains("added") ||
+                rec.contains("removed")) {
+                structural = true;
+                break;
+            }
+            if (const auto comps = rec.find("components"); comps != rec.end() && comps->is_object()) {
+                if (const auto mr = comps->find("MeshRenderer");
+                    mr != comps->end() && mr->is_object() && mr->contains("material")) {
+                    structural = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (structural) emit structureChanged();
     emit valuesChanged(nullptr);
 }
 

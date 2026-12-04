@@ -14,7 +14,7 @@ const char* kStyleSheet = R"(
 QWidget { color: #d7dae0; }
 QMainWindow, QDialog { background: #121316; }
 QMainWindow::separator { background: #121316; width: 4px; height: 4px; }
-QMainWindow::separator:hover { background: #4f8cff; }
+QMainWindow::separator:hover { background: #2c3340; }
 
 QDockWidget { titlebar-close-icon: none; titlebar-normal-icon: none; }
 QDockWidget::title {

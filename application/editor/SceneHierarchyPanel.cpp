@@ -10,6 +10,8 @@
 #include <QHeaderView>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPainter>
+#include <QPixmap>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -112,7 +114,10 @@ SceneHierarchyPanel::SceneHierarchyPanel(EditorContext& ctx, QWidget* parent) : 
 
     tree_ = new HierarchyTree;
     tree_->setHeaderHidden(true);
-    tree_->setColumnCount(1);
+    tree_->setColumnCount(2);
+    tree_->header()->setStretchLastSection(false);
+    tree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    tree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     tree_->setIndentation(14);
     tree_->setIconSize(QSize(15, 15));
     tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);  // Ctrl/Shift+click
@@ -171,8 +176,50 @@ void SceneHierarchyPanel::rebuild() {
         for (entt::entity root : scene->roots()) add(root, nullptr);
     }
     rebuilding_ = false;
+    applyRemoteBadges();
     applyFilter();
     syncSelection();
+}
+
+void SceneHierarchyPanel::setRemoteSelections(
+    const std::unordered_map<Uuid, std::vector<std::pair<QString, QColor>>>& remote) {
+    remoteSelections_ = remote;
+    applyRemoteBadges();
+}
+
+void SceneHierarchyPanel::applyRemoteBadges() {
+    rebuilding_ = true;
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+        QTreeWidgetItem* item = *it;
+        const Uuid id = itemUuid(item);
+        const auto found = remoteSelections_.find(id);
+        if (found == remoteSelections_.end() || found->second.empty()) {
+            item->setIcon(1, QIcon());
+            item->setText(1, QString());
+            item->setToolTip(0, QString());
+            item->setToolTip(1, QString());
+            continue;
+        }
+        const auto& users = found->second;
+        const int count = static_cast<int>(std::min<std::size_t>(users.size(), 4u));
+        QPixmap pm(count * 12 + 2, 12);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        QStringList names;
+        for (int i = 0; i < count; ++i) {
+            p.setPen(QPen(QColor(0x12, 0x13, 0x16), 1.0));
+            p.setBrush(users[static_cast<std::size_t>(i)].second);
+            p.drawEllipse(QRectF(i * 12 + 1.5, 1.5, 9.0, 9.0));
+        }
+        for (const auto& [name, col] : users) names << name;
+        const QString tip = tr("Selected by %1").arg(names.join(QStringLiteral(", ")));
+        item->setIcon(1, QIcon(pm));
+        item->setText(1, QString());
+        item->setToolTip(0, tip);
+        item->setToolTip(1, tip);
+    }
+    rebuilding_ = false;
 }
 
 void SceneHierarchyPanel::syncSelection() {

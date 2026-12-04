@@ -79,8 +79,8 @@ private:
 /// Rejects JSON nested deeper than `limit` before it reaches the (recursive) parser.
 [[nodiscard]] bool jsonNestingWithin(const QByteArray& text, int limit);
 
-/// Asset paths that may cross the network: relative to the project root, forward slashes,
-/// inside Content/, no "..", no empty or dot segments, no drive letters or backslashes.
+/// Asset and script paths that may cross the network: relative to the project root, forward slashes,
+/// inside Content/ or Scripts/, no "..", no empty or dot segments, no drive letters or backslashes.
 [[nodiscard]] bool isSafeAssetPath(const QString& path);
 
 /// Project-relative files an entity record (or every record of a scene document) refers to

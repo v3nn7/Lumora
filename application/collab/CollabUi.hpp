@@ -101,11 +101,19 @@ public:
     void detach(const QString& note = {});
     /// Resolves an entity uuid to a display name (what someone has selected).
     std::function<QString(const QString&)> entityName;
+    /// Updates the UI to reflect which participant's camera we are actively following (0 = none).
+    void setFollowingParticipant(int participantId);
 
 signals:
     void hostRequested();
     void joinRequested();
     void leaveRequested();
+    /// User double-clicked a remote participant to jump to their script or 3D camera.
+    void followParticipantRequested(int participantId);
+    /// User toggled live Follow-Cam for a remote participant (0 = stop following).
+    void liveFollowToggled(int participantId);
+    /// User clicked an @EntityName mention in chat.
+    void entityMentionClicked(const QString& entityName);
 
 private:
     void refreshParticipants();
@@ -122,6 +130,8 @@ private:
     QWidget* share_ = nullptr;
     QVBoxLayout* shareRows_ = nullptr;
     QListWidget* people_ = nullptr;
+    QPushButton* followBtn_ = nullptr;
+    int followingId_ = 0;
     QTextBrowser* chat_ = nullptr;
     QLineEdit* message_ = nullptr;
 };

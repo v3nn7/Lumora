@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <QColor>
 #include <QImage>
 #include <QWidget>
 
@@ -24,6 +25,13 @@ class QVBoxLayout;
 namespace lumora::editor {
 
 class UiCanvas;
+
+struct RemoteUiCursor {
+    int id = 0;
+    QString name;
+    QColor color;
+    QPointF pos;
+};
 
 /// Edits a game UI document (.lui):
 ///   - Left: draggable widget palette + searchable hierarchy tree with visibility toggles.
@@ -101,9 +109,14 @@ public:
     [[nodiscard]] std::vector<UiPlaced> layout() const;
     /// The canvas as drawn (tests, previews).
     [[nodiscard]] QImage canvasImage() const;
+    /// Updates live collaborator cursors drawn on the UI canvas.
+    void setRemoteCursors(std::vector<RemoteUiCursor> cursors);
+    [[nodiscard]] const std::vector<RemoteUiCursor>& remoteCursors() const noexcept { return remoteCursors_; }
 
 signals:
     void dirtyChanged(bool dirty);
+    /// Local mouse cursor moved in UI document coordinates (project-relative file path).
+    void localCursorMoved(const QString& relativePath, int x, int y);
     /// A document was written (a running game may reopen it).
     void saved(const QString& file);
 
@@ -159,6 +172,7 @@ private:
     std::vector<Refresher> refreshers_;
     std::vector<std::unique_ptr<FieldDesc>> fieldDescs_;  // the property editors keep references
     std::map<std::string, QImage> images_;
+    std::vector<RemoteUiCursor> remoteCursors_;
     bool rebuilding_ = false;
 };
 

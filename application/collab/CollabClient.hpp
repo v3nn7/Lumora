@@ -29,6 +29,19 @@ namespace lumora::collab {
 class AssetReceiver;
 class AssetSender;
 
+struct CodePresence {
+    QString file;        // project-relative path (e.g. "Scripts/Player.luau"), empty = not in code editor
+    int line = 1;        // 1-based caret line
+    int col = 1;         // 1-based caret column
+    int anchorLine = 1;  // 1-based selection anchor line
+    int anchorCol = 1;   // 1-based selection anchor column
+    bool hasMouse = false;
+    int mouseLine = 1;
+    int mouseCol = 1;
+    bool typing = false;
+    bool operator==(const CodePresence&) const = default;
+};
+
 struct Participant {
     int id = 0;
     QString name;
@@ -38,6 +51,7 @@ struct Participant {
     glm::vec3 position{0.0f};
     glm::vec3 forward{0.0f, 0.0f, -1.0f};
     QString selection;  // entity uuid, empty = nothing
+    CodePresence code;  // live code editor cursor, selection & mouse
 };
 
 /// One participant's connection to a session: TLS to the host, presence over sealed UDP (falling
@@ -75,6 +89,8 @@ public:
 
     void sendPatch(const ScenePatch& patch);
     void sendPresence(const glm::vec3& position, const glm::vec3& forward, const QString& selection);
+    void sendCodePresence(const CodePresence& presence);
+    void sendCodeEdit(const QString& relativePath, const QString& content, bool saved);
     void sendChat(const QString& text);
     void requestAsset(const QString& path);
     void requestResync();
@@ -92,6 +108,8 @@ signals:
     void digestReceived(quint64 seq, const QString& digest);
     void participantsChanged();
     void presenceChanged(int id);
+    void codePresenceChanged(int id);
+    void codeEditReceived(int from, const QString& relativePath, const QString& content, bool saved);
     void chatReceived(int from, const QString& text);
     void assetReceived(const QString& path);     // written into the project folder
     void assetUnavailable(const QString& path);  // the host does not have it (yet)
@@ -105,6 +123,7 @@ private:
     void handle(const Frame& frame);
     void onWelcome(const nlohmann::json& m);
     void updatePresence(const nlohmann::json& m);
+    void updateCodePresence(const nlohmann::json& m);
     void send(const nlohmann::json& message);
     void sendDatagram(const nlohmann::json& message);
     void heartbeat();

@@ -75,6 +75,7 @@ private:
     void admit(Peer& peer, const nlohmann::json& hello);
     void applyPatch(Peer& peer, const nlohmann::json& message);
     void relayPresence(const Peer& from);
+    void relayCodePresence(const Peer& from);
     void fetchMissingAssets(Peer& author, const std::vector<std::string>& files);
     void sendDigest();
     void send(Peer& peer, const nlohmann::json& message);
@@ -93,6 +94,7 @@ private:
     std::uint64_t seq_ = 0;
     int nextId_ = 1;
     std::map<QString, int> fetching_;  // asset path -> id of the client it is fetched from
+    std::map<QString, QString> liveCodeBuffers_;  // project-relative path -> latest live text buffer
     QTimer digestTimer_;
 };
 

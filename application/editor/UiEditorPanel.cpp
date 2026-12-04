@@ -10,6 +10,7 @@
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -625,6 +626,29 @@ public:
             p.setPen(Qt::white);
             p.drawText(toast, Qt::AlignCenter, previewToast_);
         }
+
+        // Live Collab 2.5 remote cursors
+        const auto& cursors = panel_.remoteCursors();
+        if (!cursors.empty()) {
+            QFont cf = p.font();
+            cf.setPointSizeF(8.5);
+            cf.setBold(true);
+            p.setFont(cf);
+            const QFontMetrics fm(cf);
+            for (const RemoteUiCursor& rc : cursors) {
+                const QPointF tip(origin.x() + rc.pos.x() * scale, origin.y() + rc.pos.y() * scale);
+                const QColor c = rc.color.isValid() ? rc.color : QColor(QStringLiteral("#4fb3ff"));
+                const QPolygonF arrow({tip, tip + QPointF(0, 14), tip + QPointF(4, 10), tip + QPointF(10, 10)});
+                p.setPen(QPen(QColor(0x10, 0x12, 0x16), 1.5));
+                p.setBrush(c);
+                p.drawPolygon(arrow);
+                const QRectF pill(tip.x() + 10.0, tip.y() + 10.0, fm.horizontalAdvance(rc.name) + 10.0, fm.height() + 4.0);
+                p.setPen(Qt::NoPen);
+                p.drawRoundedRect(pill, 4.0, 4.0);
+                p.setPen(QColor(0x0b, 0x0d, 0x10));
+                p.drawText(pill, Qt::AlignCenter, rc.name);
+            }
+        }
     }
 
 protected:
@@ -709,6 +733,15 @@ protected:
     }
 
     void mouseMoveEvent(QMouseEvent* e) override {
+        if (!panel_.file().isEmpty() && (!cursorThrottle_.isValid() || cursorThrottle_.elapsed() >= 50)) {
+            cursorThrottle_.restart();
+            const glm::vec2 doc = toDoc(e->position());
+            QString rel = QDir(panel_.root_).relativeFilePath(panel_.file());
+            rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (!rel.startsWith(QLatin1String(".."))) {
+                emit panel_.localCursorMoved(rel, qRound(doc.x), qRound(doc.y));
+            }
+        }
         if (panning_) {
             pan_ += (e->position() - last_);
             last_ = e->position();
@@ -1150,6 +1183,7 @@ private:
     float zoom_ = 1.0f;
     QPointF pan_{0.0, 0.0};
     bool panning_ = false;
+    QElapsedTimer cursorThrottle_;
     bool spaceHeld_ = false;
     Handle handle_ = Handle::None;
     QPointF last_;
@@ -2575,6 +2609,11 @@ void UiEditorPanel::rebuildProperties() {
     }
 
     propLayout_->addStretch(1);
+}
+
+void UiEditorPanel::setRemoteCursors(std::vector<RemoteUiCursor> cursors) {
+    remoteCursors_ = std::move(cursors);
+    if (canvas_ != nullptr) canvas_->update();
 }
 
 } // namespace lumora::editor

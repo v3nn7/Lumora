@@ -5,6 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <QColor>
+#include <QElapsedTimer>
 #include <QGraphicsView>
 #include <QImage>
 #include <QWidget>
@@ -47,6 +49,13 @@ class GraphCommentItem;
 /// a moment after every change (the scene shows it at once), compiled to report problems, and
 /// show a sphere wearing the material.
 enum class GraphKind { VisualScript, Material };
+
+struct RemoteGraphCursor {
+    int id = 0;
+    QString name;
+    QColor color;
+    QPointF pos;
+};
 
 class LUMORA_EDITOR_API GraphEditorPanel final : public QWidget {
     Q_OBJECT
@@ -142,9 +151,16 @@ public:
 
     /// Whether a link from an output of type `from` into an input of type `to` is allowed.
     [[nodiscard]] static bool compatible(int fromType, int toType);
+    /// Updates live collaborator cursors drawn on the graph canvas.
+    void setRemoteCursors(std::vector<RemoteGraphCursor> cursors);
+    [[nodiscard]] const std::vector<RemoteGraphCursor>& remoteCursors() const noexcept { return remoteCursors_; }
 
 signals:
     void dirtyChanged(bool dirty);
+    /// Local mouse cursor moved in graph scene coordinates (project-relative file path).
+    void localCursorMoved(const QString& relativePath, int x, int y);
+    /// A visual script or material graph was written to disk.
+    void graphSaved(const QString& file);
     /// A material graph was written (the scene should re-read it).
     void materialSaved(const QString& file);
     /// User clicked Continue or Step while paused at a visual script node.
@@ -221,6 +237,7 @@ private:
     QTimer* autoSave_ = nullptr;
     QString compileError_;
     std::function<QImage(const QString&, int)> previewRenderer_;
+    std::vector<RemoteGraphCursor> remoteCursors_;
 };
 
 /// The canvas: pans with the middle mouse button (or Alt + left), zooms with the wheel.
@@ -242,11 +259,13 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void drawBackground(QPainter* painter, const QRectF& rect) override;
+    void drawForeground(QPainter* painter, const QRectF& rect) override;
 
 private:
     GraphEditorPanel& panel_;
     bool panning_ = false;
     QPoint lastPan_;
+    QElapsedTimer cursorThrottle_;
 };
 
 } // namespace lumora::editor

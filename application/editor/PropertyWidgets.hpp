@@ -42,6 +42,7 @@ public:
     explicit ColorButton(QWidget* parent = nullptr);
     void setColor(const QColor& c);
     [[nodiscard]] QColor color() const noexcept { return color_; }
+    [[nodiscard]] bool isPicking() const noexcept { return picking_; }
 
 signals:
     void colorEdited(const QColor& color);
@@ -52,6 +53,7 @@ protected:
 private:
     void pick();
     QColor color_;
+    bool picking_ = false;
 };
 
 /// Collapsible inspector section with an optional remove action.
@@ -60,6 +62,8 @@ class LUMORA_EDITOR_API Section final : public QWidget {
 public:
     Section(const QString& title, const QIcon& icon, bool removable, QWidget* parent = nullptr);
     [[nodiscard]] QWidget* body() const noexcept { return body_; }
+    [[nodiscard]] bool isExpanded() const noexcept;
+    void setExpanded(bool open);
 
 signals:
     void removeRequested();

@@ -37,6 +37,9 @@ public:
     void begin(const nlohmann::json& scene, quint64 seq);
     /// Sends pending local edits and presence now (the timer calls this; tests call it directly).
     void tick();
+    /// Hints that the local scene was edited so the next tick diffs & sends changes immediately
+    /// instead of waiting for the idle fallback interval.
+    void notifyLocalEdit();
 
     std::function<Pose()> poseSource;  // camera + selection, sampled every tick
 
@@ -52,6 +55,7 @@ signals:
     void resyncing();
 
 private:
+    void onTimerTick();
     void onPatch(const ScenePatch& patch, int from, quint64 seq);
     void onSnapshot(const nlohmann::json& scene, quint64 seq);
     void onDigest(quint64 seq, const QString& digest);
@@ -69,7 +73,10 @@ private:
     bool resyncPending_ = false;
     Pose lastPose_;
     bool posed_ = false;
+    bool hasEditHints_ = false;
+    bool localDirty_ = true;
     QElapsedTimer sincePose_;
+    QElapsedTimer sinceLocalDiff_;
 };
 
 } // namespace lumora::collab

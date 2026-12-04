@@ -18,7 +18,9 @@
 #include <QNetworkInterface>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
+#include <QFileInfo>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTextBrowser>
@@ -51,6 +53,8 @@ QWidget* copyRow(const QString& caption, const QString& value) {
     layout->setContentsMargins(0, 0, 0, 0);
     auto* label = new QLabel(QStringLiteral("<span style='color:#8b93a1'>%1</span>&nbsp; <b>%2</b>")
                                  .arg(caption.toHtmlEscaped(), value.toHtmlEscaped()));
+    label->setWordWrap(true);
+    label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto* copy = new QToolButton;
     copy->setText(QObject::tr("Copy"));
@@ -321,11 +325,42 @@ CollabPanel::CollabPanel(QWidget* parent) : QWidget(parent) {
     liveLayout->addWidget(share_);
     people_ = new QListWidget;
     people_->setObjectName(QStringLiteral("collabParticipants"));
-    people_->setMaximumHeight(130);
-    people_->setSelectionMode(QAbstractItemView::NoSelection);
+    people_->setMaximumHeight(140);
+    people_->setSelectionMode(QAbstractItemView::SingleSelection);
+    connect(people_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        if (item == nullptr || !client_) return;
+        const int id = item->data(Qt::UserRole).toInt();
+        if (id != 0 && id != client_->id()) emit followParticipantRequested(id);
+    });
     liveLayout->addWidget(people_);
+    followBtn_ = new QPushButton(tr("Follow Camera"));
+    followBtn_->setObjectName(QStringLiteral("collabFollowBtn"));
+    followBtn_->setCheckable(true);
+    followBtn_->setEnabled(false);
+    connect(people_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
+        if (followingId_ != 0) return;
+        const int id = item ? item->data(Qt::UserRole).toInt() : 0;
+        followBtn_->setEnabled(client_ && id != 0 && id != client_->id());
+    });
+    connect(followBtn_, &QPushButton::clicked, this, [this] {
+        if (!client_) return;
+        if (followingId_ != 0) {
+            emit liveFollowToggled(0);
+            return;
+        }
+        QListWidgetItem* item = people_->currentItem();
+        const int id = item ? item->data(Qt::UserRole).toInt() : 0;
+        if (id != 0 && id != client_->id()) emit liveFollowToggled(id);
+    });
+    liveLayout->addWidget(followBtn_);
     chat_ = new QTextBrowser;
     chat_->setOpenLinks(false);
+    connect(chat_, &QTextBrowser::anchorClicked, this, [this](const QUrl& url) {
+        if (url.scheme() == QLatin1String("entity")) {
+            const QString target = url.path().isEmpty() ? url.host() : url.path();
+            if (!target.isEmpty()) emit entityMentionClicked(target);
+        }
+    });
     liveLayout->addWidget(chat_, 1);
     message_ = new QLineEdit;
     message_->setPlaceholderText(tr("Message everyone…"));
@@ -353,6 +388,7 @@ void CollabPanel::attach(CollabClient* client, std::optional<HostInfo> host) {
     connect(client, &CollabClient::participantsChanged, this, &CollabPanel::refreshParticipants);
     connect(client, &CollabClient::participantsChanged, this, &CollabPanel::refreshStatus);
     connect(client, &CollabClient::presenceChanged, this, &CollabPanel::refreshParticipants);
+    connect(client, &CollabClient::codePresenceChanged, this, &CollabPanel::refreshParticipants);
     connect(client, &CollabClient::connectionInfoChanged, this, &CollabPanel::refreshStatus);
     connect(client, &CollabClient::chatReceived, this, [this](int from, const QString& text) {
         const auto& people = client_->participants();
@@ -392,9 +428,29 @@ void CollabPanel::detach(const QString& note) {
     if (client_) client_->disconnect(this);
     client_ = nullptr;
     host_.reset();
+    setFollowingParticipant(0);
     pages_->setCurrentIndex(0);
     idleNote_->setText(note.toHtmlEscaped());
     idleNote_->setVisible(!note.isEmpty());
+}
+
+void CollabPanel::setFollowingParticipant(int participantId) {
+    followingId_ = participantId;
+    if (followBtn_ == nullptr) return;
+    if (followingId_ != 0 && client_) {
+        const auto& people = client_->participants();
+        const auto it = people.find(followingId_);
+        const QString who = it != people.end() ? it->second.name : tr("teammate");
+        followBtn_->setChecked(true);
+        followBtn_->setEnabled(true);
+        followBtn_->setText(tr("Following %1 (Click to Stop)").arg(who));
+    } else {
+        followBtn_->setChecked(false);
+        followBtn_->setText(tr("Follow Camera"));
+        QListWidgetItem* item = people_ ? people_->currentItem() : nullptr;
+        const int selId = item ? item->data(Qt::UserRole).toInt() : 0;
+        followBtn_->setEnabled(client_ && selId != 0 && selId != client_->id());
+    }
 }
 
 void CollabPanel::refreshParticipants() {
@@ -403,11 +459,20 @@ void CollabPanel::refreshParticipants() {
     for (const auto& [id, p] : client_->participants()) {
         QString text = p.name;
         if (id == client_->id()) text += tr(" (you)");
-        if (!p.selection.isEmpty() && entityName) {
+        if (!p.code.file.isEmpty()) {
+            const QString fname = QFileInfo(p.code.file).fileName();
+            text += QStringLiteral("  ·  ") +
+                    (p.code.typing ? tr("typing %1:%2").arg(fname).arg(p.code.line)
+                                   : tr("coding %1:%2").arg(fname).arg(p.code.line));
+        } else if (!p.selection.isEmpty() && entityName) {
             const QString what = entityName(p.selection);
             if (!what.isEmpty()) text += QStringLiteral("  ·  ") + tr("on %1").arg(what);
         }
         auto* item = new QListWidgetItem(dot(p.color), text);
+        item->setData(Qt::UserRole, id);
+        if (id != client_->id()) {
+            item->setToolTip(tr("Double-click to jump to %1's script or camera").arg(p.name));
+        }
         people_->addItem(item);
     }
 }
@@ -426,9 +491,13 @@ void CollabPanel::refreshStatus() {
 }
 
 void CollabPanel::appendChat(const QString& who, const QColor& color, const QString& text) {
+    QString htmlText = text.toHtmlEscaped();
+    static const QRegularExpression kMentionRe(QStringLiteral("@([A-Za-z0-9_.-]+)"));
+    htmlText.replace(kMentionRe,
+                     QStringLiteral("<a href='entity:\\1' style='color:#6cb6ff; text-decoration:none;'>@\\1</a>"));
     chat_->append(QStringLiteral("<span style='color:#8b93a1'>%1</span> <b style='color:%2'>%3</b>: %4")
                       .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")), color.name(),
-                           who.toHtmlEscaped(), text.toHtmlEscaped()));
+                           who.toHtmlEscaped(), htmlText));
 }
 
 void CollabPanel::appendNote(const QString& text) {

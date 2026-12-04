@@ -1363,6 +1363,26 @@ TEST_F(EditorUiTest, UiEditorBuildsMovesAnchorsAndSavesDocuments) {
     panel->setPreviewMode(false);
 }
 
+TEST(UiEditor, EditableImmediatelyWithoutOpeningAFileFirst) {
+    test::TempDir dir;
+    editor::UiEditorPanel panel(app::toQString(dir.path()));
+    EXPECT_TRUE(panel.file().isEmpty());
+
+    // Clicking/adding widgets, duplicating, aligning, and applying templates work immediately.
+    const QString btn = panel.addWidget(UiWidget::Type::Button);
+    ASSERT_FALSE(btn.isEmpty()) << "must be able to add widgets before saving a .lui file";
+    EXPECT_EQ(panel.document().root.children.size(), 1u);
+    const QString copy = panel.duplicateWidget(btn);
+    ASSERT_FALSE(copy.isEmpty());
+    EXPECT_EQ(panel.document().root.children.size(), 2u);
+    panel.undo();
+    EXPECT_EQ(panel.document().root.children.size(), 1u);
+
+    panel.applyTemplate(editor::UiEditorPanel::Template::MainMenu);
+    ASSERT_EQ(panel.document().root.children.size(), 1u);
+    EXPECT_EQ(panel.document().root.children[0].name, "MenuCard");
+}
+
 TEST_F(EditorUiTest, RenderingTogglesPersistAndProfilerReportsActiveFeatures) {
     struct SettingsGuard {
         QList<QPair<QString, QVariant>> saved;

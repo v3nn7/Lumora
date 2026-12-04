@@ -15,7 +15,10 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QKeyEvent>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
+#include <QWidgetAction>
 
 #include <gtest/gtest.h>
 
@@ -500,4 +503,97 @@ TEST(GraphEditor, MaterialGraphsBuildSaveThemselvesAndCompile) {
     panel.undo();
     waitSaved();
     EXPECT_TRUE(panel.compileError().isEmpty());
+}
+
+TEST(GraphEditor, RightClickMenuIncludesNodeSearchAndDelRemovesLinksInBothGraphKinds) {
+    // 1. Visual Script: select link + Del deletes it; right-click menu has Remove Link above inline node search.
+    {
+        StarterGraph g;
+        GraphEditorPanel& panel = g.panel;
+        auto* view = panel.findChild<QGraphicsView*>();
+        ASSERT_NE(view, nullptr);
+        auto* scene = view->scene();
+        const std::size_t initialLinks = panel.linkCount();
+        ASSERT_GT(initialLinks, 0u);
+
+        QGraphicsPathItem* linkItem = nullptr;
+        for (QGraphicsItem* item : scene->items()) {
+            if (auto* p = dynamic_cast<QGraphicsPathItem*>(item); p != nullptr && item->parentItem() == nullptr) {
+                linkItem = p;
+                break;
+            }
+        }
+        ASSERT_NE(linkItem, nullptr);
+        EXPECT_TRUE(linkItem->flags().testFlag(QGraphicsItem::ItemIsSelectable));
+        EXPECT_GT(linkItem->shape().boundingRect().width(), 4.0) << "wide clickable wire hitbox";
+
+        // Right-clicking the link shows Remove Link above the inline searchable node picker.
+        const QPointF mid = linkItem->path().pointAtPercent(0.5);
+        std::unique_ptr<QMenu> menu{panel.contextMenuAt(mid, nullptr)};
+        ASSERT_NE(menu, nullptr);
+        ASSERT_FALSE(menu->actions().isEmpty());
+        EXPECT_TRUE(menu->actions().front()->text().startsWith(QStringLiteral("Remove Link")));
+
+        QLineEdit* search = nullptr;
+        QListWidget* list = nullptr;
+        for (QAction* act : menu->actions()) {
+            if (auto* wa = qobject_cast<QWidgetAction*>(act); wa != nullptr && wa->defaultWidget() != nullptr) {
+                search = wa->defaultWidget()->findChild<QLineEdit*>(QStringLiteral("graphMenuNodeSearch"));
+                list = wa->defaultWidget()->findChild<QListWidget*>(QStringLiteral("graphMenuNodeList"));
+            }
+        }
+        ASSERT_NE(search, nullptr) << "inline node search box should appear inside right-click menu";
+        ASSERT_NE(list, nullptr);
+        const std::size_t beforeNodes = panel.nodeCount();
+        search->setText(QStringLiteral("math.add"));
+        ASSERT_GT(list->count(), 0);
+        emit search->returnPressed();
+        EXPECT_EQ(panel.nodeCount(), beforeNodes + 1) << "pressing Enter in right-click search spawns the node";
+
+        // Selecting the wire and pressing Del removes it.
+        scene->clearSelection();
+        linkItem->setSelected(true);
+        press(view, Qt::Key_Delete);
+        EXPECT_EQ(panel.linkCount(), initialLinks - 1) << "Del removes selected link";
+    }
+
+    // 2. Material Graph: same inline node search + Del deletes selected link.
+    {
+        test::TempDir dir;
+        const QString root = QString::fromStdString(dir.path().generic_string());
+        editor::ContentBrowserPanel browser(root);
+        const QString file = browser.createMaterialGraph(QStringLiteral("MatTest"));
+        ASSERT_FALSE(file.isEmpty());
+        GraphEditorPanel panel(root, editor::GraphKind::Material);
+        ASSERT_TRUE(panel.open(file));
+        const int color = panel.addNode("const.color", {-500, 0});
+        ASSERT_TRUE(panel.connectPins(color, "color", 1, "baseColor"));
+        ASSERT_EQ(panel.linkCount(), 1u);
+
+        auto* view = panel.findChild<QGraphicsView*>();
+        auto* scene = view->scene();
+        QGraphicsPathItem* linkItem = nullptr;
+        for (QGraphicsItem* item : scene->items()) {
+            if (auto* p = dynamic_cast<QGraphicsPathItem*>(item); p != nullptr && item->parentItem() == nullptr) {
+                linkItem = p;
+                break;
+            }
+        }
+        ASSERT_NE(linkItem, nullptr);
+        std::unique_ptr<QMenu> menu{panel.contextMenuAt(linkItem->path().pointAtPercent(0.5), nullptr)};
+        ASSERT_NE(menu, nullptr);
+        EXPECT_TRUE(menu->actions().front()->text().startsWith(QStringLiteral("Remove Link")));
+        bool hasSearch = false;
+        for (QAction* act : menu->actions()) {
+            if (auto* wa = qobject_cast<QWidgetAction*>(act); wa != nullptr && wa->defaultWidget() != nullptr) {
+                hasSearch = wa->defaultWidget()->findChild<QLineEdit*>(QStringLiteral("graphMenuNodeSearch")) != nullptr;
+            }
+        }
+        EXPECT_TRUE(hasSearch) << "Material Graph right-click menu also has inline node search";
+
+        scene->clearSelection();
+        linkItem->setSelected(true);
+        press(view, Qt::Key_Delete);
+        EXPECT_EQ(panel.linkCount(), 0u) << "Del removes selected link in Material Graph";
+    }
 }

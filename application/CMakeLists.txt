@@ -116,7 +116,11 @@ lumora_qt_module(editor
         editor/ConsolePanel.cpp
         editor/ProfilerPanel.cpp
         editor/McpServer.cpp
-    DEPS lumora_appcommon lumora_collab lumora_luau_analysis)
+    DEPS lumora_appcommon lumora_collab)
+target_link_libraries(lumora_editor PRIVATE lumora_luau_analysis)
+if(UNIX AND NOT APPLE)
+    target_link_options(lumora_editor PRIVATE -Wl,--exclude-libs,ALL)
+endif()
 
 lumora_qt_module(player
     SOURCES player/PlayerWindow.cpp

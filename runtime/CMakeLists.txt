@@ -43,4 +43,6 @@ target_include_directories(lumora_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOU
 target_link_libraries(lumora_runtime PUBLIC lumora_scene lumora_input PRIVATE Jolt miniaudio lumora_lua Recast Detour DetourCrowd Threads::Threads lumora_monocypher lumora_compile_options ${CMAKE_DL_LIBS})
 if(WIN32)
     target_link_libraries(lumora_runtime PRIVATE ws2_32)
+elseif(UNIX AND NOT APPLE)
+    target_link_options(lumora_runtime PRIVATE -Wl,--exclude-libs,ALL)
 endif()

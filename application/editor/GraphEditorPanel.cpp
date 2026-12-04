@@ -29,6 +29,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
+#include <QPainterPathStroker>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollBar>
@@ -40,6 +41,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
+#include <QWidgetAction>
 
 #include <algorithm>
 #include <cmath>
@@ -240,10 +242,21 @@ public:
         path.cubicTo(from + QPointF(dx, 0), to - QPointF(dx, 0), to);
         setPath(path);
     }
+    [[nodiscard]] QPainterPath shape() const override {
+        QPainterPathStroker stroker;
+        stroker.setWidth(14.0);
+        return stroker.createStroke(path());
+    }
     void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override {
         p->setRenderHint(QPainter::Antialiasing);
         QPen pen = this->pen();
         p->setBrush(Qt::NoBrush);
+        if (isSelected()) {
+            QColor selHalo = app::theme::kAccent;
+            selHalo.setAlpha(120);
+            p->setPen(QPen(selHalo, pen.widthF() + 5.0, Qt::SolidLine, Qt::RoundCap));
+            p->drawPath(path());
+        }
         if (glow_ > 0.0f) {  // it fired lately: a warm halo that fades
             QColor halo = kLive;
             halo.setAlphaF(0.55f * glow_);
@@ -259,11 +272,6 @@ public:
         if (std::abs(glow - glow_) < 0.01f) return;
         glow_ = glow;
         update();
-    }
-    [[nodiscard]] QPainterPath shape() const override {
-        QPainterPathStroker stroker;
-        stroker.setWidth(10);
-        return stroker.createStroke(path());
     }
 
 private:
@@ -676,19 +684,56 @@ private:
 
 namespace {
 
-/// Search box over the node library; returns the chosen node type (empty if cancelled).
+struct PickerHeaderAction {
+    QString icon;
+    QString text;
+    QString tooltip;
+    bool enabled = true;
+    std::function<void()> onClick;
+};
+
+/// Search box over the node library with optional quick-action buttons above the search bar;
+/// returns the chosen node type (empty if cancelled or a header action was triggered).
 /// `accept` narrows the list (nodes that fit a dragged pin).
 std::string pickNode(QWidget* parent, QPoint globalPos, const std::vector<NodeDef>& library,
-                     const std::function<bool(const NodeDef&)>& accept = {}) {
+                     const std::function<bool(const NodeDef&)>& accept = {},
+                     const std::vector<PickerHeaderAction>& headerActions = {}) {
     QDialog dialog(parent, Qt::Popup);
+    dialog.setStyleSheet(QStringLiteral(
+        "QDialog { background: #1d2026; border: 1px solid #303642; border-radius: 6px; }"
+        "QPushButton { background: #262b35; border: 1px solid #363c48; border-radius: 4px; padding: 4px 8px; }"
+        "QPushButton:hover { background: #313847; border-color: #4f8cff; }"
+        "QPushButton:disabled { color: #5f6673; background: #1f232b; border-color: #292e38; }"));
     auto* layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(6, 6, 6, 6);
+    layout->setSpacing(5);
+
+    if (!headerActions.empty()) {
+        auto* actionRow = new QHBoxLayout;
+        actionRow->setContentsMargins(0, 0, 0, 0);
+        actionRow->setSpacing(4);
+        for (const PickerHeaderAction& act : headerActions) {
+            auto* btn = new QPushButton(act.icon.isEmpty() ? QIcon() : app::theme::icon(act.icon), act.text);
+            btn->setToolTip(act.tooltip);
+            btn->setEnabled(act.enabled);
+            QObject::connect(btn, &QPushButton::clicked, &dialog, [&dialog, fn = act.onClick] {
+                dialog.reject();
+                if (fn) fn();
+            });
+            actionRow->addWidget(btn);
+        }
+        layout->addLayout(actionRow);
+    }
+
     auto* search = new QLineEdit;
+    search->setObjectName(QStringLiteral("graphNodeSearch"));
     search->setPlaceholderText(QObject::tr("Search nodes…"));
+    search->setClearButtonEnabled(true);
     auto* list = new QListWidget;
+    list->setObjectName(QStringLiteral("graphNodeList"));
     layout->addWidget(search);
     layout->addWidget(list);
-    dialog.resize(340, 420);
+    dialog.resize(350, headerActions.empty() ? 420 : 455);
     dialog.move(globalPos);
     auto fill = [&](const QString& filter) {
         list->clear();
@@ -717,6 +762,7 @@ std::string pickNode(QWidget* parent, QPoint globalPos, const std::vector<NodeDe
     };
     QObject::connect(search, &QLineEdit::textChanged, &dialog, fill);
     QObject::connect(search, &QLineEdit::returnPressed, &dialog, choose);
+    QObject::connect(list, &QListWidget::itemClicked, &dialog, choose);
     QObject::connect(list, &QListWidget::itemActivated, &dialog, choose);
     // Up/Down in the search box move through the list.
     struct Keys final : QObject {
@@ -737,6 +783,61 @@ std::string pickNode(QWidget* parent, QPoint globalPos, const std::vector<NodeDe
     search->setFocus();
     dialog.exec();
     return chosen;
+}
+
+/// Inline node search widget embedded at the bottom of a right-click QMenu (below Remove Link /
+/// Delete actions) so users can always search & spawn nodes from any right-click menu.
+void appendInlineNodeSearch(QMenu* menu, const std::vector<NodeDef>& library,
+                            std::function<void(const std::string&)> onPick) {
+    menu->addSeparator();
+    auto* container = new QWidget(menu);
+    auto* lay = new QVBoxLayout(container);
+    lay->setContentsMargins(6, 4, 6, 6);
+    lay->setSpacing(4);
+    auto* search = new QLineEdit(container);
+    search->setObjectName(QStringLiteral("graphMenuNodeSearch"));
+    search->setPlaceholderText(QObject::tr("Search & add node…"));
+    search->setClearButtonEnabled(true);
+    auto* list = new QListWidget(container);
+    list->setObjectName(QStringLiteral("graphMenuNodeList"));
+    list->setFixedSize(270, 175);
+    lay->addWidget(search);
+    lay->addWidget(list);
+
+    auto fill = [list, &library](const QString& filter) {
+        list->clear();
+        for (const NodeDef& d : library) {
+            if (isReroute(d.type)) continue;
+            const QString title = qs(d.title);
+            const QString category = qs(d.category);
+            if (!filter.isEmpty() && !title.contains(filter, Qt::CaseInsensitive) &&
+                !category.contains(filter, Qt::CaseInsensitive) && !qs(d.type).contains(filter, Qt::CaseInsensitive)) {
+                continue;
+            }
+            auto* item = new QListWidgetItem(QStringLiteral("%1  · %2").arg(title, category));
+            item->setData(Qt::UserRole, qs(d.type));
+            item->setToolTip(qs(d.description));
+            list->addItem(item);
+        }
+        if (list->count() > 0) list->setCurrentRow(0);
+    };
+    fill({});
+
+    auto pick = [menu, list, onPick = std::move(onPick)] {
+        if (QListWidgetItem* item = list->currentItem()) {
+            const std::string type = item->data(Qt::UserRole).toString().toStdString();
+            menu->close();
+            if (onPick) onPick(type);
+        }
+    };
+    QObject::connect(search, &QLineEdit::textChanged, container, fill);
+    QObject::connect(search, &QLineEdit::returnPressed, container, pick);
+    QObject::connect(list, &QListWidget::itemClicked, container, pick);
+    QObject::connect(list, &QListWidget::itemActivated, container, pick);
+
+    auto* wa = new QWidgetAction(menu);
+    wa->setDefaultWidget(container);
+    menu->addAction(wa);
 }
 
 } // namespace
@@ -1062,6 +1163,21 @@ GraphEditorPanel::GraphEditorPanel(QString projectRoot, GraphKind kind, QWidget*
     auto* shortcut = new QShortcut(QKeySequence::Save, this);
     shortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(shortcut, &QShortcut::activated, this, &GraphEditorPanel::save);
+    auto bindDelete = [this](const QKeySequence& keys) {
+        auto* del = new QShortcut(keys, this);
+        del->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(del, &QShortcut::activated, this, [this] {
+            if (editingField(scene_)) return;
+            QWidget* fw = QApplication::focusWidget();
+            if (qobject_cast<QLineEdit*>(fw) != nullptr || qobject_cast<QAbstractSpinBox*>(fw) != nullptr ||
+                (variables_ != nullptr && (fw == variables_ || variables_->isAncestorOf(fw)))) {
+                return;
+            }
+            removeSelection();
+        });
+    };
+    bindDelete(QKeySequence(Qt::Key_Delete));
+    bindDelete(QKeySequence(Qt::Key_Backspace));
     connect(addVar, &QPushButton::clicked, this, [this] {
         QString name = QStringLiteral("value");
         for (int i = 2; variableNames().contains(name); ++i) name = QStringLiteral("value%1").arg(i);
@@ -1723,6 +1839,12 @@ QMenu* GraphEditorPanel::contextMenuAt(QPointF scenePosition, QWidget* parent) {
             if ((linkItem = dynamic_cast<GraphLinkItem*>(item)) != nullptr) break;
             if ((commentItem = dynamic_cast<GraphCommentItem*>(item)) != nullptr) break;
         }
+        // Links are thin: also catch one within a small radius if nothing solid was under the cursor.
+        if (nodeItem == nullptr && linkItem == nullptr) {
+            for (QGraphicsItem* item : scene_->items(QRectF(scenePosition - QPointF(6, 6), QSizeF(12, 12)))) {
+                if ((linkItem = dynamic_cast<GraphLinkItem*>(item)) != nullptr) break;
+            }
+        }
     }
     if (pinItem == nullptr && nodeItem == nullptr && linkItem == nullptr && commentItem == nullptr) return nullptr;
 
@@ -1734,14 +1856,19 @@ QMenu* GraphEditorPanel::contextMenuAt(QPointF scenePosition, QWidget* parent) {
         QAction* cut = menu->addAction(app::theme::icon(QStringLiteral("close")), tr("Break Links"),
                                        [this, node, name, output] { disconnectPin(node, name, output); });
         cut->setEnabled(pinItem->linked);
-        menu->addAction(tr("Delete Node"), [this, node] { removeNode(node); });
+        menu->addAction(app::theme::icon(QStringLiteral("trash")), tr("Delete Node"), [this, node] { removeNode(node); })
+            ->setShortcut(QKeySequence::Delete);
     } else if (nodeItem != nullptr) {
         const int id = nodeItem->id();
+        const bool hasLinks = std::ranges::any_of(links_, [id](const Link& l) { return l.fromNode == id || l.toNode == id; });
+        menu->addAction(app::theme::icon(QStringLiteral("close")), tr("Break All Links"), [this, id] { disconnectNode(id); })
+            ->setEnabled(hasLinks);
         // On a node that is part of a bigger selection, deleting takes the whole selection.
         const qsizetype selected = scene_->selectedItems().size();
         if (nodeItem->isSelected() && selected > 1) {
             menu->addAction(app::theme::icon(QStringLiteral("trash")), tr("Delete %1 Selected").arg(selected),
-                            [this] { removeSelection(); });
+                            [this] { removeSelection(); })
+                ->setShortcut(QKeySequence::Delete);
         } else {
             menu->addAction(app::theme::icon(QStringLiteral("trash")), tr("Delete Node"), [this, id] { removeNode(id); })
                 ->setShortcut(QKeySequence::Delete);
@@ -1752,9 +1879,6 @@ QMenu* GraphEditorPanel::contextMenuAt(QPointF scenePosition, QWidget* parent) {
             menu->addAction(hasBp ? tr("Remove Breakpoint (F9)") : tr("Add Breakpoint (F9)"),
                             [this, id] { toggleBreakpoint(id); });
         }
-        const bool hasLinks = std::ranges::any_of(links_, [id](const Link& l) { return l.fromNode == id || l.toNode == id; });
-        menu->addAction(app::theme::icon(QStringLiteral("close")), tr("Break All Links"), [this, id] { disconnectNode(id); })
-            ->setEnabled(hasLinks);
     } else if (linkItem != nullptr) {
         const auto link = std::ranges::find(links_, linkItem, &Link::item);
         if (link == links_.end()) {
@@ -1764,7 +1888,8 @@ QMenu* GraphEditorPanel::contextMenuAt(QPointF scenePosition, QWidget* parent) {
         menu->addAction(app::theme::icon(QStringLiteral("close")), tr("Remove Link"),
                         [this, from = link->fromNode, fromPin = link->fromPin, to = link->toNode, toPin = link->toPin] {
                             removeLink(from, fromPin, to, toPin);
-                        });
+                        })
+            ->setShortcut(QKeySequence::Delete);
         menu->addAction(tr("Add Reroute Point"),
                         [this, from = link->fromNode, fromPin = link->fromPin, to = link->toNode, toPin = link->toPin, scenePosition] {
                             insertReroute(from, fromPin, to, toPin, scenePosition);
@@ -1783,8 +1908,13 @@ QMenu* GraphEditorPanel::contextMenuAt(QPointF scenePosition, QWidget* parent) {
             colors->addAction(QIcon(swatch), tr(name), [commentItem, color] { commentItem->setColor(color); });
         }
         menu->addAction(app::theme::icon(QStringLiteral("trash")), tr("Delete Comment"),
-                        [this, commentItem] { removeComment(commentItem); });
+                        [this, commentItem] { removeComment(commentItem); })
+            ->setShortcut(QKeySequence::Delete);
     }
+
+    appendInlineNodeSearch(menu, library(), [this, scenePosition](const std::string& type) {
+        addNode(type, scenePosition);
+    });
     return menu;
 }
 
@@ -1898,8 +2028,71 @@ void GraphEditorPanel::pinDragFinished(GraphPinItem* from, QPointF scenePos) {
 
 void GraphEditorPanel::showNodePicker(QPointF scenePosition) {
     if (file_.isEmpty()) return;
+    const QList<QGraphicsItem*> sel = scene_->selectedItems();
+    std::vector<GraphLinkItem*> selLinks;
+    std::vector<int> selNodesWithLinks;
+    for (QGraphicsItem* item : sel) {
+        if (auto* link = dynamic_cast<GraphLinkItem*>(item)) {
+            selLinks.push_back(link);
+        } else if (auto* node = dynamic_cast<GraphNodeItem*>(item)) {
+            const int id = node->id();
+            if (std::ranges::any_of(links_, [id](const Link& l) { return l.fromNode == id || l.toNode == id; })) {
+                selNodesWithLinks.push_back(id);
+            }
+        }
+    }
+    // Also check if a link passes close to the click position so users can cut it right above search.
+    GraphLinkItem* nearbyLink = nullptr;
+    if (selLinks.empty() && selNodesWithLinks.empty()) {
+        for (QGraphicsItem* item : scene_->items(QRectF(scenePosition - QPointF(16, 16), QSizeF(32, 32)))) {
+            if (auto* link = dynamic_cast<GraphLinkItem*>(item)) {
+                nearbyLink = link;
+                break;
+            }
+        }
+    }
+
+    const bool canBreakLinks = !selLinks.empty() || !selNodesWithLinks.empty() || nearbyLink != nullptr;
+    const bool canDelete = !sel.empty();
+    std::vector<PickerHeaderAction> actions;
+    actions.push_back(PickerHeaderAction{
+        QStringLiteral("close"),
+        tr("Remove Link"),
+        tr("Remove selected link(s), nearby link, or break links on selected node(s)"),
+        canBreakLinks,
+        [this, selLinks, selNodesWithLinks, nearbyLink] {
+            bool any = false;
+            auto removeByItem = [&](GraphLinkItem* target) {
+                for (auto it = links_.begin(); it != links_.end(); ++it) {
+                    if (it->item == target) {
+                        delete it->item;
+                        links_.erase(it);
+                        any = true;
+                        break;
+                    }
+                }
+            };
+            for (GraphLinkItem* l : selLinks) removeByItem(l);
+            for (int id : selNodesWithLinks) {
+                if (disconnectNode(id) > 0) any = true;
+            }
+            if (nearbyLink != nullptr) removeByItem(nearbyLink);
+            if (any) {
+                refreshLiteralEditors();
+                changed();
+            }
+        },
+    });
+    actions.push_back(PickerHeaderAction{
+        QStringLiteral("trash"),
+        tr("Delete (Del)"),
+        tr("Delete selected node(s), link(s), and comment(s)"),
+        canDelete,
+        [this] { removeSelection(); },
+    });
+
     const QPoint global = view_->viewport()->mapToGlobal(view_->mapFromScene(scenePosition));
-    const std::string type = pickNode(this, global, library());
+    const std::string type = pickNode(this, global, library(), {}, actions);
     if (!type.empty()) addNode(type, scenePosition);
 }
 

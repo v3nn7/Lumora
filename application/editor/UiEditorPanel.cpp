@@ -858,7 +858,7 @@ protected:
     }
 
     void dragEnterEvent(QDragEnterEvent* e) override {
-        if (!panel_.previewMode() && !panel_.file().isEmpty() && e->mimeData()->hasFormat(QString::fromLatin1(kPaletteMime))) {
+        if (!panel_.previewMode() && e->mimeData()->hasFormat(QString::fromLatin1(kPaletteMime))) {
             dropPreviewActive_ = true;
             dropPreviewPos_ = e->position();
             update();
@@ -1037,7 +1037,6 @@ private:
     }
 
     void showCanvasContextMenu(QPointF at) {
-        if (panel_.file().isEmpty()) return;
         const QString hit = hitWidget(at);
         if (hit != panel_.selected()) panel_.select(hit);
         const glm::vec2 docPos = toDoc(at);
@@ -1204,7 +1203,7 @@ UiEditorPanel::UiEditorPanel(QString projectRoot, AssetPicker pickAsset, QWidget
         bar->addWidget(sep);
     };
 
-    title_ = new QLabel(tr("No UI document open"));
+    title_ = new QLabel(tr("Untitled UI (unsaved)"));
     title_->setStyleSheet(QStringLiteral("font-weight: 600; padding: 0 4px;"));
     bar->addWidget(title_);
 
@@ -1400,20 +1399,29 @@ UiEditorPanel::UiEditorPanel(QString projectRoot, AssetPicker pickAsset, QWidget
     connect(zoomOut, &QToolButton::clicked, this, [this] { setZoom(canvas_->effectiveScale() / 1.25f); });
     connect(zoomLabel_, &QToolButton::clicked, this, &UiEditorPanel::fitView);
 
+    auto isEditingText = [] {
+        QWidget* fw = QApplication::focusWidget();
+        return qobject_cast<QLineEdit*>(fw) != nullptr || qobject_cast<QAbstractSpinBox*>(fw) != nullptr;
+    };
     auto shortcut = [this](const QKeySequence& keys, auto fn) {
         auto* s = new QShortcut(keys, this);
         s->setContext(Qt::WidgetWithChildrenShortcut);
         connect(s, &QShortcut::activated, this, fn);
     };
     shortcut(QKeySequence::Save, [this] { save(); });
-    shortcut(QKeySequence::Undo, [this] { undo(); });
-    shortcut(QKeySequence::Redo, [this] { redo(); });
-    shortcut(QKeySequence(Qt::CTRL | Qt::Key_D), [this] { duplicateWidget(selected_); });
-    shortcut(QKeySequence::Copy, [this] { copyWidget(selected_); });
-    shortcut(QKeySequence::Paste, [this] { pasteWidget(); });
-    shortcut(QKeySequence(Qt::Key_Delete), [this] { removeWidget(selected_); });
+    shortcut(QKeySequence::Undo, [this, isEditingText] { if (!isEditingText()) undo(); });
+    shortcut(QKeySequence::Redo, [this, isEditingText] { if (!isEditingText()) redo(); });
+    shortcut(QKeySequence(Qt::CTRL | Qt::Key_D), [this, isEditingText] { if (!isEditingText()) duplicateWidget(selected_); });
+    shortcut(QKeySequence::Copy, [this, isEditingText] { if (!isEditingText()) copyWidget(selected_); });
+    shortcut(QKeySequence::Paste, [this, isEditingText] { if (!isEditingText()) pasteWidget(); });
+    shortcut(QKeySequence(Qt::Key_Delete), [this, isEditingText] { if (!isEditingText()) removeWidget(selected_); });
     shortcut(QKeySequence(Qt::CTRL | Qt::Key_0), [this] { fitView(); });
 
+    // Start with an immediately editable blank UI document so users can build right away
+    // without having to create a .lui file first; Save will ask for a filename.
+    document_ = defaultUiDocument();
+    committed_ = uiToJson(document_);
+    rebuildTree();
     rebuildProperties();
     updateToolbarState();
 }
@@ -1444,11 +1452,22 @@ bool UiEditorPanel::open(const QString& file) {
 }
 
 bool UiEditorPanel::save() {
-    if (file_.isEmpty()) return false;
+    if (file_.isEmpty()) {
+        bool ok = false;
+        QString name = QInputDialog::getText(this, tr("Save UI Document"), tr("Screen name:"), QLineEdit::Normal,
+                                             QStringLiteral("MainMenu"), &ok)
+                           .trimmed();
+        if (!ok || name.isEmpty()) return false;
+        if (!name.endsWith(QLatin1String(".lui"))) name += QStringLiteral(".lui");
+        const QString uiDir = QDir(root_).filePath(QStringLiteral("Content/UI"));
+        QDir().mkpath(uiDir);
+        file_ = QDir(uiDir).filePath(name);
+    }
     if (auto written = saveUiDocument(document_, app::toPath(file_)); !written) {
         QMessageBox::warning(this, tr("UI Editor"), QString::fromStdString(written.error().message));
         return false;
     }
+    title_->setText(QFileInfo(file_).fileName());
     setDirty(false);
     emit saved(file_);
     return true;
@@ -1478,7 +1497,8 @@ void UiEditorPanel::createNewDocumentDialog() {
 void UiEditorPanel::setDirty(bool dirty) {
     if (dirty_ == dirty) return;
     dirty_ = dirty;
-    if (!file_.isEmpty()) title_->setText(QFileInfo(file_).fileName() + (dirty ? QStringLiteral(" •") : QString()));
+    const QString label = file_.isEmpty() ? tr("Untitled UI") : QFileInfo(file_).fileName();
+    title_->setText(label + (dirty ? QStringLiteral(" •") : QString()));
     emit dirtyChanged(dirty);
 }
 
@@ -1531,7 +1551,7 @@ void UiEditorPanel::refreshViews() {
 
 void UiEditorPanel::updateToolbarState() {
     const UiWidget* parent = selected_.isEmpty() ? nullptr : widgetAt(parentPath(selected_));
-    const bool canAlign = !file_.isEmpty() && !selected_.isEmpty() && parent != nullptr && parent->layout == UiWidget::Layout::None;
+    const bool canAlign = !selected_.isEmpty() && parent != nullptr && parent->layout == UiWidget::Layout::None;
     for (QToolButton* b : alignButtons_) b->setEnabled(canAlign);
     if (zoomLabel_ != nullptr && canvas_ != nullptr) {
         zoomLabel_->setText(canvas_->isAutoFit() ? tr("Fit")
@@ -1590,7 +1610,6 @@ QString UiEditorPanel::panelFor(const QString& path) const {
 }
 
 QString UiEditorPanel::addWidget(UiWidget::Type type, const QString& parent, std::optional<glm::vec2> screenPos) {
-    if (file_.isEmpty()) return {};
     const QString into = panelFor(parent.isNull() ? selected_ : parent);
     UiWidget* panel = widgetAt(into);
     if (panel == nullptr || panel->type != UiWidget::Type::Panel) return {};
@@ -1628,8 +1647,9 @@ QString UiEditorPanel::addWidget(UiWidget::Type type, const QString& parent, std
             w.size = {64.0f, 64.0f};
             break;
     }
-    w.offsetMin = {0.0f, 0.0f};
-    w.offsetMax = defaultSize;
+    const float stagger = static_cast<float>(panel->children.size() % 8) * 24.0f;
+    w.offsetMin = {40.0f + stagger, 40.0f + stagger};
+    w.offsetMax = w.offsetMin + defaultSize;
     if (screenPos && panel->layout == UiWidget::Layout::None) {
         // Place centred on the dropped screen position inside the target panel's content area.
         glm::vec4 pc{0.0f, 0.0f, resolution_.x, resolution_.y};
@@ -1665,7 +1685,7 @@ bool UiEditorPanel::removeWidget(const QString& path) {
 }
 
 QString UiEditorPanel::duplicateWidget(const QString& path) {
-    if (file_.isEmpty() || path.isEmpty()) return {};
+    if (path.isEmpty()) return {};
     UiWidget* parent = widgetAt(parentPath(path));
     const int index = indexOf(path);
     if (parent == nullptr || index < 0 || index >= static_cast<int>(parent->children.size())) return {};
@@ -1685,7 +1705,7 @@ QString UiEditorPanel::duplicateWidget(const QString& path) {
 }
 
 QString UiEditorPanel::wrapInPanel(const QString& path) {
-    if (file_.isEmpty() || path.isEmpty()) return {};
+    if (path.isEmpty()) return {};
     UiWidget* parent = widgetAt(parentPath(path));
     const int index = indexOf(path);
     if (parent == nullptr || index < 0 || index >= static_cast<int>(parent->children.size())) return {};
@@ -1714,7 +1734,7 @@ QString UiEditorPanel::wrapInPanel(const QString& path) {
 }
 
 QString UiEditorPanel::reparentWidget(const QString& path, const QString& newParentPath, int insertIndex) {
-    if (file_.isEmpty() || path.isEmpty()) return {};
+    if (path.isEmpty()) return {};
     if (isDescendantOrSame(newParentPath, path)) return {};
     UiWidget* oldParent = widgetAt(parentPath(path));
     UiWidget* newParent = widgetAt(newParentPath);
@@ -1752,7 +1772,7 @@ void UiEditorPanel::copyWidget(const QString& path) {
 }
 
 QString UiEditorPanel::pasteWidget(const QString& parent) {
-    if (file_.isEmpty() || clipboard_.is_null()) return {};
+    if (clipboard_.is_null()) return {};
     const QString into = panelFor(parent.isNull() ? selected_ : parent);
     UiWidget* panel = widgetAt(into);
     if (panel == nullptr || panel->type != UiWidget::Type::Panel) return {};
@@ -1804,10 +1824,6 @@ void UiEditorPanel::alignWidget(const QString& path, AlignOp op) {
 }
 
 void UiEditorPanel::applyTemplate(Template templ) {
-    if (file_.isEmpty()) {
-        createNewDocumentDialog();
-        if (file_.isEmpty()) return;
-    }
     UiDocument doc = defaultUiDocument();
     auto makeWidget = [](UiWidget::Type t, std::string name, std::string text = {}, glm::vec2 size = {0.0f, 44.0f}) {
         UiWidget w;
@@ -2064,7 +2080,6 @@ QImage UiEditorPanel::image(const std::string& key) {
 }
 
 void UiEditorPanel::showTreeContextMenu(const QPoint& pos) {
-    if (file_.isEmpty()) return;
     QTreeWidgetItem* item = tree_->itemAt(pos);
     const QString path = item != nullptr ? item->data(0, Qt::UserRole).toString() : QString();
     if (item != nullptr) select(path);
@@ -2145,7 +2160,7 @@ void UiEditorPanel::rebuildTree() {
             self(self, w.children[i], childPath(path, static_cast<int>(i)), item);
         }
     };
-    if (!file_.isEmpty()) add(add, document_.root, QString(), nullptr);
+    add(add, document_.root, QString(), nullptr);
     tree_->expandAll();
     if (current != nullptr) tree_->setCurrentItem(current);
     rebuilding_ = false;
@@ -2160,10 +2175,8 @@ void UiEditorPanel::rebuildProperties() {
     }
 
     UiWidget* selected = widgetAt(selected_);
-    if (file_.isEmpty() || selected == nullptr) {
-        auto* hint = new QLabel(file_.isEmpty()
-                                    ? tr("Click \"New…\" or \"Templates\" above, or open a .lui file from the Content Browser.")
-                                    : tr("Select a widget on the canvas or in the Hierarchy."));
+    if (selected == nullptr) {
+        auto* hint = new QLabel(tr("Select a widget on the canvas or in the Hierarchy."));
         hint->setWordWrap(true);
         hint->setProperty("muted", true);
         hint->setContentsMargins(6, 10, 6, 6);

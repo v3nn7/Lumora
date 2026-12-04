@@ -942,6 +942,13 @@ LuaHost::LuaHost(const script::EngineApi* api, std::filesystem::path projectRoot
     lua_setfield(L_, LUA_REGISTRYINDEX, "lumora.host");
     lua_pop(L_, 1);  // traceback
 
+    // Generational GC: collects short-lived per-frame vec3/table temporaries in microseconds
+    // instead of scanning the entire live heap, eliminating GC frame-time spikes.
+    lua_gc(L_, LUA_GCGEN, 20, 100);
+    // Cache traceback C-function in the registry & keep watchdog hook installed persistently.
+    lua_pushcfunction(L_, traceback);
+    lua_setfield(L_, LUA_REGISTRYINDEX, "lumora.traceback");
+    lua_sethook(L_, watchdogHook, LUA_MASKCOUNT, 20000);
     ready_ = true;
 }
 
@@ -957,17 +964,17 @@ bool LuaHost::protectedCall(int args, int results, std::string& error) {
         d.lastFile.clear();
         d.lastLine = 0;
         d.lastDepth = -1;
-        lua_sethook(L_, debugStepCallback, LUA_MASKLINE | LUA_MASKCOUNT, 10000);
-    } else {
-        lua_sethook(L_, watchdogHook, LUA_MASKCOUNT, 10000);
+        lua_sethook(L_, debugStepCallback, LUA_MASKLINE | LUA_MASKCOUNT, 20000);
     }
 
     const int base = lua_gettop(L_) - args;  // the function's index
-    lua_pushcfunction(L_, traceback);
+    lua_getfield(L_, LUA_REGISTRYINDEX, "lumora.traceback");
     lua_insert(L_, base);
     deadline_ = std::chrono::steady_clock::now() + timeLimit_;
     const int status = lua_pcall(L_, args, results, base);
-    lua_sethook(L_, nullptr, 0, 0);
+    if (debugging) {
+        lua_sethook(L_, watchdogHook, LUA_MASKCOUNT, 20000);
+    }
     lua_remove(L_, base);
     if (status != LUA_OK) {
         error = lua_tostring(L_, -1) != nullptr ? lua_tostring(L_, -1) : "unknown LuaLum error";

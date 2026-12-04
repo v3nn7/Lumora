@@ -111,10 +111,10 @@ set(NVRHI_WITH_DX12 ${LUMORA_WITH_D3D12} CACHE BOOL "" FORCE)
 set(NVRHI_WITH_RTXMU OFF CACHE BOOL "" FORCE)
 set(NVRHI_FETCH_VULKAN_HEADERS OFF CACHE BOOL "" FORCE)  # the Vulkan SDK's headers (Vulkan::Headers)
 
-# Luau 0.748 (MIT): high-performance typed Lua VM, optimizing bytecode compiler, and native CodeGen JIT.
+# Luau 0.749 (MIT): high-performance typed Lua VM, optimizing bytecode compiler, and native CodeGen JIT.
 FetchContent_Declare(luau
     GIT_REPOSITORY https://github.com/luau-lang/luau.git
-    GIT_TAG 0.748
+    GIT_TAG 0.749
     GIT_SHALLOW TRUE
     EXCLUDE_FROM_ALL
     SYSTEM)

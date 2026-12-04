@@ -84,11 +84,13 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     const float frame = gPush.param3;
     float3 R = reflect(-V, N);
     float startOffset = 0.5;
-    if (jitter && roughness > 0.03) {
+    if (jitter && roughness > 0.04) {
         float2 xi = float2(interleavedGradientNoise(float2(p) + frame * 5.588238),
                            interleavedGradientNoise(float2(p.yx) + frame * 7.137921 + 13.0));
-        xi.x *= 0.85;  // trim extreme tail fireflies while preserving glossy lobe spread
-        float alpha = roughness * roughness;
+        // Trim the high-variance GGX tail so stochastic rays stay coherent (eliminates salt-and-pepper grain).
+        xi.x *= 0.45;
+        float traceRoughness = min(roughness, 0.42);
+        float alpha = traceRoughness * traceRoughness;
         float3 up = abs(N.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
         float3 t = normalize(cross(up, N));
         float3 b = cross(N, t);
@@ -202,47 +204,56 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     const float near = mul(gFrame.viewProjection, float4(gFrame.cameraPositionTime.xyz + float3(0.0, 0.0, 1.0), 1.0)).z;
     const float centreDepth = viewDepth(depth, near);
 
-    // Neighbours' rays (roughness-scaled bilateral ring): mirror-smooth surfaces stay crisp while
-    // rough / dirty spots (mud, grime, smeared blood) gather a wide, blurry, imprecise reflection.
-    // Roughness edge-stopping prevents dirty patches from bleeding blur onto adjacent clean glass/metal.
-    const float radius = 6.0 * saturate(roughness / 0.55);
+    const float2 uv = (float2(p) + 0.5) * gFrame.viewportSize.zw;
+    float4 worldPosH = mul(gFrame.inverseViewProjection, float4(uv * 2.0 - 1.0, depth, 1.0));
+    const float3 position = worldPosH.xyz / worldPosH.w;
+    const float3 V = normalize(gFrame.cameraPositionTime.xyz - position);
+    const float3 environment = environmentSpecular(position, N, V, roughness) * gFrame.skyZenith.w;
+
+    // 17-tap Gaussian-weighted bilateral resolve (centre + 2 rotated rings).
+    // Crucially, misses are blended with `environment` BEFORE averaging so isolated hits never
+    // explode into bright salt-and-pepper pixel sparkles on glossy/dirty surfaces.
+    const float radius = lerp(1.25, 7.5, saturate(roughness / 0.5));
     const float angle = (gPush.flags & 1u) != 0u ? interleavedGradientNoise(float2(p) + gPush.param3 * 2.3) * 2.0 * PI : 0.0;
     float3 radiance = 0.0;
-    float radianceWeight = 0.0;
+    float totalWeight = 0.0;
     float confidence = 0.0;
-    float total = 0.0;
-    [unroll] for (int i = 0; i < 13; ++i) {
+    float hitTotal = 0.0;
+    [unroll] for (int i = 0; i < 17; ++i) {
         int2 q = p;
+        float spatialW = 1.0;
         if (i > 0) {
-            float a = angle + float(i) * (2.0 * PI / 12.0);
-            float r = radius * ((i % 3 == 0) ? 1.0 : ((i % 3 == 1) ? 0.65 : 0.35));
-            q = clamp(p + int2(round(float2(cos(a), sin(a)) * r)), int2(0, 0), size - 1);
+            const bool outer = i > 8;
+            const int idx = outer ? (i - 9) : (i - 1);
+            const float a = angle + float(idx) * (2.0 * PI / 8.0) + (outer ? (PI / 8.0) : 0.0);
+            const float rNorm = outer ? 1.0 : 0.45;
+            q = clamp(p + int2(round(float2(cos(a), sin(a)) * (radius * rNorm))), int2(0, 0), size - 1);
+            spatialW = exp(-rNorm * rNorm * 1.6);
         }
         float4 nr = normalTex.Load(int3(q, 0));
         float d = viewDepth(depthTex.Load(int3(q, 0)).r, near);
-        float roughWeight = exp(-abs(nr.w - roughness) * 10.0);
-        float w = pow(saturate(dot(N, nr.xyz)), 10.0) *
+        float roughWeight = exp(-abs(nr.w - roughness) * 8.0);
+        float w = spatialW * pow(saturate(dot(N, nr.xyz)), 12.0) *
                   saturate(1.0 - abs(d - centreDepth) / (0.04 * centreDepth + 0.04)) * roughWeight;
         if (i == 0) {
             w = 1.0;
         }
         float4 ray = rays.Load(int3(q, 0));
-        float lw = w * ray.a / (1.0 + luma(ray.rgb));
-        radiance += ray.rgb * lw;
-        radianceWeight += lw;
+        float3 sampleColor = lerp(environment, ray.rgb, ray.a);
+        // Karis-style luminance compression prevents single bright fireflies from dominating.
+        float lw = w / (1.0 + luma(sampleColor) * 0.5);
+        radiance += sampleColor * lw;
+        totalWeight += lw;
         confidence += ray.a * w;
-        total += w;
+        hitTotal += w;
     }
     float3 result = color.rgb;
-    if (radianceWeight > 1e-5) {
-        float3 reflected = radiance / radianceWeight;
-        float trust = confidence / max(total, 1e-5);
-        trust *= 1.0 - smoothstep(fadeRoughness * 0.65, fadeRoughness, roughness);
-        const float2 uv = (float2(p) + 0.5) * gFrame.viewportSize.zw;
-        float4 w = mul(gFrame.inverseViewProjection, float4(uv * 2.0 - 1.0, depth, 1.0));
-        const float3 position = w.xyz / w.w;
-        const float3 V = normalize(gFrame.cameraPositionTime.xyz - position);
-        float3 environment = environmentSpecular(position, N, V, roughness) * gFrame.skyZenith.w;
+    if (totalWeight > 1e-5) {
+        float3 reflected = radiance / totalWeight;
+        // Smooth confidence curve: isolated noisy hits fade cleanly into environment IBL instead of sparkling.
+        float rawTrust = confidence / max(hitTotal, 1e-5);
+        float trust = smoothstep(0.08, 0.75, rawTrust);
+        trust *= 1.0 - smoothstep(fadeRoughness * 0.55, fadeRoughness, roughness);
         float3 weight = gTextures[asuint(gPush.param1)].Load(int3(p, 0)).rgb;
         result = max(color.rgb + weight * (reflected - environment) * trust, 0.0);
     }

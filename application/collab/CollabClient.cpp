@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QNetworkDatagram>
+#include <QSaveFile>
 #include "collab/HostIdentity.hpp"
 
 #include <QSslCipher>
@@ -307,6 +308,15 @@ void CollabClient::handle(const Frame& frame) {
             const QString file = QString::fromStdString(m.value("file", std::string{}));
             const QString content = QString::fromStdString(m.value("content", std::string{}));
             const bool saved = m.value("saved", false);
+            if (saved && !root_.isEmpty() && isSafeAssetPath(file)) {
+                const QString abs = QDir(root_).filePath(file);
+                QDir().mkpath(QFileInfo(abs).absolutePath());
+                QSaveFile out(abs);
+                const QByteArray bytes = content.toUtf8();
+                if (out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size()) {
+                    (void)out.commit();
+                }
+            }
             if (!file.isEmpty()) emit codeEditReceived(from, file, content, saved);
         }
     } else if (type == "userJoined") {

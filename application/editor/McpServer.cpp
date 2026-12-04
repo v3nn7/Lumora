@@ -630,6 +630,10 @@ json McpServer::toolDefinitions() const {
         tool("get_console_logs", "Fetch recent editor/runtime console log entries.",
              {{"limit", {{"type", "integer"}}},
               {"minLevel", {{"type", "string"}, {"enum", {"trace", "debug", "info", "warn", "error", "fatal"}}}}}),
+        tool("capture_viewport",
+             "Capture the current 3D editor viewport as a PNG image so the AI agent can visually inspect lighting, reflections, and layout.",
+             {{"width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Capture width in pixels (default 640)"}}},
+              {"height", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1080}, {"description", "Capture height in pixels (default 360)"}}}}),
     });
 }
 
@@ -1042,6 +1046,24 @@ json McpServer::callTool(const std::string& name, const json& args) {
         }
         std::reverse(logs.begin(), logs.end());
         return makeToolResult(json{{"count", logs.size()}, {"logs", std::move(logs)}});
+    }
+
+    if (name == "capture_viewport") {
+        if (!cb_.captureViewportPng) return makeToolError("viewport capture is unavailable");
+        const int w = std::clamp(args.value("width", 640), 64, 1920);
+        const int h = std::clamp(args.value("height", 360), 64, 1080);
+        const QByteArray png = cb_.captureViewportPng(w, h);
+        if (png.isEmpty()) return makeToolError("viewport capture produced an empty image");
+        const std::string b64 = png.toBase64().toStdString();
+        const json summary = {{"width", w}, {"height", h}, {"bytes", png.size()}};
+        return json{
+            {"content",
+             json::array({
+                 json{{"type", "image"}, {"data", b64}, {"mimeType", "image/png"}},
+                 json{{"type", "text"}, {"text", summary.dump(2)}},
+             })},
+            {"isError", false},
+        };
     }
 
     return makeToolError("unknown tool: " + name);

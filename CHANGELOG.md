@@ -32,7 +32,16 @@ docking, Visual Script, Material Graph, and the UI Editor:
   overrides, CPU `Profiler`, visual regression `ImageDiff`, realistic dirty/imperfection
   reflections in `mesh.hlsl` and `ssr.hlsl`, plus SSR self-intersection / close-up foreground wall
   occlusion fixes (`prevInFront` front-to-back crossing check, bounded thickness, strict
-  front-face validation, and camera-facing fade) and safe reflection-probe box projection.
+  front-face validation, dead-on camera ray early-out, and camera-facing fade) and safe
+  reflection-probe box projection.
+- **Built-in AI MCP Server**: Streamable HTTP JSON-RPC 2.0 server (`127.0.0.1:47890`) in the
+  Editor with `capture_viewport` (base64 PNG), scene/entity/component CRUD (undoable),
+  environment controls, path-jailed project file access, Luau type analysis, and console logs.
+- **Live Collab 2.0 & Stability**: Real-time Luau script sync on join and live editing with remote
+  typing carets, selections, mouse cursors, hierarchy presence dots, `"Also selected by ..."`
+  Inspector banner, live sync for saved `.lmat`, `.lmgraph`, `.lgraph`, and `.lui` files,
+  idle-optimized scene diffing and Inspector polling, and deterministic Jolt physics
+  (`CROSS_PLATFORM_DETERMINISTIC=ON`).
 - **Built-in AI MCP Server (`127.0.0.1:47890`)**: Streamable HTTP JSON-RPC 2.0 MCP server
   embedded in the Lumora Editor (`AI > Enable MCP Server`, `Configure MCP Port…`, `Copy MCP Client
   Config JSON`) exposing undoable scene/entity/component/environment tools, path-jailed project file

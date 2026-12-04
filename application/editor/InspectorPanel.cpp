@@ -90,7 +90,9 @@ InspectorPanel::InspectorPanel(EditorContext& ctx, AssetPicker pickAsset, QWidge
 
     refreshTimer_ = new QTimer(this);
     refreshTimer_->setInterval(100);  // live values while simulating
-    connect(refreshTimer_, &QTimer::timeout, this, &InspectorPanel::refreshValues);
+    connect(refreshTimer_, &QTimer::timeout, this, [this] {
+        if (ctx_.isPlaying() || pendingRebuild_) refreshValues();
+    });
     refreshTimer_->start();
 
     connect(&ctx_, &EditorContext::selectionChanged, this, [this] {
@@ -228,7 +230,10 @@ QWidget* InspectorPanel::materialSection(const std::string& key) {
         layout->addLayout(row);
         return section;
     }
-    layout->addWidget(new MaterialEditor(file, key, assets_, pickAsset_, materialPreview_));
+    auto* editor = new MaterialEditor(file, key, assets_, pickAsset_, materialPreview_);
+    const QString relKey = QString::fromStdString(key);
+    connect(editor, &MaterialEditor::changed, this, [this, relKey] { emit materialEdited(relKey); });
+    layout->addWidget(editor);
     return section;
 }
 

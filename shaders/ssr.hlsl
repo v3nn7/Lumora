@@ -83,6 +83,11 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     const bool jitter = (gPush.flags & 1u) != 0u;
     const float frame = gPush.param3;
     float3 R = reflect(-V, N);
+    // Dead-on camera-facing reflections have cameraFade == 0 anyway; skip the 64-step march.
+    if (!jitter && dot(R, V) >= 0.98) {
+        gOut[p] = 0.0;
+        return;
+    }
     float startOffset = 0.5;
     if (jitter && roughness > 0.04) {
         float2 xi = float2(interleavedGradientNoise(float2(p) + frame * 5.588238),

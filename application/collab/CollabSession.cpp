@@ -17,13 +17,14 @@ namespace lumora::collab {
 namespace {
 constexpr int kTickMs = 66;           // ~15 updates per second
 constexpr qint64 kPoseKeepAliveMs = 1000;
+constexpr qint64 kIdleDiffFallbackMs = 500;
 }
 
 CollabSession::CollabSession(CollabClient& client, Scene& scene, SceneSync::Applier applier, QString projectRoot,
                              QObject* parent)
     : QObject(parent), client_(client), sync_(scene, std::move(applier)), root_(std::move(projectRoot)) {
     timer_.setInterval(kTickMs);
-    connect(&timer_, &QTimer::timeout, this, &CollabSession::tick);
+    connect(&timer_, &QTimer::timeout, this, &CollabSession::onTimerTick);
     connect(&client_, &CollabClient::patchReceived, this, &CollabSession::onPatch);
     connect(&client_, &CollabClient::snapshotReceived, this, &CollabSession::onSnapshot);
     connect(&client_, &CollabClient::digestReceived, this, &CollabSession::onDigest);
@@ -44,14 +45,33 @@ CollabSession::CollabSession(CollabClient& client, Scene& scene, SceneSync::Appl
 void CollabSession::begin(const nlohmann::json& scene, quint64 seq) {
     const bool changed = sync_.replaceWith(scene);
     lastSeq_ = seq;
+    localDirty_ = false;
     requestMissing(referencedAssetFilesOfScene(scene));
     sincePose_.start();
+    sinceLocalDiff_.start();
     timer_.start();
     if (changed) emit remoteChange();
 }
 
+void CollabSession::notifyLocalEdit() {
+    hasEditHints_ = true;
+    localDirty_ = true;
+}
+
+void CollabSession::onTimerTick() {
+    if (client_.state() != CollabClient::State::Joined) return;
+    if (!hasEditHints_ || localDirty_ || sinceLocalDiff_.elapsed() >= kIdleDiffFallbackMs) {
+        localDirty_ = false;
+        sinceLocalDiff_.restart();
+        if (auto patch = sync_.takeLocalChanges()) client_.sendPatch(*patch);
+    }
+    sendPresence();
+}
+
 void CollabSession::tick() {
     if (client_.state() != CollabClient::State::Joined) return;
+    localDirty_ = false;
+    sinceLocalDiff_.restart();
     if (auto patch = sync_.takeLocalChanges()) client_.sendPatch(*patch);
     sendPresence();
 }

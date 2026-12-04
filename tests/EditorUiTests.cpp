@@ -23,6 +23,7 @@
 #include "runtime/Simulation.hpp"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QHostAddress>
@@ -1832,6 +1833,14 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
     cb.isPlaying = [] { return false; };
     cb.isPaused = [] { return false; };
     cb.inCollabSession = [] { return false; };
+    cb.captureViewportPng = [](int w, int h) -> QByteArray {
+        QImage img(w, h, QImage::Format_RGBA8888);
+        img.fill(Qt::darkCyan);
+        QByteArray bytes;
+        QBuffer buf(&bytes);
+        if (buf.open(QIODevice::WriteOnly)) img.save(&buf, "PNG");
+        return bytes;
+    };
 
     editor::McpServer server(ctx, std::move(cb));
     ASSERT_TRUE(server.start(0, false));
@@ -1925,6 +1934,20 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
     ASSERT_FALSE(luauResp["result"]["isError"].get<bool>());
     const auto luauData = nlohmann::json::parse(luauResp["result"]["content"][0]["text"].get<std::string>());
     EXPECT_GE(luauData["count"].get<int>(), 1);
+
+    // 4b. capture_viewport returns base64 PNG image content
+    const auto capResp = postRpc(
+        {{"jsonrpc", "2.0"},
+         {"id", 7},
+         {"method", "tools/call"},
+         {"params", {{"name", "capture_viewport"}, {"arguments", {{"width", 128}, {"height", 72}}}}}});
+    ASSERT_FALSE(capResp["result"]["isError"].get<bool>());
+    ASSERT_GE(capResp["result"]["content"].size(), 2u);
+    EXPECT_EQ(capResp["result"]["content"][0]["type"], "image");
+    EXPECT_EQ(capResp["result"]["content"][0]["mimeType"], "image/png");
+    const QByteArray decodedPng =
+        QByteArray::fromBase64(QByteArray::fromStdString(capResp["result"]["content"][0]["data"].get<std::string>()));
+    EXPECT_TRUE(decodedPng.startsWith("\x89PNG"));
 
     // 5. Undo reverts MCP edits cleanly
     ctx.undoStack().undo();  // reverts roughness

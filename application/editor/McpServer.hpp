@@ -43,6 +43,7 @@ public:
         std::function<void()> play;
         std::function<void()> togglePause;
         std::function<void()> stop;
+        std::function<QByteArray(int width, int height)> captureViewportPng;
         app::LogBridge* logBridge = nullptr;
     };
 

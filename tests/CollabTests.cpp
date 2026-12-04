@@ -648,3 +648,34 @@ TEST_F(CollabTest, ForgedDatagramsAreIgnored) {
     ASSERT_TRUE(people.contains(a.client.id()));
     EXPECT_FALSE(people.at(a.client.id()).hasPose && people.at(a.client.id()).position == glm::vec3(66.0f));
 }
+
+TEST_F(CollabTest, MaterialAndUiSavesSyncAcrossPeers) {
+    Member a(memberRoot("a"));
+    Member b(memberRoot("b"));
+    ASSERT_TRUE(a.join(server_.port(), QStringLiteral("Ada")));
+    ASSERT_TRUE(b.join(server_.port(), QStringLiteral("Bob")));
+
+    QString lastFile;
+    bool lastSaved = false;
+    QObject::connect(&b.client, &CollabClient::codeEditReceived,
+                     [&](int, const QString& path, const QString&, bool saved) {
+                         lastFile = path;
+                         lastSaved = saved;
+                     });
+
+    const QString matJson = QStringLiteral("{\"baseColor\":[0.2,0.7,1.0],\"roughness\":0.05}\n");
+    a.client.sendCodeEdit(QStringLiteral("Content/Materials/Glass.lmat"), matJson, true);
+    ASSERT_TRUE(waitUntil([&] { return lastFile == QLatin1String("Content/Materials/Glass.lmat") && lastSaved; }));
+
+    const QString uiJson = QStringLiteral("{\"name\":\"Hud\",\"widgets\":[]}\n");
+    a.client.sendCodeEdit(QStringLiteral("Content/UI/Hud.lui"), uiJson, true);
+    ASSERT_TRUE(waitUntil([&] { return lastFile == QLatin1String("Content/UI/Hud.lui") && lastSaved; }));
+
+    QFile hostMat(QDir(hostRoot_).filePath(QStringLiteral("Content/Materials/Glass.lmat")));
+    ASSERT_TRUE(hostMat.open(QIODevice::ReadOnly));
+    EXPECT_EQ(QString::fromUtf8(hostMat.readAll()), matJson);
+
+    QFile peerUi(QDir(memberRoot("b")).filePath(QStringLiteral("Content/UI/Hud.lui")));
+    ASSERT_TRUE(peerUi.open(QIODevice::ReadOnly));
+    EXPECT_EQ(QString::fromUtf8(peerUi.readAll()), uiJson);
+}

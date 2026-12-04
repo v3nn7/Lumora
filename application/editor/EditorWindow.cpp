@@ -27,6 +27,7 @@
 #include "editor/Thumbnails.hpp"
 #include "scene/Camera.hpp"
 
+#include <QBuffer>
 #include <QFileSystemWatcher>
 #include <QPointer>
 #include <QThreadPool>
@@ -835,6 +836,7 @@ void EditorWindow::buildDocks() {
         if (simulation_ && simulation_->reloadUi(app::toPath(file))) {
             statusBar()->showMessage(tr("Reloaded UI: %1").arg(QFileInfo(file).fileName()), 3000);
         }
+        broadcastProjectFile(file);
     });
     uiEditorDock_ = makeDock(this, overlay, tr("UI Editor"), QStringLiteral("dock.uiEditor"), QStringLiteral("ui"), uiEditor_);
     inspector_ = new InspectorPanel(ctx_, [this](QWidget* parent, const FieldDesc& field) -> std::optional<std::string> {
@@ -866,6 +868,8 @@ void EditorWindow::buildDocks() {
                  });
     inspector_->setProject(&assets_, app::toQString(project_.rootDir()));
     inspector_->setMaterialPreview([this](const QString& file, int size) { return renderPreview(file, size); });
+    connect(inspector_, &InspectorPanel::materialEdited, this,
+            [this](const QString& relKey) { broadcastProjectFile(relKey); });
     auto* inspector = makeDock(this, overlay, tr("Inspector"), QStringLiteral("dock.inspector"), QStringLiteral("settings"), inspector_);
     inspectorDock_ = inspector;
     auto* content = new ContentBrowserPanel(app::toQString(project_.rootDir()));
@@ -940,6 +944,7 @@ void EditorWindow::buildDocks() {
     timelineDock_ = makeDock(this, overlay, tr("Timeline"), QStringLiteral("dock.timeline"), QStringLiteral("animation"), timeline_);
     graph_ = new GraphEditorPanel(app::toQString(project_.rootDir()));
     graphDock_ = makeDock(this, overlay, tr("Visual Script"), QStringLiteral("dock.graph"), QStringLiteral("hierarchy"), graph_);
+    connect(graph_, &GraphEditorPanel::graphSaved, this, [this](const QString& file) { broadcastProjectFile(file); });
     materialGraph_ = new GraphEditorPanel(app::toQString(project_.rootDir()), GraphKind::Material);
     materialGraphDock_ = makeDock(this, overlay, tr("Material Graph"), QStringLiteral("dock.materialGraph"), QStringLiteral("sphere"), materialGraph_);
     materialGraph_->setMaterialPreview([this](const QString& file, int size) { return renderPreview(file, size); });
@@ -947,6 +952,7 @@ void EditorWindow::buildDocks() {
         // Every object using it picks it up now, not at the next file check.
         assets_.reloadMaterial(project_.relativePath(std::filesystem::absolute(app::toPath(file))));
         if (thumbnails_ != nullptr) thumbnails_->invalidate(file);
+        broadcastProjectFile(file);
     });
     addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
     tabifyDockWidget(contentDock, timelineDock_);
@@ -2464,7 +2470,24 @@ void EditorWindow::beginSession(bool hosting, const QString& publicAddress, cons
     connect(client, &collab::CollabClient::codeEditReceived, this,
             [this](int, const QString& relPath, const QString& content, bool saved) {
                 if (code_ != nullptr) code_->applyRemoteCodeEdit(relPath, content, saved);
+                if (!saved) return;
+                const QString abs = QDir(app::toQString(project_.rootDir())).filePath(relPath);
+                if (relPath.endsWith(QLatin1String(".lmat"), Qt::CaseInsensitive) ||
+                    relPath.endsWith(QLatin1String(".lmgraph"), Qt::CaseInsensitive)) {
+                    assets_.reloadMaterial(relPath.toStdString());
+                    if (thumbnails_ != nullptr) thumbnails_->invalidate(abs);
+                    if (inspector_ != nullptr && !inspector_->shownAsset().isEmpty() &&
+                        QFileInfo(inspector_->shownAsset()) == QFileInfo(abs)) {
+                        inspector_->showAsset(abs);
+                    }
+                } else if (relPath.endsWith(QLatin1String(".lui"), Qt::CaseInsensitive)) {
+                    if (simulation_ != nullptr) simulation_->reloadUi(app::toPath(abs));
+                }
             });
+    connect(&ctx_, &EditorContext::structureChanged, collabSession_.get(),
+            [s = collabSession_.get()] { s->notifyLocalEdit(); });
+    connect(&ctx_, &EditorContext::valuesChanged, collabSession_.get(),
+            [s = collabSession_.get()](QObject*) { s->notifyLocalEdit(); });
     connect(client, &collab::CollabClient::left, this, [this](const QString& reason) { leaveSession(reason); });
 
     collabSession_->begin(scene, seq);
@@ -2568,6 +2591,18 @@ void EditorWindow::updateRemoteCodePresence() {
     code_->setRemoteCodePresence(cursors);
 }
 
+void EditorWindow::broadcastProjectFile(const QString& file) {
+    if (!collabClient_ || file.isEmpty()) return;
+    std::filesystem::path abs = app::toPath(file);
+    if (abs.is_relative()) abs = project_.rootDir() / abs;
+    std::string rel = project_.relativePath(std::filesystem::absolute(abs));
+    std::ranges::replace(rel, '\\', '/');
+    if (rel.empty() || rel.starts_with("..")) return;
+    QFile f(app::toQString(abs));
+    if (!f.open(QIODevice::ReadOnly)) return;
+    collabClient_->sendCodeEdit(QString::fromStdString(rel), QString::fromUtf8(f.readAll()), true);
+}
+
 void EditorWindow::followParticipant(int participantId) {
     if (!collabClient_) return;
     const auto& people = collabClient_->participants();
@@ -2603,6 +2638,29 @@ void EditorWindow::initMcpServer() {
     cb.play = [this] { play(); };
     cb.togglePause = [this] { togglePause(); };
     cb.stop = [this] { stop(); };
+    cb.captureViewportPng = [this](int width, int height) -> QByteArray {
+        render::Renderer* renderer = app_.renderer();
+        if (renderer == nullptr || !editScene_) return {};
+        std::unique_lock<std::recursive_mutex> held = renderer->lock();
+        editScene_->updateWorldTransforms();
+        render::RenderSettings settings;
+        settings.assets = &assets_;
+        settings.blockOnAssets = true;
+        settings.temporalAntiAliasing = false;
+        const float aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 16.0f / 9.0f;
+        auto image = renderer->capture(*editScene_, client_->camera().view(aspect),
+                                       {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)}, settings);
+        if (!image) {
+            log::warn("MCP", "capture_viewport failed: {}", image.error().message);
+            return {};
+        }
+        const QImage qimg(image->rgba.data(), static_cast<int>(image->width), static_cast<int>(image->height),
+                          QImage::Format_RGBA8888);
+        QByteArray bytes;
+        QBuffer buf(&bytes);
+        if (buf.open(QIODevice::WriteOnly)) qimg.save(&buf, "PNG");
+        return bytes;
+    };
     cb.logBridge = &app_.logBridge();
     mcpServer_ = std::make_unique<McpServer>(ctx_, std::move(cb), this);
     connect(mcpServer_.get(), &McpServer::stateChanged, this, [this](bool, quint16) { updateMcpUi(); });

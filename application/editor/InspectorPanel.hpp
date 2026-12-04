@@ -54,6 +54,8 @@ signals:
     void openMaterialGraphRequested(const QString& file);
     /// "Edit Script" on an object using a Lua (.lua) or Visual Script (.lgraph).
     void openScriptRequested(const QString& file);
+    /// A .lmat material file was edited and saved to disk (project-relative key).
+    void materialEdited(const QString& relativeKey);
 
 private:
     struct LayoutSignature {

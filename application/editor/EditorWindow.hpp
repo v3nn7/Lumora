@@ -174,6 +174,7 @@ private:
     void updateSessionUi();
     void updateRemoteMarkers();
     void updateRemoteCodePresence();
+    void broadcastProjectFile(const QString& file);
     void followParticipant(int participantId);
     void initMcpServer();
     void configureMcpPort();

@@ -73,6 +73,9 @@ foreach(opt TARGET_UNIT_TESTS TARGET_HELLO_WORLD TARGET_PERFORMANCE_TEST TARGET_
 endforeach()
 # RTTI on: sanitizers (UBSan vptr) and dynamic_cast across the boundary need Jolt's typeinfo.
 set(CPP_RTTI_ENABLED ON CACHE INTERNAL "")
+# Deterministic mode switches MSVC from /fp:fast to /fp:precise (prevents MSVC 18 /fp:fast
+# solver divergence in hinge/ball/vehicle constraints) and guarantees cross-platform consistency.
+set(CROSS_PLATFORM_DETERMINISTIC ON CACHE INTERNAL "")
 set(USE_SSE4_1 ON CACHE INTERNAL "")
 set(USE_SSE4_2 ON CACHE INTERNAL "")
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")

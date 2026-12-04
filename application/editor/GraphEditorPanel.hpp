@@ -145,6 +145,8 @@ public:
 
 signals:
     void dirtyChanged(bool dirty);
+    /// A visual script or material graph was written to disk.
+    void graphSaved(const QString& file);
     /// A material graph was written (the scene should re-read it).
     void materialSaved(const QString& file);
     /// User clicked Continue or Step while paused at a visual script node.

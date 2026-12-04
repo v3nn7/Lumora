@@ -352,7 +352,7 @@ return Runner
 
 TEST(LuaScript, InstantHotReloadDuringPlayModeWithoutRestart) {
     LuaWorld w;
-    const auto scriptPath = w.dir.path() / "Scripts/HotMover.luau";
+    const auto scriptPath = w.dir.path() / "Scripts/HotMover.lualum";
     write(scriptPath, R"(
 local Mover = Behaviour:extend()
 function Mover:update(dt)
@@ -363,7 +363,7 @@ end
 return Mover
 )");
 
-    const entt::entity e = w.add("Hero", "Scripts/HotMover.luau");
+    const entt::entity e = w.add("Hero", "Scripts/HotMover.lualum");
     w.start();
     w.sim->step();
     EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(e).position.x, 1.0f);
@@ -387,7 +387,7 @@ return Mover
 
 TEST(LuaScript, Api2DPhysicsAndSprites) {
     LuaWorld w;
-    const auto scriptPath = w.dir.path() / "Scripts/Hero2D.luau";
+    const auto scriptPath = w.dir.path() / "Scripts/Hero2D.lualum";
     write(scriptPath, R"(
 local Hero2D = Behaviour:extend()
 function Hero2D:start()
@@ -409,7 +409,7 @@ return Hero2D
     w.scene.registry().get<TransformComponent>(wall).position = {5.0f, 0.0f, 0.0f};
     w.scene.registry().emplace<BoxCollider2DComponent>(wall).size = {1.0f, 4.0f};
 
-    const entt::entity e = w.add("Hero2D", "Scripts/Hero2D.luau");
+    const entt::entity e = w.add("Hero2D", "Scripts/Hero2D.lualum");
     w.scene.registry().get<TransformComponent>(e).position = {0.0f, 0.0f, 0.0f};
     auto& rb = w.scene.registry().emplace<RigidBody2DComponent>(e);
     rb.gravityScale = 0.0f;

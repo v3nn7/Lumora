@@ -181,12 +181,12 @@ std::unique_ptr<Scene> createTemplateScene(ProjectTemplate templ) {
             const entt::entity player = scene->createEntity("Player");
             scene->registry().get<TransformComponent>(player).position = {0.0f, 0.1f, 3.0f};
             scene->registry().emplace<CharacterControllerComponent>(player);
-            scene->registry().emplace<ScriptComponent>(player) = ScriptComponent{"Scripts/Player.luau", "speed=5, jump=6.5"};
+            scene->registry().emplace<ScriptComponent>(player) = ScriptComponent{"Scripts/Player.lualum", "speed=5, jump=6.5"};
             const entt::entity body = addMesh(*scene, "Body", MeshPrimitive::Cylinder, {0.0f, 0.9f, 0.0f},
                                               {0.20f, 0.45f, 0.95f}, 0.0f, 0.5f, player);
             scene->registry().get<TransformComponent>(body).scale = {0.6f, 1.8f, 0.6f};
             const entt::entity camera = addCamera(*scene, {0.0f, 4.5f, 10.0f}, {-22.0f, 0.0f, 0.0f});
-            scene->registry().emplace<ScriptComponent>(camera).behaviour = "Scripts/FollowCamera.luau";
+            scene->registry().emplace<ScriptComponent>(camera).behaviour = "Scripts/FollowCamera.lualum";
             break;
         }
         case ProjectTemplate::Empty2D: {
@@ -232,7 +232,7 @@ std::unique_ptr<Scene> createTemplateScene(ProjectTemplate templ) {
             prb.fixedRotation = true;
             auto& pcol = scene->registry().emplace<BoxCollider2DComponent>(player);
             pcol.size = {0.9f, 1.2f};
-            scene->registry().emplace<ScriptComponent>(player) = ScriptComponent{"Scripts/Player2D.luau", "speed=6, jump=9"};
+            scene->registry().emplace<ScriptComponent>(player) = ScriptComponent{"Scripts/Player2D.lualum", "speed=6, jump=9"};
 
             // Collectible 2D coins.
             const std::array<glm::vec2, 3> coinPos = {{{-3.5f, 0.0f}, {-0.5f, 0.0f}, {2.5f, 2.0f}}};
@@ -287,7 +287,7 @@ std::unique_ptr<Scene> createTemplateScene(ProjectTemplate templ) {
             hrb.fixedRotation = true;
             auto& hcol = scene->registry().emplace<CircleCollider2DComponent>(hero);
             hcol.radius = 0.45f;
-            scene->registry().emplace<ScriptComponent>(hero) = ScriptComponent{"Scripts/TopDown2D.luau", "speed=6"};
+            scene->registry().emplace<ScriptComponent>(hero) = ScriptComponent{"Scripts/TopDown2D.lualum", "speed=6"};
             break;
         }
     }
@@ -298,7 +298,7 @@ std::unique_ptr<Scene> createTemplateScene(ProjectTemplate templ) {
 std::vector<std::pair<std::string, std::string>> templateScripts(ProjectTemplate templ) {
     if (templ == ProjectTemplate::Platformer2D) {
         return {
-            {"Player2D.luau", R"lua(-- 2D Platformer controller using Lumora's 2D physics & LuaLum API.
+            {"Player2D.lualum", R"lua(-- 2D Platformer controller using Lumora's 2D physics & LuaLum API.
 local Player2D = LuaLum.extend()
 
 function Player2D:start()
@@ -337,7 +337,7 @@ return Player2D
     }
     if (templ == ProjectTemplate::TopDown2D) {
         return {
-            {"TopDown2D.luau", R"lua(-- 2D Top-Down 8-directional movement using setVelocity2D.
+            {"TopDown2D.lualum", R"lua(-- 2D Top-Down 8-directional movement using setVelocity2D.
 local TopDown2D = LuaLum.extend()
 
 function TopDown2D:update(dt)
@@ -362,7 +362,7 @@ return TopDown2D
     }
     if (templ != ProjectTemplate::Platformer) return {};
     return {
-        {"Player.luau", R"lua(-- The Platformer template's player controller.
+        {"Player.lualum", R"lua(-- The Platformer template's player controller.
 -- Edit and save: LuaLum scripts reload automatically, even while you play.
 local Player = LuaLum.extend()
 
@@ -406,7 +406,7 @@ end
 
 return Player
 )lua"},
-        {"FollowCamera.luau", R"lua(-- Keeps the camera smoothly behind and above the player.
+        {"FollowCamera.lualum", R"lua(-- Keeps the camera smoothly behind and above the player.
 local FollowCamera = LuaLum.extend()
 
 function FollowCamera:update(dt)

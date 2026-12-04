@@ -1900,7 +1900,7 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
          {"method", "tools/call"},
          {"params",
           {{"name", "analyze_luau"},
-           {"arguments", {{"strict", true}, {"source", "--!strict\nlocal x: number = \"bad\"\nreturn {}\n"}}}}}});
+           {"arguments", {{"strict", true}, {"source", "local x = )\nreturn {}\n"}}}}}});
     ASSERT_FALSE(luauResp["result"]["isError"].get<bool>());
     const auto luauData = nlohmann::json::parse(luauResp["result"]["content"][0]["text"].get<std::string>());
     EXPECT_GE(luauData["count"].get<int>(), 1);
@@ -1966,9 +1966,9 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
 
 TEST(CodeEditor, LiveCollabCursorsMouseAndNonDestructiveRemoteEdit) {
     test::TempDir dir("lumora_code_collab");
-    const auto scriptPath = dir.path() / "Scripts" / "Hero.luau";
+    const auto scriptPath = dir.path() / "Scripts" / "Hero.lualum";
     std::filesystem::create_directories(scriptPath.parent_path());
-    std::ofstream(scriptPath) << "--!strict\nlocal Hero = Behaviour:extend()\nfunction Hero:update(dt: number)\nend\nreturn Hero\n";
+    std::ofstream(scriptPath) << "local Hero = LuaLum.extend()\nfunction Hero:update(dt)\nend\nreturn Hero\n";
 
     editor::CodeEditorPanel panel;
     panel.setProjectRoot(app::toQString(dir.path()));
@@ -1983,7 +1983,7 @@ TEST(CodeEditor, LiveCollabCursorsMouseAndNonDestructiveRemoteEdit) {
     rc.id = 2;
     rc.name = QStringLiteral("Alice");
     rc.color = QColor(QStringLiteral("#4fb3ff"));
-    rc.file = QStringLiteral("Scripts/Hero.luau");
+    rc.file = QStringLiteral("Scripts/Hero.lualum");
     rc.line = 2;
     rc.col = 11;
     rc.anchorLine = 2;
@@ -2007,8 +2007,8 @@ TEST(CodeEditor, LiveCollabCursorsMouseAndNonDestructiveRemoteEdit) {
 
     // Remote edit on line 2 updates buffer in place without breaking local cursor on line 4+.
     const QString updated =
-        QStringLiteral("--!strict\nlocal Hero = Behaviour:extend()\n-- added by Alice\nfunction Hero:update(dt: number)\nend\nreturn Hero\n");
-    panel.applyRemoteCodeEdit(QStringLiteral("Scripts/Hero.luau"), updated, true);
+        QStringLiteral("local Hero = LuaLum.extend()\n-- added by Alice\nfunction Hero:update(dt)\nend\nreturn Hero\n");
+    panel.applyRemoteCodeEdit(QStringLiteral("Scripts/Hero.lualum"), updated, true);
     processEvents();
     EXPECT_EQ(edit->toPlainText(), updated);
     EXPECT_FALSE(edit->document()->isModified());

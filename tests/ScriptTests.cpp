@@ -26,8 +26,8 @@ TEST(LuaScripting, PlatformerTemplateRunsWithLuaScriptsOnly) {
     const auto root = dir.path() / "Jump";
     auto project = Project::create(root, "Jump", ProjectTemplate::Platformer);
     ASSERT_TRUE(project.has_value()) << project.error().message;
-    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "Player.luau"));
-    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "FollowCamera.luau"));
+    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "Player.lualum"));
+    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "FollowCamera.lualum"));
     EXPECT_FALSE(std::filesystem::exists(root / "Scripts" / "Game.cpp"));
 
     auto scene = SceneSerializer::load(project->defaultScenePath());
@@ -38,7 +38,7 @@ TEST(LuaScripting, PlatformerTemplateRunsWithLuaScriptsOnly) {
     sim.setProjectRoot(root);
     sim.setScripts(&input);
     for (int i = 0; i < 15; ++i) sim.step();
-    EXPECT_EQ(sim.scriptInstances(), 2u) << "Player.luau and FollowCamera.luau both run";
+    EXPECT_EQ(sim.scriptInstances(), 2u) << "Player.lualum and FollowCamera.lualum both run";
 
     // Moving forward updates the player's position.
     entt::entity player = entt::null;
@@ -77,7 +77,7 @@ TEST(GameExport, ExportsForTheOtherPlatformWithItsBuildSupport) {
     ASSERT_TRUE(project.has_value()) << project.error().message;
     std::filesystem::create_directories(dir.path() / "Demo" / "Scripts");
     std::ofstream(dir.path() / "Demo" / "Scripts" / "Enemy.lua") << "return {}";
-    std::ofstream(dir.path() / "Demo" / "Scripts" / "Hero.luau") << "return {}";
+    std::ofstream(dir.path() / "Demo" / "Scripts" / "Hero.lualum") << "return {}";
     std::ofstream(dir.path() / "Demo" / "Scripts" / "Door.lgraph") << "{}";
 
     // An editor with the other platform's build support next to it (as the Hub installs it).
@@ -110,7 +110,7 @@ TEST(GameExport, ExportsForTheOtherPlatformWithItsBuildSupport) {
     EXPECT_TRUE(std::filesystem::exists(out / app::playerExecutable(other)));
     EXPECT_TRUE(std::filesystem::exists(out / "plugins" / "platforms" / "qpa.bin"));
     EXPECT_TRUE(std::filesystem::exists(out / "Game" / "Scripts" / "Enemy.lua"));
-    EXPECT_TRUE(std::filesystem::exists(out / "Game" / "Scripts" / "Hero.luau"));
+    EXPECT_TRUE(std::filesystem::exists(out / "Game" / "Scripts" / "Hero.lualum"));
     EXPECT_TRUE(std::filesystem::exists(out / "Game" / "Scripts" / "Door.lgraph"));
     EXPECT_TRUE(warnings.empty()) << "Lua and visual scripts work on every platform";
     std::ifstream script(*launcher, std::ios::binary);

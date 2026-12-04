@@ -125,7 +125,7 @@ struct SceneFrame {
     double timeSeconds;
     nvrhi::IDevice* gpu;
     const entt::registry& reg;
-    const EnvironmentSettings& env;
+    EnvironmentSettings env;
     SceneDrawStats stats{};
 
     // ---- prepareFrame

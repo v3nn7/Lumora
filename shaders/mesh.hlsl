@@ -483,6 +483,9 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
     // Transmission (surface.y bit 2): drawn with the see-through surfaces, over a copy of the scene.
     const bool transmissive = ((uint)object.surface.y & 4u) != 0u;
     s.transmission = transmissive ? saturate(object.transmission.x) * (1.0 - s.metallic) : 0.0;
+    if (gFrame.cloudWind.z > 1e-4) {
+        applyWetnessAndPuddles(s, gFrame.cloudWind.z, gFrame.cameraPositionTime.w);
+    }
 
     float3 specularWeight;
     bool hasSdfGi = (gPush.flags & 64u) != 0u && gFrame.volumeCount.z != 0u && gFrame.volumeCount.y != NO_TEXTURE;

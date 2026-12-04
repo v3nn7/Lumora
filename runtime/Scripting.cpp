@@ -888,7 +888,7 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
 ScriptRunner::~ScriptRunner() { destroyInstances(); }
 
 ScriptRunner::Kind ScriptRunner::kindOf(std::string_view behaviour) noexcept {
-    if (behaviour.ends_with(".luau") || behaviour.ends_with(".lua")) return Kind::Lua;
+    if (behaviour.ends_with(".luau") || behaviour.ends_with(".lualum") || behaviour.ends_with(".lua")) return Kind::Lua;
     if (behaviour.ends_with(".lgraph")) return Kind::Graph;
     return Kind::Unsupported;
 }

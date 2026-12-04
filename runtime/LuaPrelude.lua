@@ -378,6 +378,405 @@ function print(...)
 end
 
 ---------------------------------------------------------------------------------------------
+-- LuaLum: Official Lumora Luau Gameplay Framework (Signal, Tween, Timer, StateMachine, Pool, Math)
+---------------------------------------------------------------------------------------------
+LuaLum = {
+    version = "0.2.5-beta.1",
+}
+
+function LuaLum.extend()
+    return Behaviour:extend()
+end
+
+-- LuaLum.Math
+LuaLum.Math = {}
+function LuaLum.Math.clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+function LuaLum.Math.lerp(a, b, t) return a + (b - a) * t end
+function LuaLum.Math.inverseLerp(a, b, v)
+    if math.abs(b - a) < 1e-8 then return 0 end
+    return LuaLum.Math.clamp((v - a) / (b - a), 0, 1)
+end
+function LuaLum.Math.remap(inMin, inMax, outMin, outMax, v)
+    return LuaLum.Math.lerp(outMin, outMax, LuaLum.Math.inverseLerp(inMin, inMax, v))
+end
+function LuaLum.Math.damp(a, b, lambda, dt)
+    return LuaLum.Math.lerp(a, b, 1 - math.exp(-lambda * dt))
+end
+function LuaLum.Math.smoothstep(e0, e1, x)
+    local t = LuaLum.Math.inverseLerp(e0, e1, x)
+    return t * t * (3 - 2 * t)
+end
+function LuaLum.Math.approach(current, target, maxDelta)
+    if current < target then return math.min(current + maxDelta, target) end
+    return math.max(current - maxDelta, target)
+end
+function LuaLum.Math.sign(v) return v > 0 and 1 or (v < 0 and -1 or 0) end
+
+-- LuaLum.Signal
+LuaLum.Signal = {}
+LuaLum.Signal.__index = LuaLum.Signal
+function LuaLum.Signal.new()
+    return setmetatable({ _listeners = {} }, LuaLum.Signal)
+end
+function LuaLum.Signal:connect(fn)
+    local conn = { fn = fn, connected = true, once = false }
+    table.insert(self._listeners, conn)
+    return {
+        disconnect = function() conn.connected = false end,
+    }
+end
+function LuaLum.Signal:once(fn)
+    local conn = { fn = fn, connected = true, once = true }
+    table.insert(self._listeners, conn)
+    return {
+        disconnect = function() conn.connected = false end,
+    }
+end
+function LuaLum.Signal:fire(...)
+    local nextList = {}
+    for _, c in ipairs(self._listeners) do
+        if c.connected then
+            if c.once then c.connected = false end
+            c.fn(...)
+            if c.connected then table.insert(nextList, c) end
+        end
+    end
+    self._listeners = nextList
+end
+function LuaLum.Signal:disconnectAll()
+    self._listeners = {}
+end
+
+-- LuaLum.Tween
+LuaLum.Tween = { _active = {} }
+LuaLum.Tween.Ease = {
+    linear = function(t) return t end,
+    quadIn = function(t) return t * t end,
+    quadOut = function(t) return 1 - (1 - t) * (1 - t) end,
+    quadInOut = function(t) return t < 0.5 and 2 * t * t or 1 - ((-2 * t + 2) ^ 2) / 2 end,
+    cubicIn = function(t) return t * t * t end,
+    cubicOut = function(t) return 1 - (1 - t) ^ 3 end,
+    cubicInOut = function(t) return t < 0.5 and 4 * t * t * t or 1 - ((-2 * t + 2) ^ 3) / 2 end,
+    backOut = function(t)
+        local c1 = 1.70158
+        local c3 = c1 + 1
+        return 1 + c3 * ((t - 1) ^ 3) + c1 * ((t - 1) ^ 2)
+    end,
+    bounceOut = function(t)
+        local n1, d1 = 7.5625, 2.75
+        if t < 1 / d1 then return n1 * t * t
+        elseif t < 2 / d1 then t = t - 1.5 / d1; return n1 * t * t + 0.75
+        elseif t < 2.5 / d1 then t = t - 2.25 / d1; return n1 * t * t + 0.9375
+        else t = t - 2.625 / d1; return n1 * t * t + 0.984375 end
+    end,
+}
+function LuaLum.Tween.to(from, to, duration, easeName, onUpdate, onComplete)
+    local easeFn = type(easeName) == "function" and easeName or (LuaLum.Tween.Ease[easeName or "quadOut"] or LuaLum.Tween.Ease.quadOut)
+    local tw = {
+        from = from,
+        to = to,
+        duration = math.max(duration or 0.001, 1e-4),
+        elapsed = 0,
+        ease = easeFn,
+        onUpdate = onUpdate,
+        onComplete = onComplete,
+        cancelled = false,
+    }
+    table.insert(LuaLum.Tween._active, tw)
+    return { cancel = function() tw.cancelled = true end }
+end
+function LuaLum.Tween.update(dt)
+    local keep = {}
+    for _, tw in ipairs(LuaLum.Tween._active) do
+        if not tw.cancelled then
+            tw.elapsed = tw.elapsed + dt
+            local raw = math.min(tw.elapsed / tw.duration, 1)
+            local alpha = tw.ease(raw)
+            local val
+            if type(tw.from) == "table" and tw.from.lerp then
+                val = tw.from:lerp(tw.to, alpha)
+            else
+                val = tw.from + (tw.to - tw.from) * alpha
+            end
+            if tw.onUpdate then tw.onUpdate(val, raw) end
+            if raw >= 1 then
+                if tw.onComplete then tw.onComplete() end
+            else
+                table.insert(keep, tw)
+            end
+        end
+    end
+    LuaLum.Tween._active = keep
+end
+
+-- LuaLum.Timer
+LuaLum.Timer = { _tasks = {}, _nextId = 1 }
+function LuaLum.Timer.after(delay, fn)
+    local id = LuaLum.Timer._nextId
+    LuaLum.Timer._nextId = id + 1
+    table.insert(LuaLum.Timer._tasks, { id = id, remaining = math.max(delay, 0), interval = nil, fn = fn, cancelled = false })
+    return id
+end
+function LuaLum.Timer.every(interval, fn)
+    local id = LuaLum.Timer._nextId
+    LuaLum.Timer._nextId = id + 1
+    local iv = math.max(interval, 1e-4)
+    table.insert(LuaLum.Timer._tasks, { id = id, remaining = iv, interval = iv, fn = fn, cancelled = false })
+    return id
+end
+function LuaLum.Timer.cancel(id)
+    for _, t in ipairs(LuaLum.Timer._tasks) do
+        if t.id == id then t.cancelled = true end
+    end
+end
+function LuaLum.Timer.update(dt)
+    local keep = {}
+    for _, t in ipairs(LuaLum.Timer._tasks) do
+        if not t.cancelled then
+            t.remaining = t.remaining - dt
+            if t.remaining <= 0 then
+                t.fn()
+                if t.interval and not t.cancelled then
+                    t.remaining = t.interval
+                    table.insert(keep, t)
+                end
+            else
+                table.insert(keep, t)
+            end
+        end
+    end
+    LuaLum.Timer._tasks = keep
+end
+
+-- LuaLum.StateMachine
+LuaLum.StateMachine = {}
+LuaLum.StateMachine.__index = LuaLum.StateMachine
+function LuaLum.StateMachine.new(initial, states)
+    local sm = setmetatable({ _states = states or {}, _current = initial }, LuaLum.StateMachine)
+    local s = sm._states[initial]
+    if s and s.onEnter then s.onEnter(sm) end
+    return sm
+end
+function LuaLum.StateMachine:current() return self._current end
+function LuaLum.StateMachine:transition(name)
+    if name == self._current or not self._states[name] then return false end
+    local prev = self._states[self._current]
+    if prev and prev.onExit then prev.onExit(self) end
+    self._current = name
+    local nextS = self._states[name]
+    if nextS and nextS.onEnter then nextS.onEnter(self) end
+    return true
+end
+function LuaLum.StateMachine:update(dt)
+    local s = self._states[self._current]
+    if s and s.onUpdate then s.onUpdate(self, dt) end
+end
+
+-- LuaLum.Pool
+LuaLum.Pool = {}
+LuaLum.Pool.__index = LuaLum.Pool
+function LuaLum.Pool.new(factory, reset, initialSize)
+    local pool = setmetatable({ _factory = factory, _reset = reset, _free = {} }, LuaLum.Pool)
+    for _ = 1, (initialSize or 0) do
+        table.insert(pool._free, factory())
+    end
+    return pool
+end
+function LuaLum.Pool:acquire()
+    local n = #self._free
+    if n > 0 then
+        local obj = self._free[n]
+        self._free[n] = nil
+        return obj
+    end
+    return self._factory()
+end
+function LuaLum.Pool:release(obj)
+    if self._reset then self._reset(obj) end
+    table.insert(self._free, obj)
+end
+function LuaLum.Pool:size() return #self._free end
+
+-- LuaLum.EventBus (decoupled global pub/sub)
+LuaLum.EventBus = { _topics = {} }
+function LuaLum.EventBus.subscribe(topic, fn)
+    if not LuaLum.EventBus._topics[topic] then
+        LuaLum.EventBus._topics[topic] = LuaLum.Signal.new()
+    end
+    return LuaLum.EventBus._topics[topic]:connect(fn)
+end
+function LuaLum.EventBus.once(topic, fn)
+    if not LuaLum.EventBus._topics[topic] then
+        LuaLum.EventBus._topics[topic] = LuaLum.Signal.new()
+    end
+    return LuaLum.EventBus._topics[topic]:once(fn)
+end
+function LuaLum.EventBus.emit(topic, ...)
+    local sig = LuaLum.EventBus._topics[topic]
+    if sig then sig:fire(...) end
+end
+function LuaLum.EventBus.clear(topic)
+    if topic then LuaLum.EventBus._topics[topic] = nil else LuaLum.EventBus._topics = {} end
+end
+
+-- LuaLum.Spring (critically/under-damped harmonic spring for camera shake, UI & weapon sway)
+LuaLum.Spring = {}
+LuaLum.Spring.__index = LuaLum.Spring
+function LuaLum.Spring.new(initial, stiffness, damping)
+    local isVec = type(initial) == "table" and initial.lerp ~= nil
+    local zero = isVec and vec3(0, 0, 0) or 0
+    return setmetatable({
+        value = initial or 0,
+        target = initial or 0,
+        velocity = zero,
+        stiffness = stiffness or 180,
+        damping = damping or 18,
+    }, LuaLum.Spring)
+end
+function LuaLum.Spring:setTarget(t) self.target = t end
+function LuaLum.Spring:impulse(v) self.velocity = self.velocity + v end
+function LuaLum.Spring:update(dt)
+    local clamped = math.min(dt, 0.05)
+    local accel = (self.target - self.value) * self.stiffness - self.velocity * self.damping
+    self.velocity = self.velocity + accel * clamped
+    self.value = self.value + self.velocity * clamped
+    return self.value
+end
+
+-- LuaLum.Task (coroutine scheduler with LuaLum.Task.wait(seconds))
+LuaLum.Task = { _running = {} }
+function LuaLum.Task.spawn(fn)
+    local co = coroutine.create(fn)
+    local ok, waitSec = coroutine.resume(co)
+    if ok and coroutine.status(co) ~= "dead" then
+        table.insert(LuaLum.Task._running, { co = co, wait = tonumber(waitSec) or 0 })
+    end
+    return co
+end
+function LuaLum.Task.wait(seconds)
+    return coroutine.yield(seconds or 0)
+end
+function LuaLum.Task.update(dt)
+    local keep = {}
+    for _, item in ipairs(LuaLum.Task._running) do
+        item.wait = item.wait - dt
+        if item.wait <= 0 then
+            local ok, nextWait = coroutine.resume(item.co)
+            if ok and coroutine.status(item.co) ~= "dead" then
+                item.wait = tonumber(nextWait) or 0
+                table.insert(keep, item)
+            end
+        else
+            table.insert(keep, item)
+        end
+    end
+    LuaLum.Task._running = keep
+end
+
+-- LuaLum.Store (reactive observable state for HUD/inventory/HP)
+LuaLum.Store = {}
+LuaLum.Store.__index = LuaLum.Store
+function LuaLum.Store.new(initial)
+    local data = {}
+    if initial then
+        for k, v in pairs(initial) do data[k] = v end
+    end
+    return setmetatable({ _data = data, _watchers = {} }, LuaLum.Store)
+end
+function LuaLum.Store:get(key) return self._data[key] end
+function LuaLum.Store:set(key, val)
+    local prev = self._data[key]
+    if prev == val then return end
+    self._data[key] = val
+    local sig = self._watchers[key]
+    if sig then sig:fire(val, prev) end
+end
+function LuaLum.Store:watch(key, fn)
+    if not self._watchers[key] then self._watchers[key] = LuaLum.Signal.new() end
+    return self._watchers[key]:connect(fn)
+end
+
+-- LuaLum.BehaviorTree (Luau-native AI Behavior Tree builder)
+LuaLum.BehaviorTree = {}
+function LuaLum.BehaviorTree.action(fn)
+    return function(bb, dt) return fn(bb, dt) end
+end
+function LuaLum.BehaviorTree.condition(fn)
+    return function(bb, dt) return fn(bb, dt) and "Success" or "Failure" end
+end
+function LuaLum.BehaviorTree.sequence(children)
+    return function(bb, dt)
+        for _, c in ipairs(children) do
+            local s = c(bb, dt)
+            if s ~= "Success" then return s end
+        end
+        return "Success"
+    end
+end
+function LuaLum.BehaviorTree.selector(children)
+    return function(bb, dt)
+        for _, c in ipairs(children) do
+            local s = c(bb, dt)
+            if s ~= "Failure" then return s end
+        end
+        return "Failure"
+    end
+end
+function LuaLum.BehaviorTree.inverter(child)
+    return function(bb, dt)
+        local s = child(bb, dt)
+        if s == "Success" then return "Failure" elseif s == "Failure" then return "Success" end
+        return s
+    end
+end
+
+-- LuaLum.Quest (Luau-native quest & objective tracker with onCompleted signal)
+LuaLum.Quest = {}
+LuaLum.Quest.__index = LuaLum.Quest
+function LuaLum.Quest.new()
+    return setmetatable({ _quests = {}, onCompleted = LuaLum.Signal.new() }, LuaLum.Quest)
+end
+function LuaLum.Quest:register(id, title, objectives)
+    local objs = {}
+    for _, o in ipairs(objectives or {}) do
+        objs[o.id] = { id = o.id, required = o.required or 1, progress = 0 }
+    end
+    self._quests[id] = { id = id, title = title, active = false, completed = false, objectives = objs }
+end
+function LuaLum.Quest:start(id)
+    local q = self._quests[id]
+    if q then q.active = true end
+end
+function LuaLum.Quest:advance(id, objId, delta)
+    local q = self._quests[id]
+    if not q or not q.active or q.completed then return false end
+    local obj = q.objectives[objId]
+    if not obj then return false end
+    obj.progress = math.min(obj.progress + (delta or 1), obj.required)
+    local done = true
+    for _, o in pairs(q.objectives) do
+        if o.progress < o.required then done = false break end
+    end
+    if done then
+        q.completed = true
+        q.active = false
+        self.onCompleted:fire(id, q.title)
+    end
+    return true
+end
+function LuaLum.Quest:isCompleted(id)
+    local q = self._quests[id]
+    return q ~= nil and q.completed
+end
+
+-- Unified tick helper: advances Tweens, Timers, and Coroutine Tasks in one call.
+function LuaLum.update(dt)
+    LuaLum.Tween.update(dt)
+    LuaLum.Timer.update(dt)
+    LuaLum.Task.update(dt)
+end
+
+---------------------------------------------------------------------------------------------
 -- Called by the engine
 ---------------------------------------------------------------------------------------------
 local lumora = {}

@@ -23,6 +23,7 @@
 #include "renderer/vulkan/VulkanCommon.hpp"
 #include "scene/Landscape.hpp"
 #include "scene/Scene.hpp"
+#include "scene/WorldSystems.hpp"
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
@@ -376,6 +377,11 @@ SceneRenderer::SceneRenderer(RenderContext& context) : ctx_(context) {
     post.pixelEntry = "PSShaftsAdd";
     post.blend = BlendMode::Additive;
     shaftsAdd_ = make(post);
+    post.name = "LensOptics";
+    post.pixelShader = "postfx.optics.frag";
+    post.pixelEntry = "PSLensOptics";
+    post.blend = BlendMode::Opaque;
+    lensOptics_ = make(post);
     try {
         casSharpen_ = ctx_.createComputePipeline("sharpen.comp", "CSMain");
     } catch (const std::exception& e) {
@@ -813,7 +819,8 @@ SceneDrawStats SceneRenderer::build(RenderGraph& graph, FrameResources& frame, c
                                     const CameraView& camera, const RenderSettings& settings, RGImage output,
                                     nvrhi::Format outputFormat, VkExtent2D extent, double timeSeconds) {
     SceneFrame f{graph,  frame,  scene,      camera,      settings,         output,
-                 outputFormat, extent, timeSeconds, ctx_.gpu(), scene.registry(), scene.environment()};
+                 outputFormat, extent, timeSeconds, ctx_.gpu(), scene.registry(),
+                 evaluateEnvironmentAt(scene, camera.position)};
     prepareFrame(f);        // SceneRendererLights.cpp
     gatherObjects(f);       // SceneRendererObjects.cpp
 

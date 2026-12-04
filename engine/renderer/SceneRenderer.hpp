@@ -339,6 +339,7 @@ private:
     nvrhi::GraphicsPipelineHandle depthOfField_;
     nvrhi::GraphicsPipelineHandle shafts_;
     nvrhi::GraphicsPipelineHandle shaftsAdd_;
+    nvrhi::GraphicsPipelineHandle lensOptics_;
     std::unordered_map<int, nvrhi::GraphicsPipelineHandle> tonemap_;
     std::unordered_map<int, nvrhi::GraphicsPipelineHandle> overlay_;
     std::unordered_map<int, nvrhi::GraphicsPipelineHandle> fxaa_;

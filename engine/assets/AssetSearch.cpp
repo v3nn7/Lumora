@@ -76,7 +76,7 @@ AssetKind classifyAsset(const std::filesystem::path& path) {
     if (ext == ".lmat") return AssetKind::Material;
     if (ext == ".lmgraph") return AssetKind::MaterialGraph;
     if (ext == ".lprefab") return AssetKind::Prefab;
-    if (ext == ".luau" || ext == ".lua") return AssetKind::Script;
+    if (ext == ".luau" || ext == ".lualum" || ext == ".lua") return AssetKind::Script;
     if (ext == ".lgraph") return AssetKind::VisualScript;
     if (ext == ".wav" || ext == ".flac" || ext == ".mp3" || ext == ".ogg") return AssetKind::Audio;
     if (ext == ".lui") return AssetKind::UiDocument;

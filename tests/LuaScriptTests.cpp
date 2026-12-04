@@ -441,3 +441,79 @@ return Hero2D
     EXPECT_TRUE(sr.flipY) << "raycast2D hit the wall at +X and set flipY=true";
     EXPECT_TRUE(w.scene.registry().get<SpriteAnimatorComponent>(e).playing);
 }
+
+TEST(LuaScript, LuaLumFrameworkAndExtensionWork) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/LuaLumDemo.lualum", R"(
+local Demo = LuaLum.extend()
+function Demo:start()
+    self.sig = LuaLum.Signal.new()
+    self.fired = 0
+    self.sig:connect(function(v) self.fired = self.fired + v end)
+    self.sig:fire(3)
+
+    self.pool = LuaLum.Pool.new(function() return { x = 0 } end, function(o) o.x = 0 end, 2)
+    local item = self.pool:acquire()
+    item.x = 42
+    self.pool:release(item)
+
+    self.sm = LuaLum.StateMachine.new("Idle", {
+        Idle = {},
+        Active = {},
+    })
+    self.sm:transition("Active")
+
+    LuaLum.Tween.to(0, 10, 0.1, "quadOut", function(val)
+        self:setPosition(vec3(val, self.fired, self.pool:size()))
+    end)
+    LuaLum.Timer.after(0.05, function()
+        self:setScale(vec3(2, 2, 2))
+    end)
+
+    -- EventBus + Reactive Store + Spring + Coroutine Task + BehaviorTree + Quest
+    self.store = LuaLum.Store.new({ hp = 100 })
+    self.store:watch("hp", function(newVal) LuaLum.EventBus.emit("hp_changed", newVal) end)
+    self.lastHp = 100
+    LuaLum.EventBus.subscribe("hp_changed", function(v) self.lastHp = v end)
+    self.store:set("hp", 75)
+
+    self.spring = LuaLum.Spring.new(0, 200, 20)
+    self.spring:setTarget(5)
+
+    self.quests = LuaLum.Quest.new()
+    self.quests:register("q1", "Test Quest", { { id = "step", required = 2 } })
+    self.quests:start("q1")
+    self.quests:advance("q1", "step", 2)
+
+    local bt = LuaLum.BehaviorTree.selector({
+        LuaLum.BehaviorTree.sequence({
+            LuaLum.BehaviorTree.condition(function(bb) return bb.ready end),
+            LuaLum.BehaviorTree.action(function(bb) bb.ran = true return "Success" end),
+        }),
+    })
+    local bb = { ready = true, ran = false }
+    bt(bb, 0.016)
+    assert(bb.ran and self.quests:isCompleted("q1") and self.lastHp == 75)
+
+    LuaLum.Task.spawn(function()
+        LuaLum.Task.wait(0.05)
+        self:setRotation(vec3(0, 90, 0))
+    end)
+end
+function Demo:update(dt)
+    LuaLum.update(dt)
+    self.spring:update(dt)
+end
+return Demo
+)");
+    const entt::entity e = w.add("Demo", "Scripts/LuaLumDemo.lualum");
+    w.start();
+    for (int i = 0; i < 20; ++i) w.sim->step();
+
+    const auto& tr = w.scene.registry().get<TransformComponent>(e);
+    EXPECT_NEAR(tr.position.x, 10.0f, 1e-2f);
+    EXPECT_NEAR(tr.position.y, 3.0f, 1e-2f);
+    EXPECT_NEAR(tr.position.z, 2.0f, 1e-2f);
+    EXPECT_NEAR(tr.scale.x, 2.0f, 1e-2f);
+    EXPECT_NEAR(tr.rotationDeg.y, 90.0f, 1e-2f);
+}

@@ -507,6 +507,14 @@ void InspectorPanel::buildEnvironment() {
          [](EnvironmentSettings& e, const FieldValue& v) { e.cloudWindSpeed = std::get<float>(v); }},
         {"Sun Shafts", FieldKind::Float, 0, 4, 0.01f, [](const EnvironmentSettings& e) { return FieldValue(e.sunShafts); },
          [](EnvironmentSettings& e, const FieldValue& v) { e.sunShafts = std::get<float>(v); }},
+        {"Rain / Wetness", FieldKind::Float, 0, 1, 0.01f, [](const EnvironmentSettings& e) { return FieldValue(e.rainWetness); },
+         [](EnvironmentSettings& e, const FieldValue& v) { e.rainWetness = std::get<float>(v); }},
+        {"Dynamic Day/Night", FieldKind::Bool, 0, 1, 1, [](const EnvironmentSettings& e) { return FieldValue(e.dynamicTimeOfDay); },
+         [](EnvironmentSettings& e, const FieldValue& v) { e.dynamicTimeOfDay = std::get<bool>(v); }},
+        {"Time of Day (h)", FieldKind::Float, 0, 24, 0.1f, [](const EnvironmentSettings& e) { return FieldValue(e.timeOfDayHours); },
+         [](EnvironmentSettings& e, const FieldValue& v) { e.timeOfDayHours = std::get<float>(v); }},
+        {"Day Speed (h/min)", FieldKind::Float, 0, 60, 0.25f, [](const EnvironmentSettings& e) { return FieldValue(e.daySpeedHoursPerMin); },
+         [](EnvironmentSettings& e, const FieldValue& v) { e.daySpeedHoursPerMin = std::get<float>(v); }},
         {"Virtual Shadow Maps", FieldKind::Bool, 0, 1, 1, [](const EnvironmentSettings& e) { return FieldValue(e.virtualShadowMaps); },
          [](EnvironmentSettings& e, const FieldValue& v) { e.virtualShadowMaps = std::get<bool>(v); }},
     };
@@ -543,6 +551,12 @@ void InspectorPanel::buildEnvironment() {
          [](EnvironmentSettings& e, const FieldValue& v) { e.focusDistance = std::get<float>(v); }},
         {"Focus Range", FieldKind::Float, 0.01f, 1000, 0.1f, [](const EnvironmentSettings& e) { return FieldValue(e.focusRange); },
          [](EnvironmentSettings& e, const FieldValue& v) { e.focusRange = std::get<float>(v); }},
+        {"Chromatic Aberration", FieldKind::Float, 0, 0.05f, 0.0005f, [](const EnvironmentSettings& e) { return FieldValue(e.chromaticAberration); },
+         [](EnvironmentSettings& e, const FieldValue& v) { e.chromaticAberration = std::get<float>(v); }},
+        {"Lens Flare", FieldKind::Float, 0, 2, 0.01f, [](const EnvironmentSettings& e) { return FieldValue(e.lensFlare); },
+         [](EnvironmentSettings& e, const FieldValue& v) { e.lensFlare = std::get<float>(v); }},
+        {"Film Grain", FieldKind::Float, 0, 0.2f, 0.005f, [](const EnvironmentSettings& e) { return FieldValue(e.filmGrain); },
+         [](EnvironmentSettings& e, const FieldValue& v) { e.filmGrain = std::get<float>(v); }},
     };
     const EnvField environmentMap[] = {
         {"HDR Sky", FieldKind::Asset, 0, 0, 0, [](const EnvironmentSettings& e) { return FieldValue(e.skyTexture); },

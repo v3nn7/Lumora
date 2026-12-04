@@ -592,6 +592,10 @@ int lRequire(lua_State* L) {
     bool ok = false;
     std::string code = readFile(hostOf(L).projectRoot() / relative, ok);
     if (!ok) {
+        relative = "Scripts/" + base + ".lualum";
+        code = readFile(hostOf(L).projectRoot() / relative, ok);
+    }
+    if (!ok) {
         relative = "Scripts/" + base + ".lua";
         code = readFile(hostOf(L).projectRoot() / relative, ok);
     }
@@ -989,7 +993,11 @@ bool LuaHost::run(const std::string& code, std::string& error) {
         return false;
     }
     if (!compileAndLoad(L_, code, "=chunk", 0, codeGenReady_ && !debuggerActive(), error)) return false;
-    return protectedCall(0, 0, error);
+    if (!protectedCall(0, 0, error)) {
+        lua_gc(L_, LUA_GCCOLLECT, 0);
+        return false;
+    }
+    return true;
 }
 
 int LuaHost::loadClass(const std::string& file, std::string& error) {

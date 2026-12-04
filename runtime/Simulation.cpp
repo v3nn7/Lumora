@@ -215,6 +215,10 @@ void Simulation::step() {
     runRotatorSystem(scene_, dt);
     runOscillators(dt);
     runSpriteAnimatorSystem(scene_, dt);
+    if (auto& env = scene_.environment(); env.dynamicTimeOfDay && env.daySpeedHoursPerMin != 0.0f) {
+        env.timeOfDayHours = std::fmod(
+            std::fmod(env.timeOfDayHours + (dt / 60.0f) * env.daySpeedHoursPerMin, 24.0f) + 24.0f, 24.0f);
+    }
     timelines_->update(dt, animation_.get(), audio_.get());
     if (animation_) animation_->update(dt);
     if (rvoCrowd_ && rvoCrowd_->agentCount() > 0) rvoCrowd_->step(dt);

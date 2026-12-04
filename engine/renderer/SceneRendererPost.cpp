@@ -507,6 +507,31 @@ void SceneRenderer::addPostProcessing(SceneFrame& f) {
         stats.motionBlur = true;
     }
 
+    // ---- Cinematic Lens Optics: Anamorphic Lens Flare + Chromatic Aberration + Film Grain.
+    if (lensOptics_ && !settings.linearOutput &&
+        (env.chromaticAberration > 1e-4f || env.lensFlare > 1e-4f || env.filmGrain > 1e-4f)) {
+        const RGImage opticsOut = graph.createImage("LensOptics", {ctx_.hdrFormat(), extent.width, extent.height});
+        graph.addRasterPass(
+            "LensOptics",
+            [&](PassBuilder& b) {
+                b.writeColor(opticsOut, LoadOp::DontCare);
+                b.sample(sceneColor);
+            },
+            [this, stateFor, sceneColor, linearSampler, ca = std::max(env.chromaticAberration, 0.0f),
+             flare = std::max(env.lensFlare, 0.0f), grain = std::max(env.filmGrain, 0.0f),
+             t = static_cast<float>(timeSeconds)](PassContext& ctx) {
+                PushConstants pc;
+                pc.index0 = ctx.bindlessIndex(sceneColor);
+                pc.index2 = linearSampler;
+                pc.param0 = ca;
+                pc.param1 = flare;
+                pc.param2 = grain;
+                pc.param3 = t;
+                fullscreen(ctx.cmd, stateFor(lensOptics_, ctx), pc);
+            });
+        sceneColor = opticsOut;
+    }
+
     // ---- Automatic exposure: histogram of the image, then adaptation (see exposure_*.hlsl).
     RGImage exposureImage{};
     if (env.autoExposure && exposureHistogram_ && exposureAdapt_ && !settings.linearOutput) {

@@ -146,6 +146,7 @@ void SceneRenderer::prepareFrame(SceneFrame& f) {
                               std::max(env.cloudDensity, 0.0f));
         fc.cloudWind = glm::vec4(static_cast<float>(std::fmod(timeSeconds * env.cloudWindSpeed, 1.0e6)), 0.0f, 0.0f, 0.0f);
     }
+    fc.cloudWind.z = std::clamp(env.rainWetness, 0.0f, 1.0f);
     fc.grading = glm::vec4(std::max(env.contrast, 0.0f), std::max(env.saturation, 0.0f), std::clamp(env.temperature, -1.0f, 1.0f),
                            std::clamp(env.tint, -1.0f, 1.0f));
     fc.depthOfField = glm::vec4(std::max(env.focusDistance, 0.01f), std::max(env.focusRange, 0.01f),

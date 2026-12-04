@@ -7,10 +7,24 @@
 
 #include "common.hlsli"
 
+/// Golden-angle Vogel disk sample (smooth isotropic penumbra without axis-aligned blocky edges).
+float2 shadowVogelDisk(int sampleIndex, int sampleCount, float phi) {
+    const float kGoldenAngle = 2.39996323;
+    float r = sqrt((float(sampleIndex) + 0.5) / float(sampleCount));
+    float theta = float(sampleIndex) * kGoldenAngle + phi;
+    return float2(cos(theta), sin(theta)) * r;
+}
+
+/// Deterministic world-anchored rotation angle (avoids swimming while breaking up shadow texel stair-steps).
+float shadowDiskAngle(float3 worldPos) {
+    float3 q = floor(worldPos * 64.0);
+    return frac(sin(dot(q, float3(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2831853;
+}
+
 // ---- Spot and point light shadows: 8x8 tiles of a second depth atlas ----------------------
 
 /// Visibility from a shadowed spot or point light. A point light's six cube faces are six tiles
-/// starting at its first one (+X, -X, +Y, -Y, +Z, -Z). 3x3 PCF from four bilinear comparisons.
+/// starting at its first one (+X, -X, +Y, -Y, +Z, -Z). 12-tap rotated Vogel-disk soft PCF.
 float localShadow(GpuLight light, float3 position, float3 normal, float distance) {
     int tile = (int)light.spot.z;
     if (tile < 0 || gFrame.localShadowParams.x == 0.0) {
@@ -22,7 +36,7 @@ float localShadow(GpuLight light, float3 position, float3 normal, float distance
         tile += a.x >= a.y && a.x >= a.z ? (d.x > 0.0 ? 0 : 1) : (a.y >= a.z ? (d.y > 0.0 ? 2 : 3) : (d.z > 0.0 ? 4 : 5));
     }
     // Normal offset grows with the distance (texels get larger further from the light).
-    float3 p = position + normal * (0.02 + distance * 0.006);
+    float3 p = position + normal * (0.015 + distance * 0.005);
     float4 clip = mul(gFrame.localShadowMatrices[tile], float4(p, 1.0));
     if (clip.w <= 0.0) {
         return 1.0;
@@ -34,20 +48,20 @@ float localShadow(GpuLight light, float3 position, float3 normal, float distance
     float texel = gFrame.localShadowParams.y;
     float grid = gFrame.localShadowParams.z;
     float2 tileOrigin = float2(tile % (int)grid, tile / (int)grid) / grid;
-    // Stay 1.5 texels inside the tile so the filter never reads the neighbour.
-    float2 inTile = clamp(ndc.xy * 0.5 + 0.5, texel * grid * 1.5, 1.0 - texel * grid * 1.5);
-    float2 uv = tileOrigin + inTile / grid;
+    float2 tileMin = tileOrigin + texel * 1.5;
+    float2 tileMax = tileOrigin + (1.0 / grid) - texel * 1.5;
+    float2 uv = clamp(tileOrigin + (ndc.xy * 0.5 + 0.5) / grid, tileMin, tileMax);
     uint atlas = asuint(gPush.param0);
     uint smp = (uint)gFrame.shadowParams.y;
     float depth = ndc.z - 0.0005;
+    float phi = shadowDiskAngle(position);
+    float radius = texel * 2.25;
     float sum = 0.0;
-    [unroll] for (int j = 0; j < 2; ++j) {
-        [unroll] for (int i = 0; i < 2; ++i) {
-            float2 offset = (float2(i, j) - 0.5) * texel;
-            sum += gTextures[atlas].SampleCmpLevelZero(gShadowSamplers[smp], uv + offset, depth);
-        }
+    [unroll] for (int i = 0; i < 12; ++i) {
+        float2 sampleUv = clamp(uv + shadowVogelDisk(i, 12, phi) * radius, tileMin, tileMax);
+        sum += gTextures[atlas].SampleCmpLevelZero(gShadowSamplers[smp], sampleUv, depth);
     }
-    return sum * 0.25;
+    return sum * (1.0 / 12.0);
 }
 
 // ---- Sun shadows: 4 cascades in a 2x2 depth atlas ---------------------------------------
@@ -168,21 +182,22 @@ float vsmShadow(float3 worldPosition, float3 normal, float3 toLight) {
         if (entry.w < 0.5 || entry.y != page.x || entry.z != page.y) {
             continue;  // not resident (yet): a coarser level
         }
-        // Stay inside the page (the filter reaches 1.5 texels out): its neighbours in the pool
-        // hold other places.
-        float2 inPage = clamp(pageCoords - page, 2.0 / texels, 1.0 - 2.0 / texels);
+        // Stay inside the physical page so the rotated Vogel disk never bleeds into an adjacent page.
+        float2 inPage = clamp(pageCoords - page, 3.0 / texels, 1.0 - 3.0 / texels);
         float2 physical = float2(fmod(entry.x, pool), floor(entry.x / pool));
+        float2 pageMin = (physical + 1.5 / texels) / pool;
+        float2 pageMax = (physical + 1.0 - 1.5 / texels) / pool;
         float2 uv = (physical + inPage) / pool;
-        float depth = (ls.z - gFrame.vsmDepth.x) * gFrame.vsmDepth.y - texelWorld * 2.0 * gFrame.vsmDepth.y;
-        // 3 x 3 tent of bilinear comparisons (weights 1 2 1): a smooth 4 x 4 texel penumbra.
+        float depth = (ls.z - gFrame.vsmDepth.x) * gFrame.vsmDepth.y - texelWorld * 1.6 * gFrame.vsmDepth.y;
+        // 16-tap rotated Vogel-disk soft PCF: eliminates blocky texel stair-stepping on VSM edges.
+        float phi = shadowDiskAngle(worldPosition);
+        float radius = inv * 2.75;
         float sum = 0.0;
-        [unroll] for (int j = -1; j <= 1; ++j) {
-            [unroll] for (int i = -1; i <= 1; ++i) {
-                float weight = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0);
-                sum += weight * gTextures[gPush.index1].SampleCmpLevelZero(gShadowSamplers[smp], uv + float2(i, j) * inv, depth);
-            }
+        [unroll] for (int i = 0; i < 16; ++i) {
+            float2 sampleUv = clamp(uv + shadowVogelDisk(i, 16, phi) * radius, pageMin, pageMax);
+            sum += gTextures[gPush.index1].SampleCmpLevelZero(gShadowSamplers[smp], sampleUv, depth);
         }
-        return sum / 16.0;
+        return sum * (1.0 / 16.0);
     }
     return 1.0;
 }

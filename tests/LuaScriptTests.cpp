@@ -359,3 +359,38 @@ return Runner
     EXPECT_TRUE(host.nativeCodeGenActive()) << "Luau Native CodeGen JIT should be active on 64-bit host";
 #endif
 }
+
+TEST(LuaScript, InstantHotReloadDuringPlayModeWithoutRestart) {
+    LuaWorld w;
+    const auto scriptPath = w.dir.path() / "Scripts/HotMover.luau";
+    write(scriptPath, R"(
+local Mover = Behaviour:extend()
+function Mover:update(dt: number)
+    local p = self:position()
+    p.x += 1.0
+    self:setPosition(p)
+end
+return Mover
+)");
+
+    const entt::entity e = w.add("Hero", "Scripts/HotMover.luau");
+    w.start();
+    w.sim->step();
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(e).position.x, 1.0f);
+
+    // Overwrite the .luau script and trigger immediate hot-reload during Play mode (no Stop -> Play).
+    write(scriptPath, R"(
+local Mover = Behaviour:extend()
+function Mover:update(dt: number)
+    local p = self:position()
+    p.x += 10.0
+    self:setPosition(p)
+end
+return Mover
+)");
+    ASSERT_TRUE(w.sim->reloadScript(scriptPath));
+    w.sim->step();
+
+    // Entity preserved its previous x=1.0 position and applied the new +10.0 behaviour immediately.
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(e).position.x, 11.0f);
+}

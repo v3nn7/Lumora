@@ -1062,6 +1062,33 @@ std::vector<std::string> LuaHost::changedFiles() {
     return changed;
 }
 
+bool LuaHost::invalidateFile(const std::string& file) {
+    if (L_ == nullptr) return false;
+    bool removed = false;
+    if (const auto it = classes_.find(file); it != classes_.end()) {
+        if (it->second.ref != LUA_NOREF) lua_unref(L_, it->second.ref);
+        classes_.erase(it);
+        removed = true;
+    }
+    lua_newtable(L_);
+    lua_setfield(L_, LUA_REGISTRYINDEX, "lumora.modules");
+    return removed;
+}
+
+std::vector<std::string> LuaHost::invalidateAll() {
+    std::vector<std::string> files;
+    if (L_ == nullptr) return files;
+    files.reserve(classes_.size());
+    for (auto& [file, entry] : classes_) {
+        files.push_back(file);
+        if (entry.ref != LUA_NOREF) lua_unref(L_, entry.ref);
+    }
+    classes_.clear();
+    lua_newtable(L_);
+    lua_setfield(L_, LUA_REGISTRYINDEX, "lumora.modules");
+    return files;
+}
+
 // ---- LuaInstance ------------------------------------------------------------------------------
 
 LuaInstance::~LuaInstance() {

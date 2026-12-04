@@ -2,15 +2,18 @@
 // (the offscreen platform has no Vulkan surfaces); see RendererTests for GPU coverage.
 #include "TestUtils.hpp"
 
+#include "assets/AssetLibrary.hpp"
 #include "collab/CollabClient.hpp"
 #include "collab/CollabServer.hpp"
 #include "common/AppContext.hpp"
 #include "common/ProjectUi.hpp"
 #include "common/VulkanViewport.hpp"
+#include "editor/Commands.hpp"
 #include "editor/EditorContext.hpp"
 #include "editor/EditorWindow.hpp"
 #include "editor/InspectorPanel.hpp"
 #include "editor/LandscapeEditorPanel.hpp"
+#include "editor/MaterialEditor.hpp"
 #include "editor/McpServer.hpp"
 #include "editor/ProfilerPanel.hpp"
 #include "hub/HubWindow.hpp"
@@ -40,6 +43,7 @@
 #include <QSettings>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QUndoStack>
 
 using namespace lumora;
 
@@ -1748,6 +1752,49 @@ TEST(LandscapeEditor, SculptsPaintsSplatAndFoliageWithUndoRedo) {
     EXPECT_EQ(loadPaintedFoliage(dir.path() / fol.paintedFile).size(), 0u);
     ASSERT_TRUE(panel.undoStroke());
     EXPECT_EQ(loadPaintedFoliage(dir.path() / fol.paintedFile).size(), paintedCount);
+}
+
+TEST(MaterialEditor, UndoRedoAndBurstMergeUpdateDiskAndLibrary) {
+    test::TempDir dir;
+    const std::filesystem::path matPath = dir.path() / "Content/Materials/Metal.lmat";
+    MaterialAsset initial;
+    initial.roughness = 0.25f;
+    initial.metallic = 0.0f;
+    ASSERT_TRUE(saveMaterial(initial, matPath).has_value());
+
+    AssetLibrary assets(dir.path());
+    QUndoStack undoStack;
+    editor::MaterialEditor matEditor(app::toQString(matPath), "Content/Materials/Metal.lmat", &assets, {}, {}, &undoStack);
+    ASSERT_TRUE(matEditor.isLoaded());
+    EXPECT_FLOAT_EQ(matEditor.material().roughness, 0.25f);
+
+    // Push two consecutive roughness edits (slider scrub) — should merge into 1 undo step.
+    MaterialAsset step1 = initial;
+    step1.roughness = 0.50f;
+    undoStack.push(new editor::MaterialCommand(app::toQString(matPath), "Content/Materials/Metal.lmat", &assets,
+                                               QStringLiteral("roughness"), QStringLiteral("Roughness"), initial, step1,
+                                               &matEditor));
+    MaterialAsset step2 = step1;
+    step2.roughness = 0.85f;
+    undoStack.push(new editor::MaterialCommand(app::toQString(matPath), "Content/Materials/Metal.lmat", &assets,
+                                               QStringLiteral("roughness"), QStringLiteral("Roughness"), step1, step2,
+                                               &matEditor));
+    EXPECT_EQ(undoStack.count(), 1) << "consecutive edits of the same material field must merge";
+    EXPECT_FLOAT_EQ(matEditor.material().roughness, 0.85f);
+    EXPECT_FLOAT_EQ(assets.material("Content/Materials/Metal.lmat")->roughness, 0.85f);
+
+    // Undo restores 0.25 on disk, in AssetLibrary, and in MaterialEditor.
+    undoStack.undo();
+    EXPECT_FLOAT_EQ(matEditor.material().roughness, 0.25f);
+    EXPECT_FLOAT_EQ(assets.material("Content/Materials/Metal.lmat")->roughness, 0.25f);
+    auto onDiskAfterUndo = loadMaterial(matPath);
+    ASSERT_TRUE(onDiskAfterUndo.has_value());
+    EXPECT_FLOAT_EQ(onDiskAfterUndo->roughness, 0.25f);
+
+    // Redo reapplies 0.85.
+    undoStack.redo();
+    EXPECT_FLOAT_EQ(matEditor.material().roughness, 0.85f);
+    EXPECT_FLOAT_EQ(assets.material("Content/Materials/Metal.lmat")->roughness, 0.85f);
 }
 
 TEST(InspectorCollab, RemoteValueAndOtherEntityPatchesDoNotRebuildOrLockWidth) {

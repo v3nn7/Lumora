@@ -230,7 +230,7 @@ QWidget* InspectorPanel::materialSection(const std::string& key) {
         layout->addLayout(row);
         return section;
     }
-    auto* editor = new MaterialEditor(file, key, assets_, pickAsset_, materialPreview_);
+    auto* editor = new MaterialEditor(file, key, assets_, pickAsset_, materialPreview_, &ctx_.undoStack());
     const QString relKey = QString::fromStdString(key);
     connect(editor, &MaterialEditor::changed, this, [this, relKey] { emit materialEdited(relKey); });
     layout->addWidget(editor);

@@ -113,6 +113,8 @@ public:
     [[nodiscard]] std::size_t scriptInstances() const noexcept;
     /// Immediately reloads an open .lui UI document (e.g. after saving in the UI Editor).
     bool reloadUi(const std::filesystem::path& file);
+    /// Immediately hot-reloads a saved Luau (.luau/.lua) script in the running simulation.
+    bool reloadScript(const std::filesystem::path& file);
     /// Executes a Luau snippet inside the active simulation's Luau state (for live console/MCP).
     bool runLua(const std::string& code, std::string& error);
 

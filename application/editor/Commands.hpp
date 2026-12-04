@@ -1,20 +1,28 @@
 #pragma once
 
+#include "assets/Material.hpp"
 #include "core/Uuid.hpp"
 #include "scene/ComponentRegistry.hpp"
 #include "scene/Components.hpp"
 
 #include <nlohmann/json.hpp>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QUndoCommand>
 
 #include <functional>
+#include <string>
+
+namespace lumora {
+class AssetLibrary;
+}
 
 namespace lumora::editor {
 
 class EditorContext;
+class MaterialEditor;
 
-enum class CommandId : int { Field = 1, Environment = 2, Transform = 3 };
+enum class CommandId : int { Field = 1, Environment = 2, Transform = 3, Material = 4 };
 
 /// Structural edits (create/delete/duplicate/reparent/rename, add/remove component): the scene
 /// is captured before and after; undo/redo apply the per-entity difference (ScenePatch), so
@@ -93,6 +101,31 @@ private:
     TransformComponent before_;
     TransformComponent after_;
     bool applied_ = true;
+};
+
+/// Material asset (.lmat) edit in the Inspector; merges consecutive edits of the same field
+/// (slider drags, colour picking) within a short window into one undo step, writes the `.lmat`
+/// file atomically, reloads the AssetLibrary, and refreshes the MaterialEditor if still open.
+class MaterialCommand final : public QUndoCommand {
+public:
+    MaterialCommand(QString file, std::string key, AssetLibrary* assets, QString fieldId, QString fieldLabel,
+                    MaterialAsset before, MaterialAsset after, MaterialEditor* editor = nullptr);
+    void undo() override;
+    void redo() override;
+    [[nodiscard]] int id() const override { return static_cast<int>(CommandId::Material); }
+    bool mergeWith(const QUndoCommand* other) override;
+
+private:
+    void apply(const MaterialAsset& value);
+
+    QString file_;
+    std::string key_;
+    AssetLibrary* assets_ = nullptr;
+    QString fieldId_;
+    MaterialAsset before_;
+    MaterialAsset after_;
+    QPointer<MaterialEditor> editor_;
+    QElapsedTimer age_;
 };
 
 } // namespace lumora::editor

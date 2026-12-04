@@ -87,6 +87,9 @@ public:
     [[nodiscard]] std::string takeSceneRequest() { return std::exchange(context_.pendingScene, {}); }
     /// Immediately reloads an open .lui UI document if it is currently displayed.
     bool reloadUi(const std::filesystem::path& file) { return context_.screens.reload(file); }
+    /// Immediately hot-reloads a Luau (.luau/.lua) script or shared module in a running simulation
+    /// without stopping Play mode. Returns true if at least one behaviour was reloaded.
+    bool reloadScript(const std::filesystem::path& file);
     /// Executes a Luau snippet inside this runner's LuaHost (creating it if needed).
     bool runLua(const std::string& code, std::string& error);
     /// Destroys every behaviour instance; new ones are created on the next update (after the

@@ -127,6 +127,15 @@ public:
     /// forgotten, so the next create() loads the new code.
     [[nodiscard]] std::vector<std::string> changedFiles();
 
+    /// Immediately forgets the cached class for `file` (and clears `require()` module cache)
+    /// so the next create() compiles and loads the updated source right away without waiting
+    /// for filesystem timestamp polling. Returns true if `file` was cached.
+    bool invalidateFile(const std::string& file);
+
+    /// Immediately forgets every cached class and `require()` module (e.g. when a shared
+    /// helper module is saved during Play mode). Returns the list of invalidated class files.
+    [[nodiscard]] std::vector<std::string> invalidateAll();
+
     /// Runs a chunk of Lua in the sandbox (tests, console). Returns false with `error` set.
     bool run(const std::string& code, std::string& error);
 

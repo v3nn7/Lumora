@@ -895,6 +895,11 @@ void EditorWindow::buildDocks() {
     code_->setProjectRoot(app::toQString(project_.rootDir()));
     codeDock_ = makeDock(this, overlay, tr("Code"), QStringLiteral("dock.code"), QStringLiteral("code"), code_);
     connect(code_, &CodeEditorPanel::placementToggled, this, [this] { setCodeInMainArea(!codeInMainArea()); });
+    connect(code_, &CodeEditorPanel::fileSaved, this, [this](const QString& file) {
+        if (simulation_ && simulation_->reloadScript(app::toPath(file))) {
+            statusBar()->showMessage(tr("Hot-reloaded %1 in Play mode").arg(QFileInfo(file).fileName()), 3000);
+        }
+    });
     connect(code_, &CodeEditorPanel::localCodePresenceChanged, this,
             [this](const QString& relPath, int line, int col, int anchorLine, int anchorCol, bool hasMouse,
                    int mouseLine, int mouseCol, bool typing) {

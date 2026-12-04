@@ -567,6 +567,47 @@ std::vector<NodeDef> buildLibrary() {
                              x.out(5, Value::ofNumber(hit.distance));
                          }));
 
+    // -- 2D Physics & Sprites
+    lib.push_back(action("physics2d.setVelocity", "Set Velocity 2D", "2D", "Sets a 2D rigid body's XY velocity.",
+                         {ent(), num("vx", 0.0), num("vy", 0.0)}, {}, [](Exec& x) {
+                             const float xyz[3] = {static_cast<float>(x.number(2)), static_cast<float>(x.number(3)), 0.0f};
+                             x.api().setVelocity(x.ctx(), x.entity(1), xyz);
+                         }));
+    lib.push_back(action("physics2d.addForce", "Add Force 2D", "2D", "Applies a 2D force in the XY plane.",
+                         {ent(), num("fx", 0.0), num("fy", 0.0)}, {}, [](Exec& x) {
+                             const float xyz[3] = {static_cast<float>(x.number(2)), static_cast<float>(x.number(3)), 0.0f};
+                             x.api().addForce(x.ctx(), x.entity(1), xyz, 0);
+                         }));
+    lib.push_back(action("physics2d.raycast", "Raycast 2D", "2D", "Casts a 2D ray in the XY plane.",
+                         {num("ox", 0.0), num("oy", 0.0), num("dx", 1.0), num("dy", 0.0), num("maxDistance", 100.0)},
+                         {boolean("hit"), ent("entity"), vec("point"), vec("normal"), num("distance")}, [](Exec& x) {
+                             const float origin[3] = {static_cast<float>(x.number(1)), static_cast<float>(x.number(2)), 0.0f};
+                             const Vec3 d = normalize({static_cast<float>(x.number(3)), static_cast<float>(x.number(4)), 0.0f});
+                             const float dir[3] = {d.x, d.y, 0.0f};
+                             script::RayHit hit;
+                             const bool ok = x.api().raycast(x.ctx(), origin, dir, static_cast<float>(x.number(5)), &hit) != 0;
+                             x.out(1, Value::ofBool(ok));
+                             x.out(2, Value::ofEntity(ok ? hit.entity : kNoEntity));
+                             x.out(3, Value::ofVec3(hit.point));
+                             x.out(4, Value::ofVec3(hit.normal));
+                             x.out(5, Value::ofNumber(hit.distance));
+                         }));
+    lib.push_back(action("sprite2d.setFrame", "Set Sprite Frame", "2D", "Sets the SpriteAnimator frame index.",
+                         {ent(), num("frame", 0.0)}, {}, [](Exec& x) {
+                             if (x.api().sprite2d) {
+                                 x.api().sprite2d(x.ctx(), x.entity(1), 0, static_cast<int>(x.number(2)), 0, 0.0f, 0);
+                             }
+                         }));
+    lib.push_back(action("sprite2d.playAnim", "Play Sprite Anim", "2D", "Plays a 2D sprite-sheet animation range.",
+                         {ent(), num("startFrame", 0.0), num("frameCount", 4.0), num("fps", 12.0), boolean("loop", true)}, {},
+                         [](Exec& x) {
+                             if (x.api().sprite2d) {
+                                 x.api().sprite2d(x.ctx(), x.entity(1), 3, static_cast<int>(x.number(2)),
+                                                  static_cast<int>(x.number(3)), static_cast<float>(x.number(4)),
+                                                  x.flag(5) ? 1 : 0);
+                             }
+                         }));
+
     // -- Character
     lib.push_back(action("character.move", "Character Move", "Character", "Walks the Character Controller (m/s).",
                          {vec("velocity")}, {}, [](Exec& x) {

@@ -6,6 +6,8 @@
 #include "common/ProjectUi.hpp"
 #include "hub/HubSettingsPage.hpp"
 #include "hub/HubWindow.hpp"
+#include "hub/NewProjectDialog.hpp"
+#include "hub/ProjectListModel.hpp"
 #include "project/Project.hpp"
 
 #include <QApplication>
@@ -94,6 +96,32 @@ TEST(HubWindowTest, DropAddsExistingProjectAndSelectsIt) {
     ASSERT_TRUE(list->currentIndex().isValid()) << "the added project is selected";
     EXPECT_EQ(list->currentIndex().data(Qt::DisplayRole).toString(), QStringLiteral("Dropped"));
     EXPECT_EQ(context.recentProjects().entries().size(), 1u);
+    QSettings().clear();
+}
+
+TEST(HubWindowTest, NewProject2DDimensionFilterAndBadgeRole) {
+    QSettings().clear();
+    test::TempDir dir;
+    auto proj2d = Project::create(dir.path() / "Plat2D", "Plat2D", ProjectTemplate::Platformer2D);
+    ASSERT_TRUE(proj2d.has_value()) << proj2d.error().message;
+    EXPECT_TRUE(proj2d->is2D());
+
+    AppContext context(AppOptions{});
+    while (!context.recentProjects().entries().empty()) {
+        context.recentProjects().remove(context.recentProjects().entries().front().descriptor);
+    }
+    HubWindow hub(context);
+    auto* list = hub.findChild<QListView*>(QStringLiteral("projectList"));
+    ASSERT_NE(list, nullptr);
+    ASSERT_TRUE(hub.addExistingProject(toQString(dir.path() / "Plat2D")));
+    ASSERT_EQ(list->model()->rowCount(), 1);
+    EXPECT_EQ(list->currentIndex().data(ProjectListModel::DimensionRole).toString(), QStringLiteral("2D"));
+
+    NewProjectDialog dlg(context);
+    dlg.setDimensionFilter(ProjectDimension::Mode2D);
+    EXPECT_EQ(dlg.dimensionFilter(), ProjectDimension::Mode2D);
+    dlg.setDimensionFilter(ProjectDimension::Mode3D);
+    EXPECT_EQ(dlg.dimensionFilter(), ProjectDimension::Mode3D);
     QSettings().clear();
 }
 

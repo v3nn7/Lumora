@@ -13,6 +13,7 @@
 #include "editor/EditorWindow.hpp"
 #include "editor/InspectorPanel.hpp"
 #include "editor/LandscapeEditorPanel.hpp"
+#include "editor/TilemapPalettePanel.hpp"
 #include "editor/MaterialEditor.hpp"
 #include "editor/McpServer.hpp"
 #include "editor/ProfilerPanel.hpp"
@@ -2109,4 +2110,59 @@ TEST(CodeEditor, LiveCollabCursorsMouseAndNonDestructiveRemoteEdit) {
     processEvents();
     EXPECT_EQ(edit->toPlainText(), updated);
     EXPECT_FALSE(edit->document()->isModified());
+}
+
+TEST_F(EditorUiTest, Mode2DAutoEnableToggleTilemapAndSpriteDrop) {
+    // Create a 2D Platformer project and open it in the editor.
+    auto proj2d = Project::create(dir_.path() / "Game2D", "Game2D", ProjectTemplate::Platformer2D);
+    ASSERT_TRUE(proj2d.has_value()) << proj2d.error().message;
+    ASSERT_TRUE(application_->openEditor(app::toQString(proj2d->descriptorPath())));
+    processEvents();
+    editor::EditorWindow* editor = application_->editor();
+    ASSERT_NE(editor, nullptr);
+
+    // 2D project opens automatically in 2D orthographic viewport mode.
+    EXPECT_TRUE(editor->isMode2D());
+    EXPECT_TRUE(editor->viewportClient().viewportCamera(16.0f / 9.0f).orthographic);
+    EXPECT_TRUE(editor->viewportClient().viewportSettings().grid2D);
+    EXPECT_TRUE(editor->viewportClient().gizmo().isMode2D());
+
+    // Toggling 2D/3D switches projection and gizmo mode.
+    editor->setMode2D(false);
+    EXPECT_FALSE(editor->isMode2D());
+    EXPECT_FALSE(editor->viewportClient().viewportCamera(16.0f / 9.0f).orthographic);
+    EXPECT_FALSE(editor->viewportClient().viewportSettings().grid2D);
+    editor->setMode2D(true);
+    EXPECT_TRUE(editor->isMode2D());
+
+    // Painting with TilemapPalettePanel modifies the tilemap and supports Undo.
+    ASSERT_NE(editor->tilemapPanel(), nullptr);
+    Scene& scene = *editor->editScene();
+    entt::entity tmEntity = entt::null;
+    for (auto [e, tm] : scene.registry().view<TilemapComponent>().each()) tmEntity = e;
+    ASSERT_NE(tmEntity, entt::entity{entt::null});
+    editor->context().select(scene.uuidOf(tmEntity));
+    processEvents();
+
+    const glm::vec3 tmOrigin = scene.registry().get<TransformComponent>(tmEntity).position;
+    editor->tilemapPanel()->setActiveTile(3);
+    ASSERT_TRUE(editor->tilemapPanel()->paintAtWorldXY({tmOrigin.x + 1.5f, tmOrigin.y + 2.5f}, false));
+    EXPECT_EQ(scene.registry().get<TilemapComponent>(tmEntity).tileAt(1, 2), 3);
+    editor->context().undoStack().undo();
+    EXPECT_EQ(scene.registry().get<TilemapComponent>(tmEntity).tileAt(1, 2), -1);
+
+    // Dropping a PNG sprite onto the 2D viewport creates an entity with SpriteRendererComponent.
+    const QString spritePath = app::toQString(proj2d->contentDir() / "hero.png");
+    QImage img(16, 16, QImage::Format_RGBA8888);
+    img.fill(Qt::green);
+    ASSERT_TRUE(img.save(spritePath, "PNG"));
+
+    const std::size_t beforeCount = scene.entityCount();
+    editor->dropOnViewport({spritePath}, glm::vec2(0.0f, 0.0f));
+    processEvents();
+    EXPECT_EQ(scene.entityCount(), beforeCount + 1u);
+    const entt::entity created = editor->context().selectedEntity();
+    ASSERT_NE(created, entt::entity{entt::null});
+    ASSERT_TRUE(scene.registry().all_of<SpriteRendererComponent>(created));
+    EXPECT_EQ(scene.registry().get<SpriteRendererComponent>(created).texture, "Content/hero.png");
 }

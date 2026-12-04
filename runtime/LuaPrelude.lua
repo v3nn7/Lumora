@@ -118,6 +118,23 @@ function Behaviour:rotateBy(v) self:setRotation(self:rotation() + v) end
 function Behaviour:velocity(e) local x, y, z = engine.getVelocity(e or self.entity); return vec3(x or 0, y or 0, z or 0) end
 function Behaviour:setVelocity(v, e) engine.setVelocity(e or self.entity, vecArgs(v)) end
 function Behaviour:addForce(v, e) engine.addForce(e or self.entity, v.x, v.y, v.z, false) end
+function Behaviour:setVelocity2D(vx, vy, e) engine.setVelocity(e or self.entity, vx, vy, 0) end
+function Behaviour:addForce2D(fx, fy, e) engine.addForce(e or self.entity, fx, fy, 0, false) end
+function Behaviour:addImpulse2D(ix, iy, e) engine.addForce(e or self.entity, ix, iy, 0, true) end
+function Behaviour:raycast2D(ox, oy, dx, dy, maxDistance)
+    local e, px, py, pz, nx, ny, nz, d = engine.raycast(ox, oy, 0, dx, dy, 0, maxDistance or 1000)
+    if not e then return nil end
+    return { entity = e, point = vec3(px, py, pz), normal = vec3(nx, ny, nz), distance = d }
+end
+function Behaviour:setSpriteFrame(frame, e) return engine.sprite2d(e or self.entity, 0, frame, 0, 0, 0) ~= 0 end
+function Behaviour:spriteFrame(e) return engine.sprite2d(e or self.entity, 1, 0, 0, 0, 0) end
+function Behaviour:setSpriteFlip(flipX, flipY, e)
+    return engine.sprite2d(e or self.entity, 2, flipX and 1 or 0, flipY and 1 or 0, 0, 0) ~= 0
+end
+function Behaviour:playSpriteAnim(startFrame, frameCount, fps, loop, e)
+    return engine.sprite2d(e or self.entity, 3, startFrame or 0, frameCount or 1, fps or 12, loop == nil and true or loop) ~= 0
+end
+function Behaviour:stopSpriteAnim(e) return engine.sprite2d(e or self.entity, 4, 0, 0, 0, 0) ~= 0 end
 function Behaviour:addImpulse(v, e) engine.addForce(e or self.entity, v.x, v.y, v.z, true) end
 --- Returns nil, or { entity, point, normal, distance }.
 function Behaviour:raycast(origin, direction, maxDistance)

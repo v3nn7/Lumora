@@ -829,6 +829,59 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
     api_.rpc = apiRpc;
     api_.netEntity = apiNetEntity;
     api_.netValue = apiNetValue;
+    api_.sprite2d = [](void* raw, script::Entity entity, int command, int a, int b, float f, int flag) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        const entt::entity e = toEntity(entity);
+        if (c == nullptr || c->scene == nullptr || !c->scene->registry().valid(e)) return 0;
+        auto& reg = c->scene->registry();
+        switch (command) {
+            case 0: {  // setFrame
+                if (auto* anim = reg.try_get<SpriteAnimatorComponent>(e)) {
+                    anim->currentFrame = std::max(a, 0);
+                    anim->elapsed = 0.0f;
+                    if (auto* sr = reg.try_get<SpriteRendererComponent>(e)) {
+                        sr->uvRect = anim->frameUvRect(anim->currentFrame);
+                    }
+                    return 1;
+                }
+                return 0;
+            }
+            case 1: {  // getFrame
+                if (const auto* anim = reg.try_get<SpriteAnimatorComponent>(e)) return anim->currentFrame;
+                return -1;
+            }
+            case 2: {  // setFlip
+                if (auto* sr = reg.try_get<SpriteRendererComponent>(e)) {
+                    sr->flipX = (a != 0);
+                    sr->flipY = (b != 0);
+                    return 1;
+                }
+                return 0;
+            }
+            case 3: {  // playAnim
+                auto& anim = reg.get_or_emplace<SpriteAnimatorComponent>(e);
+                anim.startFrame = std::max(a, 0);
+                anim.frameCount = std::max(b, 1);
+                if (f > 0.0f) anim.fps = f;
+                anim.loop = (flag != 0);
+                anim.currentFrame = anim.startFrame;
+                anim.elapsed = 0.0f;
+                anim.playing = true;
+                if (auto* sr = reg.try_get<SpriteRendererComponent>(e)) {
+                    sr->uvRect = anim.frameUvRect(anim.currentFrame);
+                }
+                return 1;
+            }
+            case 4: {  // stopAnim
+                if (auto* anim = reg.try_get<SpriteAnimatorComponent>(e)) {
+                    anim->playing = false;
+                    return 1;
+                }
+                return 0;
+            }
+            default: return 0;
+        }
+    };
 }
 
 

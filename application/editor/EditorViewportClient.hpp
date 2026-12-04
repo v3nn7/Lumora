@@ -21,6 +21,7 @@ namespace lumora::editor {
 
 class EditorContext;
 class LandscapeEditorPanel;
+class TilemapPalettePanel;
 
 /// Editor behaviour for the 3D viewport: fly camera, click selection, play-mode camera and
 /// forwarding of editor shortcuts that arrive while the native viewport has focus.
@@ -35,6 +36,7 @@ public:
 
     [[nodiscard]] FlyCameraController& camera() noexcept { return camera_; }
     [[nodiscard]] TransformGizmo& gizmo() noexcept { return gizmo_; }
+    void setMode2D(bool enabled);
     void frameEntity(entt::entity e);
     void frameSelection();
 
@@ -49,6 +51,10 @@ public:
     std::vector<RemoteMarker> remoteMarkers;
 
     bool showGrid = true;
+    bool mode2D = false;                // 2D orthographic XY viewport mode
+    glm::vec2 camera2DPos{0.0f, 0.0f};  // 2D orthographic camera XY centre
+    float orthoSize2D = 5.0f;           // 2D orthographic camera half-height in world units
+    float pixelsPerUnit = 100.0f;       // Pixels Per Unit for 2D grid subdivisions
     float renderScale = 1.0f;  // TAA upscaling: the scene renders at this fraction of the viewport (View > Resolution)
     bool showIcons = true;              // floating light / camera / sound icons while editing
     bool screenSpaceReflections = true;
@@ -59,6 +65,7 @@ public:
     float pixelRatio = 1.0f;            // target pixels per window pixel
     AssetLibrary* assets = nullptr;  // project asset library (meshes for rendering and picking)
     LandscapeEditorPanel* landscape = nullptr;  // active terrain/foliage brush panel
+    TilemapPalettePanel* tilemap = nullptr;     // active 2D tilemap brush panel
     std::filesystem::path projectRoot;
     const HudCanvas* hud = nullptr;  // the game's HUD while playing
     const DebugDraw* debug = nullptr;  // behaviours' debug shapes (play mode)
@@ -111,6 +118,7 @@ private:
     Uuid dragTarget_;
     std::optional<TerrainRayHit> brushHover_;
     bool brushDragging_ = false;
+    bool tilePainting_ = false;
     Qt::KeyboardModifiers brushModifiers_;
 };
 

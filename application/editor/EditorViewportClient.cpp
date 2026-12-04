@@ -2,12 +2,15 @@
 
 #include "editor/EditorContext.hpp"
 #include "editor/LandscapeEditorPanel.hpp"
+#include "editor/TilemapPalettePanel.hpp"
 #include "scene/Picking.hpp"
 
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/euler_angles.hpp>
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
 #include <algorithm>
+#include <cmath>
 #include "scene/Scene.hpp"
 
 #include <QObject>
@@ -33,12 +36,24 @@ void setTransformFromMatrix(TransformComponent& t, const glm::mat4& m) {
     t.scale = scale;
 }
 
+std::optional<glm::vec2> rayToXYPlane(const Ray& ray, float planeZ = 0.0f) {
+    if (std::abs(ray.direction.z) < 1e-6f) return std::nullopt;
+    const float t = (planeZ - ray.origin.z) / ray.direction.z;
+    const glm::vec3 p = ray.origin + ray.direction * t;
+    return glm::vec2(p.x, p.y);
+}
+
 } // namespace
 
 EditorViewportClient::EditorViewportClient(EditorContext& ctx) : ctx_(ctx) {
     camera_.keyboardFlight = true;  // WASD/QE fly whenever the viewport has the keyboard
     camera_.setPosition({0.0f, 3.0f, 8.0f});
     camera_.lookAt({0.0f, 0.5f, 0.0f});
+}
+
+void EditorViewportClient::setMode2D(bool enabled) {
+    mode2D = enabled;
+    gizmo_.setMode2D(enabled);
 }
 
 bool EditorViewportClient::viewingThroughSceneCamera() const {
@@ -48,23 +63,57 @@ bool EditorViewportClient::viewingThroughSceneCamera() const {
 
 bool EditorViewportClient::gizmoVisible() const {
     if (landscape != nullptr && landscape->isBrushActive()) return false;
+    if (mode2D && tilemap != nullptr && tilemap->isPaintActive()) return false;
     return !ctx_.isPlaying() && ctx_.scene() != nullptr && ctx_.selectedEntity() != entt::null;
 }
 
-void EditorViewportClient::viewportTick(float dt, const InputState& input, bool) {
+void EditorViewportClient::viewportTick(float dt, const InputState& input, bool hasFocus) {
     if (!viewingThroughSceneCamera()) {
-        camera_.update(input, dt);
+        if (mode2D) {
+            // 2D orthographic XY navigation: block 3D orbit, allow smooth RMB/MMB pan + zoom toward cursor.
+            const float dpr = std::max(pixelRatio, 1.0f);
+            const float vpW = std::max(viewportPixels.x / dpr, 1.0f);
+            const float vpH = std::max(viewportPixels.y / dpr, 1.0f);
+            if (input.isDown(MouseButton::Right) || input.isDown(MouseButton::Middle)) {
+                const float worldPerPixel = (2.0f * orthoSize2D) / vpH;
+                camera2DPos.x -= input.mouseDelta().x * worldPerPixel;
+                camera2DPos.y += input.mouseDelta().y * worldPerPixel;
+            }
+            const float scroll = input.scrollDelta();
+            if (std::abs(scroll) > 1e-4f) {
+                const float ndcX = (input.mousePosition().x / vpW) * 2.0f - 1.0f;
+                const float ndcY = 1.0f - (input.mousePosition().y / vpH) * 2.0f;
+                const glm::vec2 beforeWorld = camera2DPos + glm::vec2(ndcX * orthoSize2D * lastAspect_, ndcY * orthoSize2D);
+                orthoSize2D = std::clamp(orthoSize2D * std::pow(0.88f, scroll), 0.25f, 200.0f);
+                const glm::vec2 afterWorld = camera2DPos + glm::vec2(ndcX * orthoSize2D * lastAspect_, ndcY * orthoSize2D);
+                camera2DPos += (beforeWorld - afterWorld);
+            }
+            if (hasFocus) {
+                glm::vec2 move(0.0f);
+                if (input.isDown(Key::A) || input.isDown(Key::Left)) move.x -= 1.0f;
+                if (input.isDown(Key::D) || input.isDown(Key::Right)) move.x += 1.0f;
+                if (input.isDown(Key::W) || input.isDown(Key::Up)) move.y += 1.0f;
+                if (input.isDown(Key::S) || input.isDown(Key::Down)) move.y -= 1.0f;
+                if (glm::length(move) > 1e-4f) {
+                    const float speed = orthoSize2D * (input.isDown(Key::LeftShift) ? 2.4f : 1.1f);
+                    camera2DPos += glm::normalize(move) * (speed * dt);
+                }
+            }
+        } else {
+            camera_.update(input, dt);
+        }
     }
     if (onSimulate) onSimulate(dt);
     Scene* scene = ctx_.scene();
     if (scene != nullptr) scene->updateWorldTransforms();
     overlay_.clear();
+    const CameraView activeView = viewportCamera(lastAspect_);
     if (scene != nullptr && !remoteMarkers.empty() && !viewingThroughSceneCamera()) drawRemoteMarkers(*scene);
     sprites_.clear();
     if (scene != nullptr && showIcons && !ctx_.isPlaying() && !viewingThroughSceneCamera()) {
         std::vector<entt::entity> selected;
         for (Uuid id : ctx_.selection()) selected.push_back(scene->findByUuid(id));
-        icons_.build(*scene, camera_.view(lastAspect_).position, selected, pixelRatio, sprites_);
+        icons_.build(*scene, activeView.position, selected, pixelRatio, sprites_);
     }
     if (scene != nullptr && !ctx_.isPlaying() && landscape != nullptr && landscape->isBrushActive()) {
         if (brushDragging_ && brushHover_) {
@@ -84,7 +133,7 @@ void EditorViewportClient::viewportTick(float dt, const InputState& input, bool)
     if (gizmoVisible()) {
         drawLightOf(*scene, ctx_.selectedEntity());
         drawColliderOf(*scene, ctx_.selectedEntity());
-        gizmo_.build(*scene, ctx_.selectedEntity(), camera_.view(lastAspect_), overlay_);
+        gizmo_.build(*scene, ctx_.selectedEntity(), activeView, overlay_);
     }
 }
 
@@ -112,9 +161,7 @@ void EditorViewportClient::drawLandscapeBrush(const Scene&) {
 }
 
 void EditorViewportClient::drawColliderOf(const Scene& scene, entt::entity e) {
-    const auto* collider = scene.registry().try_get<ColliderComponent>(e);
-    if (collider == nullptr) return;
-    const CameraView view = camera_.view(lastAspect_);
+    const CameraView view = viewportCamera(lastAspect_);
     const glm::vec3 forward = -glm::normalize(glm::vec3(glm::inverse(view.view)[2]));
     render::OverlayBuilder b(overlay_, forward);
     const glm::mat4 world = scene.worldMatrix(e);
@@ -124,12 +171,34 @@ void EditorViewportClient::drawColliderOf(const Scene& scene, entt::entity e) {
         scale[i] = glm::length(glm::vec3(world[i]));
         axes[i] = scale[i] > 1e-8f ? glm::vec3(world[i]) / scale[i] : glm::vec3(0.0f);
     }
-    const glm::vec3 center = glm::vec3(world * glm::vec4(collider->offset, 1.0f));
-    const float distance = glm::length(center - view.position);
-    const float line = std::max(distance * 0.0012f, 0.002f);
     const glm::vec4 edge{0.35f, 0.95f, 0.45f, 0.9f};
     const glm::vec4 fill{0.35f, 0.95f, 0.45f, 0.08f};
     const glm::vec3 s = glm::abs(scale);
+
+    // 2D Box Collider outline
+    if (const auto* box2d = scene.registry().try_get<BoxCollider2DComponent>(e)) {
+        const glm::vec3 center = glm::vec3(world * glm::vec4(box2d->offset.x, box2d->offset.y, 0.0f, 1.0f));
+        const float line = view.orthographic ? std::max(view.orthoSize * 0.004f, 0.003f)
+                                             : std::max(glm::length(center - view.position) * 0.0014f, 0.002f);
+        const glm::vec3 half[3] = {axes[0] * box2d->size.x * s.x * 0.5f,
+                                   axes[1] * box2d->size.y * s.y * 0.5f,
+                                   axes[2] * 0.01f};
+        b.wireBox(center, half, line, edge);
+    }
+    // 2D Circle Collider outline
+    if (const auto* circle2d = scene.registry().try_get<CircleCollider2DComponent>(e)) {
+        const glm::vec3 center = glm::vec3(world * glm::vec4(circle2d->offset.x, circle2d->offset.y, 0.0f, 1.0f));
+        const float line = view.orthographic ? std::max(view.orthoSize * 0.004f, 0.003f)
+                                             : std::max(glm::length(center - view.position) * 0.0014f, 0.002f);
+        const float r = circle2d->radius * std::max(s.x, s.y);
+        b.torus(center, axes[2], r, line, edge, 48, 4);
+    }
+
+    const auto* collider = scene.registry().try_get<ColliderComponent>(e);
+    if (collider == nullptr) return;
+    const glm::vec3 center = glm::vec3(world * glm::vec4(collider->offset, 1.0f));
+    const float distance = glm::length(center - view.position);
+    const float line = std::max(distance * 0.0012f, 0.002f);
     switch (collider->shape) {
         case ColliderShape::Box: {
             const glm::vec3 half[3] = {axes[0] * collider->size.x * s.x * 0.5f, axes[1] * collider->size.y * s.y * 0.5f,
@@ -236,6 +305,15 @@ void EditorViewportClient::drawRemoteMarkers(const Scene& scene) {
 bool EditorViewportClient::viewportMousePressed(glm::vec2 ndc, Qt::MouseButton button, Qt::KeyboardModifiers modifiers) {
     pressModifiers_ = modifiers;
     brushModifiers_ = modifiers;
+    if (button == Qt::LeftButton && !ctx_.isPlaying() && ctx_.scene() != nullptr && mode2D &&
+        tilemap != nullptr && tilemap->isPaintActive()) {
+        const Ray ray = rayFromNdc(viewportCamera(lastAspect_), ndc);
+        if (auto xy = rayToXYPlane(ray)) {
+            tilemap->paintAtWorldXY(*xy, (modifiers & Qt::ShiftModifier) != 0);
+            tilePainting_ = true;
+        }
+        return true;
+    }
     if (button == Qt::LeftButton && !ctx_.isPlaying() && ctx_.scene() != nullptr && landscape != nullptr &&
         landscape->isBrushActive()) {
         const Ray ray = rayFromNdc(viewportCamera(lastAspect_), ndc);
@@ -248,7 +326,7 @@ bool EditorViewportClient::viewportMousePressed(glm::vec2 ndc, Qt::MouseButton b
     }
     if (button != Qt::LeftButton || !gizmoVisible()) return false;
     Scene& scene = *ctx_.scene();
-    if (!gizmo_.begin(scene, ctx_.selectedEntity(), camera_.view(lastAspect_), ndc)) return false;
+    if (!gizmo_.begin(scene, ctx_.selectedEntity(), viewportCamera(lastAspect_), ndc)) return false;
     dragTarget_ = ctx_.selectedUuid();
     // The rest of the selection follows the primary as a group.
     groupStart_.clear();
@@ -279,6 +357,13 @@ void EditorViewportClient::moveGroup(Scene& scene) {
 void EditorViewportClient::viewportMouseMoved(glm::vec2 ndc, Qt::KeyboardModifiers modifiers) {
     Scene* scene = ctx_.scene();
     brushModifiers_ = modifiers;
+    if (scene != nullptr && !ctx_.isPlaying() && tilePainting_ && mode2D && tilemap != nullptr) {
+        const Ray ray = rayFromNdc(viewportCamera(lastAspect_), ndc);
+        if (auto xy = rayToXYPlane(ray)) {
+            tilemap->paintAtWorldXY(*xy, (modifiers & Qt::ShiftModifier) != 0);
+        }
+        return;
+    }
     if (scene != nullptr && !ctx_.isPlaying() && landscape != nullptr && landscape->isBrushActive()) {
         const Ray ray = rayFromNdc(viewportCamera(lastAspect_), ndc);
         brushHover_ = raycastTerrain(*scene, ray.origin, ray.direction, projectRoot);
@@ -290,15 +375,19 @@ void EditorViewportClient::viewportMouseMoved(glm::vec2 ndc, Qt::KeyboardModifie
     if (!gizmoVisible()) return;
     if (gizmo_.active()) {
         const entt::entity target = scene->findByUuid(dragTarget_);
-        gizmo_.drag(*scene, target, camera_.view(lastAspect_), ndc, (modifiers & Qt::ControlModifier) != 0);
+        gizmo_.drag(*scene, target, viewportCamera(lastAspect_), ndc, (modifiers & Qt::ControlModifier) != 0);
         moveGroup(*scene);
         ctx_.notifyValuesChanged(nullptr);  // live inspector values; recorded once on release
     } else {
-        gizmo_.hover(*scene, ctx_.selectedEntity(), camera_.view(lastAspect_), ndc);
+        gizmo_.hover(*scene, ctx_.selectedEntity(), viewportCamera(lastAspect_), ndc);
     }
 }
 
 void EditorViewportClient::viewportMouseReleased(glm::vec2, Qt::MouseButton button) {
+    if (button == Qt::LeftButton && tilePainting_) {
+        tilePainting_ = false;
+        return;
+    }
     if (button == Qt::LeftButton && brushDragging_) {
         brushDragging_ = false;
         if (landscape != nullptr) landscape->endStroke();
@@ -324,6 +413,10 @@ const Scene* EditorViewportClient::viewportScene() const { return ctx_.scene(); 
 CameraView EditorViewportClient::viewportCamera(float aspect) const {
     lastAspect_ = aspect;
     if (viewingThroughSceneCamera()) return sceneCameraView(*ctx_.scene(), aspect);
+    if (mode2D) {
+        const glm::mat4 world = glm::translate(glm::mat4(1.0f), glm::vec3(camera2DPos.x, camera2DPos.y, 10.0f));
+        return makeOrthoCameraView(world, orthoSize2D, 0.05f, 1000.0f, aspect);
+    }
     return camera_.view(aspect);
 }
 
@@ -336,6 +429,8 @@ render::RenderSettings EditorViewportClient::viewportSettings() const {
     s.sdfGlobalIllumination = sdfGlobalIllumination;
     s.restirDirectLighting = restirDirectLighting;
     s.showGrid = showGrid && !viewingThroughSceneCamera();
+    s.grid2D = mode2D;
+    s.gridCellSize = mode2D ? (100.0f / std::max(pixelsPerUnit, 1.0f)) : 1.0f;
     s.selected = ctx_.isPlaying() ? entt::entity{entt::null} : ctx_.selectedEntity();
     if (!ctx_.isPlaying() && ctx_.scene() != nullptr && ctx_.selection().size() > 1) {
         for (Uuid id : ctx_.selection()) {
@@ -358,6 +453,7 @@ void EditorViewportClient::viewportClicked(glm::vec2 ndc) {
     // While playing, clicks belong to the game (its buttons); select in the Hierarchy instead.
     if (scene == nullptr || ctx_.isPlaying()) return;
     if (landscape != nullptr && landscape->isBrushActive()) return;
+    if (mode2D && tilemap != nullptr && tilemap->isPaintActive()) return;
     const Ray ray = rayFromNdc(viewportCamera(lastAspect_), ndc);
     entt::entity hit = entt::null;
     if (!sprites_.empty() && viewportPixels.x > 0.0f) {  // icons are on top, so they win
@@ -379,6 +475,11 @@ void EditorViewportClient::frameEntity(entt::entity e) {
     const glm::vec3 center(world[3]);
     const float size = std::max({glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])),
                                  glm::length(glm::vec3(world[2])), 0.5f});
+    if (mode2D) {
+        camera2DPos = {center.x, center.y};
+        orthoSize2D = std::clamp(size * 2.5f, 1.0f, 60.0f);
+        return;
+    }
     const float distance = std::clamp(size * 2.5f, 1.5f, 200.0f);
     camera_.setPosition(center - camera_.forward() * distance);
     camera_.lookAt(center);
@@ -387,6 +488,10 @@ void EditorViewportClient::frameEntity(entt::entity e) {
 void EditorViewportClient::frameSelection() { frameEntity(ctx_.selectedEntity()); }
 
 bool EditorViewportClient::viewportKeyPressed(int key, Qt::KeyboardModifiers modifiers) {
+    if (!ctx_.isPlaying() && mode2D && tilemap != nullptr && tilemap->isPaintActive() && key == Qt::Key_Escape) {
+        tilemap->setPaintActive(false);
+        return true;
+    }
     if (!ctx_.isPlaying() && landscape != nullptr && landscape->isBrushActive()) {
         if (key == Qt::Key_BracketLeft) {
             landscape->adjustBrushRadius(0.85f);

@@ -112,6 +112,7 @@ lumora_qt_module(editor
         editor/GraphEditorPanel.cpp
         editor/UiEditorPanel.cpp
         editor/LandscapeEditorPanel.cpp
+        editor/TilemapPalettePanel.cpp
         editor/Thumbnails.cpp
         editor/ConsolePanel.cpp
         editor/ProfilerPanel.cpp

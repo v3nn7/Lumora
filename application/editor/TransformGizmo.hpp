@@ -25,6 +25,10 @@ class TransformGizmo {
 public:
     [[nodiscard]] GizmoMode mode() const noexcept { return mode_; }
     void setMode(GizmoMode mode) noexcept;
+    [[nodiscard]] bool isMode2D() const noexcept { return mode2D_; }
+    void setMode2D(bool enabled) noexcept {
+        if (!active()) mode2D_ = enabled;
+    }
 
     void build(const Scene& scene, entt::entity target, const CameraView& view, render::OverlayGeometry& out) const;
     /// Updates the hovered handle (highlight). Returns true if it changed.
@@ -54,6 +58,7 @@ private:
                                                             const CameraView& view, glm::vec2 ndc);
 
     GizmoMode mode_ = GizmoMode::Translate;
+    bool mode2D_ = false;
     Handle hovered_ = Handle::None;
     Handle active_ = Handle::None;
 
@@ -62,6 +67,7 @@ private:
     TransformComponent start_;
     glm::mat4 parentWorld_{1.0f};
     float startParameter_ = 0.0f;
+    glm::vec3 startPlanePoint_{0.0f};
     glm::vec3 startVector_{0.0f};
     bool startVectorValid_ = false;
     glm::vec2 startNdc_{0.0f};

@@ -189,12 +189,179 @@ std::unique_ptr<Scene> createTemplateScene(ProjectTemplate templ) {
             scene->registry().emplace<ScriptComponent>(camera).behaviour = "Scripts/FollowCamera.luau";
             break;
         }
+        case ProjectTemplate::Empty2D: {
+            const entt::entity cam = addCamera(*scene, {0.0f, 0.0f, 10.0f}, {0.0f, 0.0f, 0.0f});
+            auto& cc = scene->registry().get<CameraComponent>(cam);
+            cc.orthographic = true;
+            cc.orthoSize = 5.0f;
+            const entt::entity sprite = scene->createEntity("Sprite");
+            auto& sr = scene->registry().emplace<SpriteRendererComponent>(sprite);
+            sr.color = {0.25f, 0.72f, 0.95f};
+            sr.size = {1.5f, 1.5f};
+            break;
+        }
+        case ProjectTemplate::Platformer2D: {
+            const entt::entity cam = addCamera(*scene, {0.0f, 1.5f, 10.0f}, {0.0f, 0.0f, 0.0f});
+            auto& cc = scene->registry().get<CameraComponent>(cam);
+            cc.orthographic = true;
+            cc.orthoSize = 5.5f;
+
+            // Ground & stepping platforms via TilemapComponent.
+            const entt::entity tilemap = scene->createEntity("Level Tilemap");
+            scene->registry().get<TransformComponent>(tilemap).position = {-8.0f, -3.5f, 0.0f};
+            auto& tm = scene->registry().emplace<TilemapComponent>(tilemap);
+            tm.width = 16;
+            tm.height = 8;
+            tm.cellSize = 1.0f;
+            tm.tint = {0.32f, 0.52f, 0.36f};
+            tm.generateColliders = true;
+            for (int x = 0; x < 16; ++x) tm.setTile(x, 0, 0);
+            for (int x = 3; x <= 6; ++x) tm.setTile(x, 2, 1);
+            for (int x = 9; x <= 12; ++x) tm.setTile(x, 4, 1);
+
+            // Player 2D sprite + 2D rigid body + box collider + Luau script.
+            const entt::entity player = scene->createEntity("Player");
+            scene->registry().get<TransformComponent>(player).position = {-3.5f, -1.5f, 0.0f};
+            auto& psr = scene->registry().emplace<SpriteRendererComponent>(player);
+            psr.color = {0.20f, 0.55f, 0.98f};
+            psr.size = {0.9f, 1.2f};
+            psr.sortingLayer = 1;
+            auto& prb = scene->registry().emplace<RigidBody2DComponent>(player);
+            prb.motion = BodyMotion::Dynamic;
+            prb.gravityScale = 1.0f;
+            prb.fixedRotation = true;
+            auto& pcol = scene->registry().emplace<BoxCollider2DComponent>(player);
+            pcol.size = {0.9f, 1.2f};
+            scene->registry().emplace<ScriptComponent>(player) = ScriptComponent{"Scripts/Player2D.luau", "speed=6, jump=9"};
+
+            // Collectible 2D coins.
+            const std::array<glm::vec2, 3> coinPos = {{{-3.5f, 0.0f}, {-0.5f, 0.0f}, {2.5f, 2.0f}}};
+            for (const glm::vec2& p : coinPos) {
+                const entt::entity coin = scene->createEntity("Coin");
+                scene->registry().get<TransformComponent>(coin).position = {p.x, p.y, 0.0f};
+                auto& csr = scene->registry().emplace<SpriteRendererComponent>(coin);
+                csr.color = {1.0f, 0.82f, 0.18f};
+                csr.size = {0.55f, 0.55f};
+                csr.sortingLayer = 1;
+                auto& ccol = scene->registry().emplace<CircleCollider2DComponent>(coin);
+                ccol.radius = 0.3f;
+                ccol.isTrigger = true;
+            }
+            break;
+        }
+        case ProjectTemplate::TopDown2D: {
+            const entt::entity cam = addCamera(*scene, {0.0f, 0.0f, 10.0f}, {0.0f, 0.0f, 0.0f});
+            auto& cc = scene->registry().get<CameraComponent>(cam);
+            cc.orthographic = true;
+            cc.orthoSize = 6.0f;
+
+            // Bordered arena via TilemapComponent.
+            const entt::entity tilemap = scene->createEntity("Arena Tilemap");
+            scene->registry().get<TransformComponent>(tilemap).position = {-7.0f, -5.0f, 0.0f};
+            auto& tm = scene->registry().emplace<TilemapComponent>(tilemap);
+            tm.width = 14;
+            tm.height = 10;
+            tm.cellSize = 1.0f;
+            tm.tint = {0.38f, 0.36f, 0.44f};
+            tm.generateColliders = true;
+            for (int x = 0; x < 14; ++x) {
+                tm.setTile(x, 0, 0);
+                tm.setTile(x, 9, 0);
+            }
+            for (int y = 1; y < 9; ++y) {
+                tm.setTile(0, y, 0);
+                tm.setTile(13, y, 0);
+            }
+
+            // Hero with zero-gravity 2D physics + circle collider + Luau script.
+            const entt::entity hero = scene->createEntity("Hero");
+            scene->registry().get<TransformComponent>(hero).position = {0.0f, 0.0f, 0.0f};
+            auto& hsr = scene->registry().emplace<SpriteRendererComponent>(hero);
+            hsr.color = {0.22f, 0.85f, 0.62f};
+            hsr.size = {0.9f, 0.9f};
+            hsr.sortingLayer = 1;
+            auto& hrb = scene->registry().emplace<RigidBody2DComponent>(hero);
+            hrb.motion = BodyMotion::Dynamic;
+            hrb.gravityScale = 0.0f;
+            hrb.linearDamping = 6.0f;
+            hrb.fixedRotation = true;
+            auto& hcol = scene->registry().emplace<CircleCollider2DComponent>(hero);
+            hcol.radius = 0.45f;
+            scene->registry().emplace<ScriptComponent>(hero) = ScriptComponent{"Scripts/TopDown2D.luau", "speed=6"};
+            break;
+        }
     }
     scene->updateWorldTransforms();
     return scene;
 }
 
 std::vector<std::pair<std::string, std::string>> templateScripts(ProjectTemplate templ) {
+    if (templ == ProjectTemplate::Platformer2D) {
+        return {
+            {"Player2D.luau", R"luau(--!strict
+-- 2D Platformer controller using Lumora's 2D physics & Luau API.
+local Player2D = Behaviour:extend()
+
+function Player2D:start()
+    self.collected = 0
+    self.total = #self:findAll("Coin")
+end
+
+function Player2D:update(dt: number)
+    local speed: number = self:param("speed", 6.0)
+    local jump: number = self:param("jump", 9.0)
+    local vx: number = 0.0
+    if self:keyDown("A") or self:keyDown("Left") then vx -= speed end
+    if self:keyDown("D") or self:keyDown("Right") then vx += speed end
+
+    local vel = self:velocity()
+    local vy: number = vel.y
+    local p = self:position()
+    local hit = self:raycast2D(p.x, p.y - 0.65, 0, -1, 0.25)
+    if (self:keyPressed("Space") or self:keyPressed("W") or self:keyPressed("Up")) and hit then
+        vy = jump
+    end
+    self:setVelocity2D(vx, vy)
+    self:drawText(`Coins: {self.collected} / {self.total}`, 20, 20, 24, vec3(1.0, 0.85, 0.35))
+end
+
+function Player2D:onCollision(other: number)
+    if self:name(other) == "Coin" then
+        self:destroy(other)
+        self.collected += 1
+    end
+end
+
+return Player2D
+)luau"},
+        };
+    }
+    if (templ == ProjectTemplate::TopDown2D) {
+        return {
+            {"TopDown2D.luau", R"luau(--!strict
+-- 2D Top-Down 8-directional movement using setVelocity2D.
+local TopDown2D = Behaviour:extend()
+
+function TopDown2D:update(dt: number)
+    local speed: number = self:param("speed", 6.0)
+    local vx: number = 0.0
+    local vy: number = 0.0
+    if self:keyDown("A") or self:keyDown("Left") then vx -= 1.0 end
+    if self:keyDown("D") or self:keyDown("Right") then vx += 1.0 end
+    if self:keyDown("W") or self:keyDown("Up") then vy += 1.0 end
+    if self:keyDown("S") or self:keyDown("Down") then vy -= 1.0 end
+    local len: number = math.sqrt(vx * vx + vy * vy)
+    if len > 0.001 then
+        vx = (vx / len) * speed
+        vy = (vy / len) * speed
+    end
+    self:setVelocity2D(vx, vy)
+end
+
+return TopDown2D
+)luau"},
+        };
+    }
     if (templ != ProjectTemplate::Platformer) return {};
     return {
         {"Player.luau", R"luau(--!strict

@@ -14,6 +14,7 @@
 #include "editor/TimelinePanel.hpp"
 #include "editor/GraphEditorPanel.hpp"
 #include "editor/LandscapeEditorPanel.hpp"
+#include "editor/TilemapPalettePanel.hpp"
 #include "editor/UiEditorPanel.hpp"
 #include "runtime/LuaScript.hpp"
 #include "runtime/VisualScript.hpp"
@@ -113,6 +114,12 @@ namespace {
 bool isScriptFile(const QString& file) {
     const QString suffix = QFileInfo(file).suffix().toLower();
     return suffix == QLatin1String("luau") || suffix == QLatin1String("lua") || suffix == QLatin1String("lgraph");
+}
+
+bool isSpriteImageFile(const QString& file) {
+    const QString suffix = QFileInfo(file).suffix().toLower();
+    return suffix == QLatin1String("png") || suffix == QLatin1String("jpg") || suffix == QLatin1String("jpeg") ||
+           suffix == QLatin1String("webp") || suffix == QLatin1String("tga") || suffix == QLatin1String("bmp");
 }
 
 /// Translucent drop-zone preview shown over the editor window while dragging a dock panel.
@@ -515,10 +522,12 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     client_->onShortcut = [this](int key, Qt::KeyboardModifiers mods) { return handleShortcut(key, mods); };
     client_->onAcceptsDrop = [](const QList<QUrl>& urls) {
         return std::ranges::any_of(urls, [](const QUrl& url) {
-            const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
-            return url.isLocalFile() && (isMaterialFile(app::toPath(url.toLocalFile())) || isModelFile(app::toPath(url.toLocalFile())) ||
+            const QString file = url.toLocalFile();
+            const QString suffix = QFileInfo(file).suffix().toLower();
+            return url.isLocalFile() && (isMaterialFile(app::toPath(file)) || isModelFile(app::toPath(file)) ||
                                          suffix == QLatin1String("lprefab") ||
-                                         suffix == QLatin1String("hdr") || isScriptFile(url.toLocalFile()));
+                                         suffix == QLatin1String("hdr") || isScriptFile(file) ||
+                                         isSpriteImageFile(file));
         });
     };
     client_->onDrop = [this](const QList<QUrl>& urls, glm::vec2 ndc) {
@@ -556,9 +565,10 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     const QString defaultScene = app::toQString(project_.defaultScenePath());
     if (!QFileInfo::exists(defaultScene) || !openScene(defaultScene, false)) {
         log::warn("Editor", "default scene '{}' unavailable - starting with an empty scene", defaultScene.toStdString());
-        setEditScene(createTemplateScene(ProjectTemplate::Empty), defaultScene);
+        setEditScene(createTemplateScene(project_.is2D() ? ProjectTemplate::Empty2D : ProjectTemplate::Empty), defaultScene);
         ctx_.setDirty(true);
     }
+    if (project_.is2D()) setMode2D(true);
     // Discord Rich Presence, as chosen in Hub > Settings (needs a build with a Discord application id).
     const auto discordMode = app::Preferences::load().discordActivity;
     const QString discordApplication = app::discord::applicationId();
@@ -659,6 +669,10 @@ void EditorWindow::buildActions() {
     grid_ = make(tr("Show Grid"), QStringLiteral("grid"), QKeySequence(Qt::Key_G));
     grid_->setCheckable(true);
     grid_->setChecked(true);
+    mode2D_ = make(tr("2D"), QString(), QKeySequence(Qt::CTRL | Qt::Key_2));
+    mode2D_->setCheckable(true);
+    mode2D_->setToolTip(tr("Toggle 2D orthographic / 3D perspective viewport (Ctrl+2)"));
+    connect(mode2D_, &QAction::toggled, this, &EditorWindow::setMode2D);
     icons_ = make(tr("Show Scene Icons"), QStringLiteral("light"), QKeySequence(Qt::SHIFT | Qt::Key_G));
     icons_->setToolTip(tr("Floating icons for lights, cameras, sounds and particle emitters (Shift+G)"));
     icons_->setCheckable(true);
@@ -941,11 +955,16 @@ void EditorWindow::buildDocks() {
     });
     connect(landscape_, &LandscapeEditorPanel::statusMessage, this,
             [this](const QString& text) { statusBar()->showMessage(text, 3500); });
+    tilemap_ = new TilemapPalettePanel(ctx_);
+    tilemapDock_ = makeDock(this, overlay, tr("Tilemap"), QStringLiteral("dock.tilemap"), QStringLiteral("grid"), tilemap_);
+    client_->tilemap = tilemap_;
 
     addDockWidget(Qt::LeftDockWidgetArea, hierarchy);
     addDockWidget(Qt::RightDockWidgetArea, inspector);
     addDockWidget(Qt::RightDockWidgetArea, landscapeDock_);
     tabifyDockWidget(inspector, landscapeDock_);
+    addDockWidget(Qt::RightDockWidgetArea, tilemapDock_);
+    tabifyDockWidget(inspector, tilemapDock_);
     addDockWidget(Qt::RightDockWidgetArea, profilerDock);
     tabifyDockWidget(inspector, profilerDock);
     inspector->raise();
@@ -1110,7 +1129,7 @@ void EditorWindow::buildMenus() {
     QMenu* view = menuBar()->addMenu(tr("&View"));
     for (QDockWidget* dock : findChildren<QDockWidget*>()) view->addAction(dock->toggleViewAction());
     view->addSeparator();
-    view->addActions({grid_, icons_, vsync_});
+    view->addActions({mode2D_, grid_, icons_, vsync_});
     // Viewport resolution: below 100% the scene renders smaller and TAA upscales it (faster on
     // weak GPUs, sharpens over a few frames). Remembered per user.
     QMenu* resolution = view->addMenu(tr("Viewport Resolution"));
@@ -1275,6 +1294,14 @@ void EditorWindow::buildToolbar() {
     bar->addAction(rotateTool_);
     bar->addAction(scaleTool_);
     bar->addSeparator();
+    auto* mode2dBtn = new QToolButton;
+    mode2dBtn->setDefaultAction(mode2D_);
+    mode2dBtn->setText(tr("2D"));
+    mode2dBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    mode2dBtn->setStyleSheet(QStringLiteral(
+        "QToolButton { font-weight: 700; padding: 3px 9px; border-radius: 5px; color: #b6bdc9; border: 1px solid #2b303a; }"
+        "QToolButton:checked { background: #1d4e4f; color: #7ef0e4; border: 1px solid #38a89d; }"));
+    bar->addWidget(mode2dBtn);
     bar->addAction(grid_);
     bar->addAction(pilot_);
 
@@ -1337,7 +1364,11 @@ void EditorWindow::buildStatusBar() {
     auto* timer = new QTimer(this);
     timer->setInterval(250);
     connect(timer, &QTimer::timeout, this, [this] {
-        statusCamera_->setText(tr("Camera speed %1 m/s").arg(client_->camera().speed(), 0, 'f', 1));
+        if (client_->mode2D) {
+            statusCamera_->setText(tr("2D Ortho · size %1").arg(static_cast<double>(client_->orthoSize2D), 0, 'f', 1));
+        } else {
+            statusCamera_->setText(tr("Camera speed %1 m/s").arg(client_->camera().speed(), 0, 'f', 1));
+        }
         if (viewport_ && viewport_->frameIntervalMs() > 0.0) {
             statusFps_->setText(tr("%1 fps").arg(1000.0 / viewport_->frameIntervalMs(), 0, 'f', 0));
         }
@@ -1428,10 +1459,31 @@ void EditorWindow::setEditScene(std::unique_ptr<Scene> scene, const QString& pat
     // Start the editor camera where the scene's camera is, which frames the content nicely.
     if (const entt::entity cam = editScene_->primaryCamera(); cam != entt::null) {
         const auto& t = editScene_->registry().get<TransformComponent>(cam);
-        client_->camera().setPosition(glm::vec3(editScene_->worldMatrix(cam)[3]));
+        const glm::vec3 camWorld(editScene_->worldMatrix(cam)[3]);
+        client_->camera().setPosition(camWorld);
         client_->camera().setRotation(t.rotationDeg.y, t.rotationDeg.x);
+        if (const auto* cc = editScene_->registry().try_get<CameraComponent>(cam); cc != nullptr && cc->orthographic) {
+            client_->camera2DPos = {camWorld.x, camWorld.y};
+            client_->orthoSize2D = std::clamp(cc->orthoSize, 0.25f, 200.0f);
+        }
     }
     updateTitle();
+}
+
+void EditorWindow::setMode2D(bool enabled) {
+    if (client_ == nullptr) return;
+    client_->setMode2D(enabled);
+    if (mode2D_ != nullptr && mode2D_->isChecked() != enabled) {
+        const QSignalBlocker block(mode2D_);
+        mode2D_->setChecked(enabled);
+    }
+    if (!enabled && tilemap_ != nullptr && tilemap_->isPaintActive()) {
+        tilemap_->setPaintActive(false);
+    }
+}
+
+bool EditorWindow::isMode2D() const noexcept {
+    return client_ != nullptr && client_->mode2D;
 }
 
 bool EditorWindow::openScene(const QString& path, bool prompt) {
@@ -1976,6 +2028,36 @@ void EditorWindow::dropOnViewport(const QStringList& files, glm::vec2 ndc) {
             } else {
                 attachScript(scene->uuidOf(hit), file);
             }
+        } else if (client_->mode2D && isSpriteImageFile(file) && !ctx_.isPlaying()) {
+            // Drop an image texture directly onto the 2D viewport -> create an entity with SpriteRendererComponent.
+            std::filesystem::path spritePath = path;
+            if (!inProject) {
+                auto copied = importFile(path, project_.contentDir() / "Sprites");
+                if (!copied) {
+                    statusBar()->showMessage(tr("Import failed: %1").arg(QString::fromStdString(copied.error().message)), 5000);
+                    continue;
+                }
+                spritePath = *copied;
+            }
+            std::string relKey = project_.relativePath(spritePath);
+            std::ranges::replace(relKey, '\\', '/');
+            glm::vec3 spot(client_->camera2DPos.x, client_->camera2DPos.y, 0.0f);
+            if (std::abs(ray.direction.z) > 1e-6f) {
+                const float t = -ray.origin.z / ray.direction.z;
+                const glm::vec3 hitPos = ray.origin + ray.direction * t;
+                spot = {hitPos.x, hitPos.y, 0.0f};
+            }
+            const std::string name = spritePath.stem().string();
+            Uuid createdId;
+            ctx_.edit(tr("Add Sprite %1").arg(QString::fromStdString(name)), [&](Scene& s) {
+                const entt::entity e = s.createEntity(name.empty() ? "Sprite" : name);
+                s.registry().get<TransformComponent>(e).position = spot;
+                auto& sr = s.registry().emplace<SpriteRendererComponent>(e);
+                sr.texture = relKey;
+                createdId = s.uuidOf(e);
+            });
+            if (createdId.isValid()) ctx_.select(createdId);
+            statusBar()->showMessage(tr("Added 2D sprite %1").arg(QString::fromStdString(name)), 3500);
         } else if (inProject && (isModelFile(path) || isPrefabFile(path)) && !ctx_.isPlaying()) {
             // On the ground under the cursor, or a few metres along the ray.
             glm::vec3 spot = ray.origin + ray.direction * 6.0f;
@@ -2140,7 +2222,7 @@ void EditorWindow::saveThumbnail() {
         render::RenderSettings settings;
         settings.assets = &assets_;
         settings.blockOnAssets = true;  // thumbnails must show every model
-        auto image = renderer->capture(*editScene_, client_->camera().view(16.0f / 9.0f), {640, 360}, settings);
+        auto image = renderer->capture(*editScene_, client_->viewportCamera(16.0f / 9.0f), {640, 360}, settings);
         if (!image) {
             log::warn("Editor", "thumbnail capture failed: {}", image.error().message);
             return;
@@ -2344,6 +2426,8 @@ bool EditorWindow::handleShortcut(int key, Qt::KeyboardModifiers mods) {
         (mods & Qt::ShiftModifier) ? icons_->toggle() : grid_->toggle();
     } else if (key == Qt::Key_1 && !ctrl) {
         moveTool_->trigger();
+    } else if (key == Qt::Key_2 && ctrl) {
+        mode2D_->toggle();
     } else if (key == Qt::Key_2 && !ctrl) {
         rotateTool_->trigger();
     } else if (key == Qt::Key_3 && !ctrl) {

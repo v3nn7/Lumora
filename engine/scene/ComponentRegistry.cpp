@@ -121,9 +121,156 @@ ComponentRegistry makeBuiltin() {
     {
         auto d = R::describe<CameraComponent>("Camera", "Camera");
         d.fields = {
+            R::field(&CameraComponent::orthographic, "orthographic", "Orthographic (2D)", FieldKind::Bool),
+            ranged(R::field(&CameraComponent::orthoSize, "orthoSize", "Ortho Size", FieldKind::Float), 0.1f, 500.0f, 0.25f),
             ranged(R::field(&CameraComponent::fovDeg, "fov", "Field of View", FieldKind::Float), 5.0f, 170.0f, 0.5f),
             ranged(R::field(&CameraComponent::nearPlane, "near", "Near Plane", FieldKind::Float), 0.001f, 100.0f, 0.01f),
+            ranged(R::field(&CameraComponent::farPlane, "far", "Far Plane", FieldKind::Float), 1.0f, 100000.0f, 10.0f),
             R::field(&CameraComponent::primary, "primary", "Primary", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto vec2Part = [](auto member, int axis, std::string id, std::string label, float mn, float mx, float step) {
+            using Comp = std::remove_reference_t<decltype(std::declval<SpriteRendererComponent>())>;
+            (void)sizeof(Comp);
+            FieldDesc f;
+            f.id = std::move(id);
+            f.label = std::move(label);
+            f.kind = FieldKind::Float;
+            f.min = mn;
+            f.max = mx;
+            f.step = step;
+            f.get = [member, axis](const entt::registry& r, entt::entity e) -> FieldValue {
+                return (r.get<SpriteRendererComponent>(e).*member)[axis];
+            };
+            f.set = [member, axis](entt::registry& r, entt::entity e, const FieldValue& v) {
+                if (const float* fv = std::get_if<float>(&v)) (r.get<SpriteRendererComponent>(e).*member)[axis] = *fv;
+            };
+            return f;
+        };
+        auto d = R::describe<SpriteRendererComponent>("SpriteRenderer", "Sprite Renderer (2D)");
+        d.category = "2D";
+        d.fields = {
+            R::field(&SpriteRendererComponent::texture, "texture", "Sprite Texture", FieldKind::Asset),
+            R::field(&SpriteRendererComponent::color, "color", "Color", FieldKind::Color),
+            ranged(R::field(&SpriteRendererComponent::opacity, "opacity", "Opacity", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            R::field(&SpriteRendererComponent::flipX, "flipX", "Flip X", FieldKind::Bool),
+            R::field(&SpriteRendererComponent::flipY, "flipY", "Flip Y", FieldKind::Bool),
+            ranged(R::field(&SpriteRendererComponent::sortingLayer, "sortingLayer", "Sorting Layer", FieldKind::Int), -100, 100, 1),
+            ranged(R::field(&SpriteRendererComponent::orderInLayer, "orderInLayer", "Order In Layer", FieldKind::Int), -1000, 1000, 1),
+            ranged(R::field(&SpriteRendererComponent::pixelsPerUnit, "pixelsPerUnit", "Pixels Per Unit", FieldKind::Float), 1.0f, 2048.0f, 1.0f),
+            vec2Part(&SpriteRendererComponent::size, 0, "sizeX", "Size X", 0.01f, 1000.0f, 0.1f),
+            vec2Part(&SpriteRendererComponent::size, 1, "sizeY", "Size Y", 0.01f, 1000.0f, 0.1f),
+            vec2Part(&SpriteRendererComponent::uvRect, 0, "uvU0", "UV Min X", 0.0f, 1.0f, 0.01f),
+            vec2Part(&SpriteRendererComponent::uvRect, 1, "uvV0", "UV Min Y", 0.0f, 1.0f, 0.01f),
+            vec2Part(&SpriteRendererComponent::uvRect, 2, "uvU1", "UV Max X", 0.0f, 1.0f, 0.01f),
+            vec2Part(&SpriteRendererComponent::uvRect, 3, "uvV1", "UV Max Y", 0.0f, 1.0f, 0.01f),
+            R::field(&SpriteRendererComponent::visible, "visible", "Visible", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto d = R::describe<SpriteAnimatorComponent>("SpriteAnimator", "Sprite Animator (2D)");
+        d.category = "2D";
+        d.fields = {
+            ranged(R::field(&SpriteAnimatorComponent::columns, "columns", "Columns", FieldKind::Int), 1, 64, 1),
+            ranged(R::field(&SpriteAnimatorComponent::rows, "rows", "Rows", FieldKind::Int), 1, 64, 1),
+            ranged(R::field(&SpriteAnimatorComponent::startFrame, "startFrame", "Start Frame", FieldKind::Int), 0, 4096, 1),
+            ranged(R::field(&SpriteAnimatorComponent::frameCount, "frameCount", "Frame Count", FieldKind::Int), 1, 4096, 1),
+            ranged(R::field(&SpriteAnimatorComponent::fps, "fps", "FPS", FieldKind::Float), 0.1f, 120.0f, 1.0f),
+            R::field(&SpriteAnimatorComponent::loop, "loop", "Loop", FieldKind::Bool),
+            R::field(&SpriteAnimatorComponent::playing, "playing", "Playing", FieldKind::Bool),
+            ranged(R::field(&SpriteAnimatorComponent::currentFrame, "currentFrame", "Current Frame", FieldKind::Int), 0, 4096, 1),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto d = R::describe<TilemapComponent>("Tilemap", "Tilemap (2D)");
+        d.category = "2D";
+        d.fields = {
+            R::field(&TilemapComponent::tilesetTexture, "tilesetTexture", "Tileset Texture", FieldKind::Asset),
+            ranged(R::field(&TilemapComponent::tileColumns, "tileColumns", "Tileset Columns", FieldKind::Int), 1, 64, 1),
+            ranged(R::field(&TilemapComponent::tileRows, "tileRows", "Tileset Rows", FieldKind::Int), 1, 64, 1),
+            ranged(R::field(&TilemapComponent::cellSize, "cellSize", "Cell Size", FieldKind::Float), 0.1f, 100.0f, 0.1f),
+            ranged(R::field(&TilemapComponent::width, "width", "Grid Width", FieldKind::Int), 1, 256, 1),
+            ranged(R::field(&TilemapComponent::height, "height", "Grid Height", FieldKind::Int), 1, 256, 1),
+            ranged(R::field(&TilemapComponent::sortingLayer, "sortingLayer", "Sorting Layer", FieldKind::Int), -100, 100, 1),
+            ranged(R::field(&TilemapComponent::orderInLayer, "orderInLayer", "Order In Layer", FieldKind::Int), -1000, 1000, 1),
+            R::field(&TilemapComponent::tint, "tint", "Tint", FieldKind::Color),
+            R::field(&TilemapComponent::tilesCsv, "tilesCsv", "Tiles CSV", FieldKind::String),
+            R::field(&TilemapComponent::generateColliders, "generateColliders", "Generate Colliders", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto d = R::describe<RigidBody2DComponent>("RigidBody2D", "Rigid Body 2D");
+        d.category = "2D";
+        d.fields = {
+            enumerated(R::field(&RigidBody2DComponent::motion, "motion", "Motion", FieldKind::Enum),
+                       {"Static", "Kinematic", "Dynamic"}),
+            ranged(R::field(&RigidBody2DComponent::mass, "mass", "Mass (kg)", FieldKind::Float), 0.001f, 1e6f, 0.1f),
+            ranged(R::field(&RigidBody2DComponent::friction, "friction", "Friction", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            ranged(R::field(&RigidBody2DComponent::restitution, "restitution", "Bounciness", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            ranged(R::field(&RigidBody2DComponent::linearDamping, "linearDamping", "Linear Damping", FieldKind::Float), 0.0f, 10.0f, 0.01f),
+            ranged(R::field(&RigidBody2DComponent::angularDamping, "angularDamping", "Angular Damping", FieldKind::Float), 0.0f, 10.0f, 0.01f),
+            ranged(R::field(&RigidBody2DComponent::gravityScale, "gravityScale", "Gravity Scale", FieldKind::Float), -10.0f, 10.0f, 0.05f),
+            R::field(&RigidBody2DComponent::fixedRotation, "fixedRotation", "Fixed Rotation", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto boxField = [](glm::vec2 BoxCollider2DComponent::*member, int axis, std::string id, std::string label, float mn, float mx) {
+            FieldDesc f;
+            f.id = std::move(id);
+            f.label = std::move(label);
+            f.kind = FieldKind::Float;
+            f.min = mn;
+            f.max = mx;
+            f.step = 0.05f;
+            f.get = [member, axis](const entt::registry& r, entt::entity e) -> FieldValue {
+                return (r.get<BoxCollider2DComponent>(e).*member)[axis];
+            };
+            f.set = [member, axis](entt::registry& r, entt::entity e, const FieldValue& v) {
+                if (const float* fv = std::get_if<float>(&v)) (r.get<BoxCollider2DComponent>(e).*member)[axis] = *fv;
+            };
+            return f;
+        };
+        auto d = R::describe<BoxCollider2DComponent>("BoxCollider2D", "Box Collider 2D");
+        d.category = "2D";
+        d.fields = {
+            boxField(&BoxCollider2DComponent::size, 0, "sizeX", "Size X", 0.01f, 1000.0f),
+            boxField(&BoxCollider2DComponent::size, 1, "sizeY", "Size Y", 0.01f, 1000.0f),
+            boxField(&BoxCollider2DComponent::offset, 0, "offsetX", "Offset X", -1000.0f, 1000.0f),
+            boxField(&BoxCollider2DComponent::offset, 1, "offsetY", "Offset Y", -1000.0f, 1000.0f),
+            R::field(&BoxCollider2DComponent::isTrigger, "isTrigger", "Is Trigger", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto circleField = [](glm::vec2 CircleCollider2DComponent::*member, int axis, std::string id, std::string label) {
+            FieldDesc f;
+            f.id = std::move(id);
+            f.label = std::move(label);
+            f.kind = FieldKind::Float;
+            f.min = -1000.0f;
+            f.max = 1000.0f;
+            f.step = 0.05f;
+            f.get = [member, axis](const entt::registry& r, entt::entity e) -> FieldValue {
+                return (r.get<CircleCollider2DComponent>(e).*member)[axis];
+            };
+            f.set = [member, axis](entt::registry& r, entt::entity e, const FieldValue& v) {
+                if (const float* fv = std::get_if<float>(&v)) (r.get<CircleCollider2DComponent>(e).*member)[axis] = *fv;
+            };
+            return f;
+        };
+        auto d = R::describe<CircleCollider2DComponent>("CircleCollider2D", "Circle Collider 2D");
+        d.category = "2D";
+        d.fields = {
+            ranged(R::field(&CircleCollider2DComponent::radius, "radius", "Radius", FieldKind::Float), 0.01f, 1000.0f, 0.05f),
+            circleField(&CircleCollider2DComponent::offset, 0, "offsetX", "Offset X"),
+            circleField(&CircleCollider2DComponent::offset, 1, "offsetY", "Offset Y"),
+            R::field(&CircleCollider2DComponent::isTrigger, "isTrigger", "Is Trigger", FieldKind::Bool),
         };
         reg.add(std::move(d));
     }

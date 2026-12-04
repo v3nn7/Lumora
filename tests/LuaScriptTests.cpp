@@ -394,3 +394,50 @@ return Mover
     // Entity preserved its previous x=1.0 position and applied the new +10.0 behaviour immediately.
     EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(e).position.x, 11.0f);
 }
+
+TEST(LuaScript, Api2DPhysicsAndSprites) {
+    LuaWorld w;
+    const auto scriptPath = w.dir.path() / "Scripts/Hero2D.luau";
+    write(scriptPath, R"(
+local Hero2D = Behaviour:extend()
+function Hero2D:start()
+    self:setSpriteFrame(2)
+    self:setSpriteFlip(true, false)
+    self:playSpriteAnim(0, 4, 12.0, true)
+    self:setVelocity2D(6.0, 0.0)
+end
+function Hero2D:update(dt: number)
+    local hit = self:raycast2D(self:position().x, self:position().y, 1.0, 0.0, 10.0)
+    if hit then
+        self:setSpriteFlip(false, true)
+    end
+end
+return Hero2D
+)");
+
+    const entt::entity wall = w.scene.createEntity("Wall");
+    w.scene.registry().get<TransformComponent>(wall).position = {5.0f, 0.0f, 0.0f};
+    w.scene.registry().emplace<BoxCollider2DComponent>(wall).size = {1.0f, 4.0f};
+
+    const entt::entity e = w.add("Hero2D", "Scripts/Hero2D.luau");
+    w.scene.registry().get<TransformComponent>(e).position = {0.0f, 0.0f, 0.0f};
+    auto& rb = w.scene.registry().emplace<RigidBody2DComponent>(e);
+    rb.gravityScale = 0.0f;
+    w.scene.registry().emplace<BoxCollider2DComponent>(e).size = {0.8f, 0.8f};
+    w.scene.registry().emplace<SpriteRendererComponent>(e);
+    auto& anim = w.scene.registry().emplace<SpriteAnimatorComponent>(e);
+    anim.columns = 4;
+    anim.rows = 1;
+    anim.frameCount = 4;
+    anim.playing = false;
+
+    w.start();
+    for (int i = 0; i < 15; ++i) w.sim->step();
+
+    const auto& tr = w.scene.registry().get<TransformComponent>(e);
+    const auto& sr = w.scene.registry().get<SpriteRendererComponent>(e);
+    EXPECT_GT(tr.position.x, 0.5f) << "setVelocity2D should move entity along +X";
+    EXPECT_NEAR(tr.position.z, 0.0f, 1e-3f) << "2D physics locks Z";
+    EXPECT_TRUE(sr.flipY) << "raycast2D hit the wall at +X and set flipY=true";
+    EXPECT_TRUE(w.scene.registry().get<SpriteAnimatorComponent>(e).playing);
+}

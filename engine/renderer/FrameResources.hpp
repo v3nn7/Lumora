@@ -38,6 +38,7 @@ struct FrameResources {
     DynamicBuffer overlayVertices;
     DynamicBuffer hudVertices;
     DynamicBuffer spriteVertices;
+    DynamicBuffer sprite2dVertices;
     DynamicBuffer particleVertices;
     DynamicBuffer morphVertices;  // meshes with blend shapes, deformed on the CPU this frame
     std::deque<GpuMesh> morphedMeshes;  // ... drawn from it (stable addresses for the frame's draws)

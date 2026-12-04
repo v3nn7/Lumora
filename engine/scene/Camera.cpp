@@ -20,6 +20,37 @@ glm::mat4 perspectiveReverseZ(float fovYRadians, float aspect, float nearPlane) 
     return m;
 }
 
+glm::mat4 orthographicReverseZ(float orthoSize, float aspect, float nearPlane, float farPlane) {
+    const float halfH = std::max(orthoSize, 0.01f);
+    const float halfW = halfH * std::max(aspect, 1e-4f);
+    const float depthSpan = std::max(farPlane - nearPlane, 1e-3f);
+    glm::mat4 m(0.0f);
+    m[0][0] = 1.0f / halfW;
+    m[1][1] = -1.0f / halfH;  // Vulkan clip space has +Y pointing down.
+    m[2][2] = 1.0f / depthSpan;
+    m[3][2] = farPlane / depthSpan;
+    m[3][3] = 1.0f;
+    return m;
+}
+
+CameraView makeOrthoCameraView(const glm::mat4& cameraWorld, float orthoSize, float nearPlane, float farPlane,
+                               float aspect) {
+    CameraView v;
+    glm::mat4 rigid = cameraWorld;
+    rigid[0] = glm::vec4(glm::normalize(glm::vec3(cameraWorld[0])), 0.0f);
+    rigid[1] = glm::vec4(glm::normalize(glm::vec3(cameraWorld[1])), 0.0f);
+    rigid[2] = glm::vec4(glm::normalize(glm::vec3(cameraWorld[2])), 0.0f);
+    v.view = glm::inverse(rigid);
+    v.orthographic = true;
+    v.orthoSize = std::max(orthoSize, 0.05f);
+    v.nearPlane = std::max(nearPlane, 1e-4f);
+    v.farPlane = std::max(farPlane, v.nearPlane + 1.0f);
+    v.aspect = aspect > 0.0f ? aspect : 1.0f;
+    v.projection = orthographicReverseZ(v.orthoSize, v.aspect, v.nearPlane, v.farPlane);
+    v.position = glm::vec3(cameraWorld[3]);
+    return v;
+}
+
 CameraView makeCameraView(const glm::mat4& cameraWorld, float fovDeg, float nearPlane, float aspect) {
     CameraView v;
     // Strip scale so a scaled camera entity does not distort the view.
@@ -45,6 +76,9 @@ CameraView sceneCameraView(const Scene& scene, float aspect) {
         return fallback.view(aspect);
     }
     const auto& c = scene.registry().get<CameraComponent>(cam);
+    if (c.orthographic) {
+        return makeOrthoCameraView(scene.worldMatrix(cam), c.orthoSize, c.nearPlane, c.farPlane, aspect);
+    }
     return makeCameraView(scene.worldMatrix(cam), c.fovDeg, c.nearPlane, aspect);
 }
 

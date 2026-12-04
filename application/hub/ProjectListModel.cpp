@@ -28,6 +28,7 @@ void ProjectListModel::reload() {
                 e.description = QString::fromStdString(project->description());
                 e.engineVersion = QString::fromStdString(project->engineVersion());
                 e.created = project->createdUnix();
+                e.dimension = project->is2D() ? QStringLiteral("2D") : QStringLiteral("3D");
             }
         }
         entries_.push_back(std::move(e));
@@ -53,6 +54,7 @@ QVariant ProjectListModel::data(const QModelIndex& index, int role) const {
         case DescriptionRole: return e.description;
         case EngineVersionRole: return e.engineVersion;
         case CreatedRole: return e.created;
+        case DimensionRole: return e.dimension;
         case ThumbnailRole:
             if (e.thumbnail.isNull()) e.thumbnail = projectThumbnail(e.root, e.name, kThumbnailSize);
             return e.thumbnail;

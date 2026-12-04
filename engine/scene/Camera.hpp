@@ -19,10 +19,16 @@ struct CameraView {
     float fovYRadians = 1.0f;
     float nearPlane = 0.05f;
     float aspect = 1.0f;
+    bool orthographic = false;
+    float orthoSize = 5.0f;   // half-height in world units when orthographic == true
+    float farPlane = 1000.0f;
 };
 
 [[nodiscard]] glm::mat4 perspectiveReverseZ(float fovYRadians, float aspect, float nearPlane);
+[[nodiscard]] glm::mat4 orthographicReverseZ(float orthoSize, float aspect, float nearPlane, float farPlane = 1000.0f);
 [[nodiscard]] CameraView makeCameraView(const glm::mat4& cameraWorld, float fovDeg, float nearPlane, float aspect);
+[[nodiscard]] CameraView makeOrthoCameraView(const glm::mat4& cameraWorld, float orthoSize, float nearPlane,
+                                             float farPlane, float aspect);
 /// View from the scene's primary camera entity, or a default framing if none exists.
 [[nodiscard]] CameraView sceneCameraView(const Scene& scene, float aspect);
 

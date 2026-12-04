@@ -12,9 +12,10 @@ namespace lumora::render {
 void RenderSnapshot::capture(const Scene& live, const CameraView& view, const RenderSettings& liveSettings) {
     // Everything SceneRenderer and its helpers (landscape, skinning) read from a scene.
     live.copyInto<IdComponent, NameComponent, TransformComponent, WorldTransformComponent, HierarchyComponent,
-                  MeshRendererComponent, LightComponent, CameraComponent, DecalComponent, TerrainComponent, WaterComponent,
-                  ReflectionProbeComponent, LightProbeVolumeComponent, FoliageComponent, ParticleEmitterComponent,
-                  ParticleStateComponent, SkinComponent, MorphWeightsComponent, ModelNodeComponent>(scene);
+                  MeshRendererComponent, SpriteRendererComponent, TilemapComponent, LightComponent, CameraComponent,
+                  DecalComponent, TerrainComponent, WaterComponent, ReflectionProbeComponent, LightProbeVolumeComponent,
+                  FoliageComponent, ParticleEmitterComponent, ParticleStateComponent, SkinComponent,
+                  MorphWeightsComponent, ModelNodeComponent>(scene);
     camera = view;
     settings = liveSettings;
     auto copy = [](const auto* from, auto& to) -> decltype(from) {

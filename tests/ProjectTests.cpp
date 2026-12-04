@@ -103,3 +103,32 @@ TEST(ProjectRegistry, CorruptFileReportsError) {
     ProjectRegistry reg(dir.path() / "recent.json");
     EXPECT_FALSE(reg.load().has_value());
 }
+
+TEST(Project, Create2DTemplatesPersistDimensionAndScenes) {
+    test::TempDir dir;
+    const auto platRoot = dir.path() / "Plat2D";
+    auto plat = Project::create(platRoot, "Plat2D", ProjectTemplate::Platformer2D);
+    ASSERT_TRUE(plat.has_value()) << plat.error().message;
+    EXPECT_EQ(plat->dimension(), ProjectDimension::Mode2D);
+    EXPECT_TRUE(plat->is2D());
+    EXPECT_TRUE(std::filesystem::exists(platRoot / "Scripts" / "Player2D.luau"));
+
+    auto reloaded = Project::load(platRoot);
+    ASSERT_TRUE(reloaded.has_value()) << reloaded.error().message;
+    EXPECT_EQ(reloaded->dimension(), ProjectDimension::Mode2D);
+    EXPECT_TRUE(reloaded->is2D());
+
+    auto scene = SceneSerializer::load(reloaded->defaultScenePath());
+    ASSERT_TRUE(scene.has_value()) << scene.error().message;
+    const entt::entity cam = (*scene)->primaryCamera();
+    ASSERT_NE(cam, entt::entity{entt::null});
+    EXPECT_TRUE((*scene)->registry().get<CameraComponent>(cam).orthographic);
+    EXPECT_FALSE((*scene)->registry().view<SpriteRendererComponent>().empty());
+    EXPECT_FALSE((*scene)->registry().view<TilemapComponent>().empty());
+
+    const auto tdRoot = dir.path() / "TopDown2D";
+    auto td = Project::create(tdRoot, "TopDown2D", ProjectTemplate::TopDown2D);
+    ASSERT_TRUE(td.has_value()) << td.error().message;
+    EXPECT_TRUE(td->is2D());
+    EXPECT_TRUE(std::filesystem::exists(tdRoot / "Scripts" / "TopDown2D.luau"));
+}

@@ -85,9 +85,13 @@ TransformGizmo::Frame TransformGizmo::frameFor(const Scene& scene, entt::entity 
             f.axes[i] = len > 1e-8f ? axis / len : f.axes[i];
         }
     }
-    // Constant on-screen size regardless of distance.
-    const float distance = glm::length(f.origin - view.position);
-    f.size = std::max(distance, view.nearPlane * 2.0f) * std::tan(view.fovYRadians * 0.5f) * kScreenSize;
+    // Constant on-screen size regardless of distance (orthographic uses orthoSize directly).
+    if (view.orthographic) {
+        f.size = std::max(view.orthoSize, 0.05f) * kScreenSize;
+    } else {
+        const float distance = glm::length(f.origin - view.position);
+        f.size = std::max(distance, view.nearPlane * 2.0f) * std::tan(view.fovYRadians * 0.5f) * kScreenSize;
+    }
     return f;
 }
 
@@ -95,11 +99,32 @@ TransformGizmo::Handle TransformGizmo::pick(const Frame& f, const CameraView& vi
     const glm::vec2 mouse = mouseScreen(view, ndc);
     const auto origin = toScreen(view, f.origin);
     if (!origin) return Handle::None;
-    if (mode_ == GizmoMode::Scale && glm::length(mouse - *origin) < kPickTolerance * 1.3f) return Handle::Center;
+    if ((mode_ == GizmoMode::Scale || (mode2D_ && mode_ == GizmoMode::Translate)) &&
+        glm::length(mouse - *origin) < kPickTolerance * 1.4f) {
+        return Handle::Center;
+    }
+    // 2D Scale: check corner handles (uniform XY scale) as Handle::Center.
+    if (mode2D_ && mode_ == GizmoMode::Scale) {
+        const glm::vec3 corners[4] = {
+            f.origin + (f.axes[0] + f.axes[1]) * (f.size * 0.85f),
+            f.origin + (-f.axes[0] + f.axes[1]) * (f.size * 0.85f),
+            f.origin + (f.axes[0] - f.axes[1]) * (f.size * 0.85f),
+            f.origin + (-f.axes[0] - f.axes[1]) * (f.size * 0.85f),
+        };
+        for (const glm::vec3& corner : corners) {
+            if (const auto sc = toScreen(view, corner); sc && glm::length(mouse - *sc) < kPickTolerance * 1.2f) {
+                return Handle::Center;
+            }
+        }
+    }
 
     Handle best = Handle::None;
     float bestDistance = kPickTolerance;
     for (int i = 0; i < 3; ++i) {
+        if (mode2D_) {
+            if (mode_ == GizmoMode::Rotate && i != 2) continue;        // 2D rotates around Z only
+            if (mode_ != GizmoMode::Rotate && i == 2) continue;        // 2D translates/scales X & Y only
+        }
         float distance = std::numeric_limits<float>::max();
         if (mode_ == GizmoMode::Rotate) {
             const glm::vec3 u = perpendicular(f.axes[i]);
@@ -158,7 +183,15 @@ bool TransformGizmo::begin(const Scene& scene, entt::entity target, const Camera
     startNdc_ = ndc;
     startParameter_ = 0.0f;
     startVectorValid_ = false;
-    if (h != Handle::Center) {
+    if (h == Handle::Center && mode2D_ && mode_ == GizmoMode::Translate) {
+        const Ray ray = rayFromNdc(view, ndc);
+        if (std::abs(ray.direction.z) > 1e-5f) {
+            const float t = (f.origin.z - ray.origin.z) / ray.direction.z;
+            startPlanePoint_ = ray.origin + ray.direction * t;
+        } else {
+            startPlanePoint_ = f.origin;
+        }
+    } else if (h != Handle::Center) {
         const glm::vec3 axis = f.axes[static_cast<int>(h) - static_cast<int>(Handle::X)];
         if (mode_ == GizmoMode::Rotate) {
             const Ray ray = rayFromNdc(view, ndc);
@@ -186,6 +219,20 @@ void TransformGizmo::drag(Scene& scene, entt::entity target, const CameraView& v
 
     switch (mode_) {
         case GizmoMode::Translate: {
+            if (axisIndex < 0 && mode2D_) {
+                const Ray ray = rayFromNdc(view, ndc);
+                if (std::abs(ray.direction.z) < 1e-5f) return;
+                const float hitT = (f.origin.z - ray.origin.z) / ray.direction.z;
+                glm::vec3 delta = (ray.origin + ray.direction * hitT) - startPlanePoint_;
+                delta.z = 0.0f;
+                if (snap) {
+                    delta.x = snapTo(delta.x, 0.25f);
+                    delta.y = snapTo(delta.y, 0.25f);
+                }
+                const glm::vec3 world = f.origin + delta;
+                t.position = glm::vec3(glm::inverse(parentWorld_) * glm::vec4(world, 1.0f));
+                break;
+            }
             const glm::vec3 axis = f.axes[axisIndex];
             const auto param = axisParameter(f.origin, axis, view, ndc);
             if (!param) return;
@@ -259,25 +306,34 @@ void TransformGizmo::build(const Scene& scene, entt::entity target, const Camera
 
     switch (mode_) {
         case GizmoMode::Translate:
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < (mode2D_ ? 2 : 3); ++i) {
                 const glm::vec4 c = colorFor(i);
                 b.cylinder(f.origin + f.axes[i] * (s * 0.12f), f.origin + f.axes[i] * (s * 0.76f), s * 0.024f, c);
                 b.cone(f.origin + f.axes[i] * (s * 0.76f), f.origin + f.axes[i] * s, s * 0.07f, c);
             }
-            b.box(f.origin, glm::vec3(s * 0.04f), kCenterColor);
+            b.box(f.origin, glm::vec3(s * (mode2D_ ? 0.08f : 0.04f)), mode2D_ ? colorFor(-1) : kCenterColor);
             break;
         case GizmoMode::Rotate:
             for (int i = 0; i < 3; ++i) {
+                if (mode2D_ && i != 2) continue;
                 const bool emphasised = static_cast<int>(active_) - 1 == i || static_cast<int>(hovered_) - 1 == i;
                 b.torus(f.origin, f.axes[i], s, s * (emphasised ? 0.032f : 0.02f), colorFor(i));
             }
             b.box(f.origin, glm::vec3(s * 0.03f), kCenterColor);
             break;
         case GizmoMode::Scale:
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < (mode2D_ ? 2 : 3); ++i) {
                 const glm::vec4 c = colorFor(i);
                 b.cylinder(f.origin + f.axes[i] * (s * 0.12f), f.origin + f.axes[i] * (s * 0.84f), s * 0.022f, c);
                 b.orientedBox(f.origin + f.axes[i] * (s * 0.9f), f.axes, s * 0.055f, c);
+            }
+            if (mode2D_) {
+                const glm::vec4 cornerCol = colorFor(-1);
+                const float cs = s * 0.85f;
+                b.orientedBox(f.origin + (f.axes[0] + f.axes[1]) * cs, f.axes, s * 0.05f, cornerCol);
+                b.orientedBox(f.origin + (-f.axes[0] + f.axes[1]) * cs, f.axes, s * 0.05f, cornerCol);
+                b.orientedBox(f.origin + (f.axes[0] - f.axes[1]) * cs, f.axes, s * 0.05f, cornerCol);
+                b.orientedBox(f.origin + (-f.axes[0] - f.axes[1]) * cs, f.axes, s * 0.05f, cornerCol);
             }
             b.orientedBox(f.origin, f.axes, s * 0.07f, colorFor(-1));
             break;

@@ -85,6 +85,25 @@ void ProjectCardDelegate::paint(QPainter* p, const QStyleOptionViewItem& option,
         p->drawText(chip, Qt::AlignCenter, chipText);
     }
 
+    // 2D / 3D dimension badge in the top-right corner of the thumbnail.
+    const QString dimBadge = index.data(ProjectListModel::DimensionRole).toString();
+    if (!dimBadge.isEmpty()) {
+        QFont badgeFont = option.font;
+        badgeFont.setPointSizeF(option.font.pointSizeF() - 1.0);
+        badgeFont.setWeight(QFont::Bold);
+        const QFontMetricsF bfm(badgeFont);
+        const qreal bw = bfm.horizontalAdvance(dimBadge) + 14;
+        const qreal bh = bfm.height() + 5;
+        const QRectF badgeRect(thumbRect.right() - bw - 10, thumbRect.top() + 10, bw, bh);
+        QPainterPath badgePath;
+        badgePath.addRoundedRect(badgeRect, bh / 2.0, bh / 2.0);
+        const bool is2D = dimBadge == QLatin1String("2D");
+        p->fillPath(badgePath, is2D ? QColor(43, 182, 168, 230) : QColor(88, 130, 250, 220));
+        p->setFont(badgeFont);
+        p->setPen(QColor(Qt::white));
+        p->drawText(badgeRect, Qt::AlignCenter, dimBadge);
+    }
+
     // Text block.
     const QRectF text(card.left() + 14, thumbRect.bottom() + 10, card.width() - 28, card.bottom() - thumbRect.bottom() - 14);
     QFont nameFont = option.font;

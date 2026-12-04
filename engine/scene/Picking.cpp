@@ -95,6 +95,25 @@ entt::entity pickEntity(const Scene& scene, const Ray& ray, AssetLibrary* assets
             }
         }
     }
+    for (auto [e, sp, world] : reg.view<SpriteRendererComponent, WorldTransformComponent>().each()) {
+        if (!sp.visible || sp.opacity <= 0.001f) continue;
+        const glm::mat4 inv = glm::inverse(world.matrix);
+        Ray local{glm::vec3(inv * glm::vec4(ray.origin, 1.0f)), glm::vec3(inv * glm::vec4(ray.direction, 0.0f))};
+        const float scale = glm::length(local.direction);
+        if (scale < 1e-12f) continue;
+        local.direction /= scale;
+        const float hw = std::max(sp.size.x, 0.01f) * 0.5f;
+        const float hh = std::max(sp.size.y, 0.01f) * 0.5f;
+        const Aabb box{{-hw, -hh, -0.05f}, {hw, hh, 0.05f}};
+        if (auto t = intersectRayAabb(local, box)) {
+            const glm::vec3 hitWorld = glm::vec3(world.matrix * glm::vec4(local.origin + local.direction * *t, 1.0f));
+            const float distance = glm::length(hitWorld - ray.origin);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = e;
+            }
+        }
+    }
     return best;
 }
 

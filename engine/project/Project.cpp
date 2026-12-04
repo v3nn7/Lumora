@@ -17,15 +17,29 @@ namespace lumora {
 
 namespace {
 constexpr std::array kTemplates{
-    ProjectTemplateInfo{ProjectTemplate::Empty, "empty", "Empty", "A blank scene with a sun light and a camera."},
+    ProjectTemplateInfo{ProjectTemplate::Empty, "empty", "Empty", "A blank 3D scene with a sun light and a camera.",
+                        ProjectDimension::Mode3D},
     ProjectTemplateInfo{ProjectTemplate::BasicScene, "basic", "Basic Scene",
-                        "Ground plane, primitives and lighting - a starting point for prototyping."},
+                        "Ground plane, primitives and lighting - a starting point for 3D prototyping.",
+                        ProjectDimension::Mode3D},
     ProjectTemplateInfo{ProjectTemplate::MaterialShowcase, "showcase", "Material Showcase",
-                        "A grid of spheres sweeping metallic and roughness to inspect PBR shading."},
+                        "A grid of spheres sweeping metallic and roughness to inspect PBR shading.",
+                        ProjectDimension::Mode3D},
     ProjectTemplateInfo{ProjectTemplate::PhysicsPlayground, "physics", "Physics Playground",
-                        "Rigid bodies on Jolt Physics: a tower of crates, rolling balls and a spinning paddle. Press Play."},
-    ProjectTemplateInfo{ProjectTemplate::Platformer, "platformer", "Platformer",
-                        "A small game: run and jump with WASD and Space, collect the coins. Lua scripts included."},
+                        "Rigid bodies on Jolt Physics: a tower of crates, rolling balls and a spinning paddle. Press Play.",
+                        ProjectDimension::Mode3D},
+    ProjectTemplateInfo{ProjectTemplate::Platformer, "platformer", "3D Platformer",
+                        "A small 3D game: run and jump with WASD and Space, collect the coins. Luau scripts included.",
+                        ProjectDimension::Mode3D},
+    ProjectTemplateInfo{ProjectTemplate::Empty2D, "empty2d", "Empty 2D",
+                        "A blank 2D scene with an orthographic camera in the XY plane and a starter sprite.",
+                        ProjectDimension::Mode2D},
+    ProjectTemplateInfo{ProjectTemplate::Platformer2D, "platformer2d", "2D Platformer",
+                        "Side-scrolling 2D platformer with orthographic camera, Tilemap, SpriteRenderer, 2D physics and Luau script.",
+                        ProjectDimension::Mode2D},
+    ProjectTemplateInfo{ProjectTemplate::TopDown2D, "topdown2d", "2D Top-Down",
+                        "Top-down 2D arena with orthographic camera, Tilemap, zero-gravity 2D physics and 8-way Luau movement.",
+                        ProjectDimension::Mode2D},
 };
 } // namespace
 
@@ -65,6 +79,12 @@ Result<Project> Project::create(const std::filesystem::path& directory, const st
     project.createdUnix_ = std::chrono::duration_cast<std::chrono::seconds>(
                                std::chrono::system_clock::now().time_since_epoch())
                                .count();
+    for (const ProjectTemplateInfo& info : kTemplates) {
+        if (info.id == templ) {
+            project.dimension_ = info.dimension;
+            break;
+        }
+    }
     project.descriptorFile_ = project.descriptorPath();
 
     for (const auto& [file, source] : templateScripts(templ)) {
@@ -117,6 +137,8 @@ Result<Project> Project::load(const std::filesystem::path& path) {
     project.engineVersion_ = j.value("engineVersion", std::string{});
     project.defaultScene_ = j.value("defaultScene", project.defaultScene_);
     project.createdUnix_ = j.value("created", std::int64_t{0});
+    const std::string dim = j.value("dimension", std::string{"3d"});
+    project.dimension_ = (dim == "2d" || dim == "2D") ? ProjectDimension::Mode2D : ProjectDimension::Mode3D;
     return project;
 }
 
@@ -129,6 +151,7 @@ Result<> Project::save() const {
         {"engineVersion", version::kString},
         {"defaultScene", defaultScene_},
         {"created", createdUnix_},
+        {"dimension", dimension_ == ProjectDimension::Mode2D ? "2d" : "3d"},
     };
     // Keep the original descriptor file name even if the display name changes.
     const auto target = descriptorFile_.empty() ? descriptorPath() : descriptorFile_;

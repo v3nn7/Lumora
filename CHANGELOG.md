@@ -3,6 +3,40 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.2.5-beta.1 — LuaLum VM (Lua 5.4.8), 2D Lighting & Tooling, World & Gameplay Systems, Editor UI Smoothness
+
+Major beta release replacing Luau with Lumora's vendored single-TU Lua 5.4.8 **LuaLum** runtime,
+adding complete 2D lighting/slicing/auto-tiling tooling, world & gameplay systems, and eliminating
+editor UI stalls:
+
+- **LuaLum VM (Vendored Lua 5.4.8 Fork)**:
+  - Replaced external Luau FetchContent with a single-translation-unit amalgamated Lua 5.4.8 fork in
+    `third_party/lualum/` (~0.4 s build, whole-VM inlining, stripped unsafe stdlib modules).
+  - Enabled **Generational GC** + **hybrid C++-managed GC** (`stepGarbageCollector` per frame, full
+    collection on restart), memory-capped allocator, safe sandbox, persistent watchdog hook, and
+    line-level debugger support.
+  - Added the built-in `LuaLum` gameplay framework (`Signal`, `EventBus`, `Tween`, `Timer`, `Task`
+    coroutines + `wait()`, `Spring`, `Store`, `StateMachine`, `Pool`, `BehaviorTree`, `Quest`,
+    `Math`) and a fast LuaLum IDE analyzer with `.lualum` support across the editor, exporter, and
+    collab server.
+- **2D Lighting, Soft Shadows & Authoring Tooling**:
+  - Added 2D lights with soft shadows and sprite normal maps in `sprite2d.hlsl` &
+    `SceneRendererLights.cpp`.
+  - Added Sprite Sheet Slicer, Rule Tile auto-tiling in `TilemapPalettePanel`, `Camera2DFollowComponent`
+    with camera shake, `Parallax2D`, and 2D LuaLum APIs (`shakeCamera2D`, `setCamera2DTarget`,
+    `setLight2D`).
+- **World, Post-Processing & Gameplay Systems**:
+  - Added `PostProcessVolumeComponent` with distance/priority environment blending, live lens optics
+    (`chromaticAberration`, `lensFlare`, `filmGrain`), dynamic rain wetness/puddles, and Day/Night
+    time-of-day progression in the Inspector and Simulation.
+  - Added `FractureComponent` + `fractureEntity()`, Verlet `ClothComponent` + `ClothSimulator`,
+    `ReverbZoneComponent`, and `NavObstacleComponent`.
+  - Added `GameplaySystems` (`AnimationStateMachine` + 2D BlendSpace, `BehaviorTree`, `SaveSystem`,
+    `InputActionMap`, `DialogueGraph`, `QuestTracker`).
+- **Editor UI Smoothness**:
+  - Eliminated UI freezes ("Not Responding") and optimized Vulkan viewport pacing and thumbnail
+    generation.
+
 ## 0.2.1 — Multi-Core Async SDF GI, O(N) Pairwise MIS ReSTIR, 12 AAA Shaders & Editor Fixes
 
 Performance, visual fidelity, and usability release delivering massive CPU & GPU speedups without

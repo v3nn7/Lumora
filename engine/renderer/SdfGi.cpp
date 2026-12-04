@@ -1,6 +1,7 @@
 #include "renderer/SdfGi.hpp"
 
 #include "assets/Primitives.hpp"
+#include "core/JobSystem.hpp"
 #include "core/Log.hpp"
 #include "renderer/RenderContext.hpp"
 #include "renderer/vulkan/VulkanCommon.hpp"
@@ -263,80 +264,82 @@ void injectLightsInternal(SdfVolumeData& volume,
     const bool hasEmissive = volume.surfelEmissive.size() == count;
     const bool hasNormals = volume.surfelNormals.size() == count;
 
-    for (std::uint32_t z = 0; z < res.z; ++z) {
-        for (std::uint32_t y = 0; y < res.y; ++y) {
-            for (std::uint32_t x = 0; x < res.x; ++x) {
-                const std::size_t idx = (static_cast<std::size_t>(z) * res.y + y) * res.x + x;
-                const float d = volume.distanceField[idx];
-                const bool valid = hasEmissive ? (volume.surfelEmissive[idx].a > 0.0f) : (d <= band);
-                if (!valid) {
-                    volume.surfelCache[idx] = glm::vec4(0.0f);
-                    continue;
+    JobSystem::global().parallelFor(res.z, 2, [&](std::size_t zBegin, std::size_t zEnd) {
+        for (std::size_t z = zBegin; z < zEnd; ++z) {
+            for (std::uint32_t y = 0; y < res.y; ++y) {
+                for (std::uint32_t x = 0; x < res.x; ++x) {
+                    const std::size_t idx = (z * res.y + y) * res.x + x;
+                    const float d = volume.distanceField[idx];
+                    const bool valid = hasEmissive ? (volume.surfelEmissive[idx].a > 0.0f) : (d <= band);
+                    if (!valid) {
+                        volume.surfelCache[idx] = glm::vec4(0.0f);
+                        continue;
+                    }
+
+                    const glm::vec3 albedo = hasAlbedo ? glm::max(glm::vec3(volume.surfelAlbedo[idx]), glm::vec3(0.0f))
+                                                       : glm::vec3(0.8f);
+                    const float roughness = hasAlbedo ? std::clamp(volume.surfelAlbedo[idx].a, 0.05f, 1.0f) : 0.5f;
+                    const glm::vec3 emissive = hasEmissive ? glm::max(glm::vec3(volume.surfelEmissive[idx]), glm::vec3(0.0f))
+                                                           : glm::vec3(0.0f);
+                    const glm::vec3 worldPos = volume.voxelWorldPosition(x, y, static_cast<std::uint32_t>(z));
+                    const glm::vec3 normal = hasNormals ? volume.surfelNormals[idx] : computeSdfNormal(volume, worldPos);
+                    const glm::vec3 surfacePos = worldPos - normal * d;
+
+                    glm::vec3 directIrradiance(0.0f);
+
+                    for (const auto& [dir, color] : directionalLights) {
+                        const float len2 = glm::dot(dir, dir);
+                        if (len2 < 1e-12f || glm::dot(color, color) <= 0.0f) continue;
+                        const glm::vec3 toSun = dir * (1.0f / std::sqrt(len2));
+                        const float ndotl = std::max(glm::dot(normal, toSun), 0.0f);
+                        if (ndotl <= 0.0f) continue;
+
+                        const glm::vec3 shadowOrigin = surfacePos + normal * shadowBias + toSun * (0.25f * maxVoxel);
+                        const SdfRayHit shadowHit = traceSdfInternal(volume, shadowOrigin, toSun, volume.config.maxDistance, false);
+                        if (!shadowHit.hit) {
+                            directIrradiance += glm::max(color, glm::vec3(0.0f)) * ndotl;
+                        }
+                    }
+
+                    for (const GpuLight& light : localLights) {
+                        const glm::vec3 lightPos(light.positionRange);
+                        const float range = light.positionRange.w;
+                        const glm::vec3 toLight = lightPos - surfacePos;
+                        const float dist = glm::length(toLight);
+                        if (dist <= 1e-4f || (range > 0.0f && dist >= range)) continue;
+                        const glm::vec3 l = toLight / dist;
+                        const float ndotl = std::max(glm::dot(normal, l), 0.0f);
+                        if (ndotl <= 0.0f) continue;
+
+                        float atten = pointAttenuationCpu(dist, range);
+                        if (static_cast<int>(light.directionType.w) == static_cast<int>(LightType::Spot)) {
+                            const glm::vec3 spotDir = glm::normalize(glm::vec3(light.directionType));
+                            const float cosAngle = glm::dot(-l, spotDir);
+                            atten *= smoothstepCpu(light.spot.x, light.spot.y, cosAngle);
+                        }
+                        if (atten <= 0.0f) continue;
+
+                        const glm::vec3 shadowOrigin = surfacePos + normal * shadowBias + l * (0.25f * maxVoxel);
+                        const float shadowDist = dist - shadowBias - 0.25f * maxVoxel;
+                        bool occluded = false;
+                        if (shadowDist > 1e-3f) {
+                            occluded = traceSdfInternal(volume, shadowOrigin, l, shadowDist, false).hit;
+                        }
+                        if (!occluded) {
+                            const glm::vec3 lightRadiance = glm::max(glm::vec3(light.colorIntensity), glm::vec3(0.0f)) *
+                                                            std::max(light.colorIntensity.w, 0.0f) * atten;
+                            directIrradiance += lightRadiance * ndotl;
+                        }
+                    }
+
+                    const glm::vec3 radiance = directIrradiance * (albedo / kPi) +
+                                               glm::max(ambientColor, glm::vec3(0.0f)) * albedo +
+                                               emissive;
+                    volume.surfelCache[idx] = glm::vec4(radiance, roughness);
                 }
-
-                const glm::vec3 albedo = hasAlbedo ? glm::max(glm::vec3(volume.surfelAlbedo[idx]), glm::vec3(0.0f))
-                                                   : glm::vec3(0.8f);
-                const float roughness = hasAlbedo ? std::clamp(volume.surfelAlbedo[idx].a, 0.05f, 1.0f) : 0.5f;
-                const glm::vec3 emissive = hasEmissive ? glm::max(glm::vec3(volume.surfelEmissive[idx]), glm::vec3(0.0f))
-                                                       : glm::vec3(0.0f);
-                const glm::vec3 worldPos = volume.voxelWorldPosition(x, y, z);
-                const glm::vec3 normal = hasNormals ? volume.surfelNormals[idx] : computeSdfNormal(volume, worldPos);
-                const glm::vec3 surfacePos = worldPos - normal * d;
-
-                glm::vec3 directIrradiance(0.0f);
-
-                for (const auto& [dir, color] : directionalLights) {
-                    const float len2 = glm::dot(dir, dir);
-                    if (len2 < 1e-12f || glm::dot(color, color) <= 0.0f) continue;
-                    const glm::vec3 toSun = dir * (1.0f / std::sqrt(len2));
-                    const float ndotl = std::max(glm::dot(normal, toSun), 0.0f);
-                    if (ndotl <= 0.0f) continue;
-
-                    const glm::vec3 shadowOrigin = surfacePos + normal * shadowBias + toSun * (0.25f * maxVoxel);
-                    const SdfRayHit shadowHit = traceSdfInternal(volume, shadowOrigin, toSun, volume.config.maxDistance, false);
-                    if (!shadowHit.hit) {
-                        directIrradiance += glm::max(color, glm::vec3(0.0f)) * ndotl;
-                    }
-                }
-
-                for (const GpuLight& light : localLights) {
-                    const glm::vec3 lightPos(light.positionRange);
-                    const float range = light.positionRange.w;
-                    const glm::vec3 toLight = lightPos - surfacePos;
-                    const float dist = glm::length(toLight);
-                    if (dist <= 1e-4f || (range > 0.0f && dist >= range)) continue;
-                    const glm::vec3 l = toLight / dist;
-                    const float ndotl = std::max(glm::dot(normal, l), 0.0f);
-                    if (ndotl <= 0.0f) continue;
-
-                    float atten = pointAttenuationCpu(dist, range);
-                    if (static_cast<int>(light.directionType.w) == static_cast<int>(LightType::Spot)) {
-                        const glm::vec3 spotDir = glm::normalize(glm::vec3(light.directionType));
-                        const float cosAngle = glm::dot(-l, spotDir);
-                        atten *= smoothstepCpu(light.spot.x, light.spot.y, cosAngle);
-                    }
-                    if (atten <= 0.0f) continue;
-
-                    const glm::vec3 shadowOrigin = surfacePos + normal * shadowBias + l * (0.25f * maxVoxel);
-                    const float shadowDist = dist - shadowBias - 0.25f * maxVoxel;
-                    bool occluded = false;
-                    if (shadowDist > 1e-3f) {
-                        occluded = traceSdfInternal(volume, shadowOrigin, l, shadowDist, false).hit;
-                    }
-                    if (!occluded) {
-                        const glm::vec3 lightRadiance = glm::max(glm::vec3(light.colorIntensity), glm::vec3(0.0f)) *
-                                                        std::max(light.colorIntensity.w, 0.0f) * atten;
-                        directIrradiance += lightRadiance * ndotl;
-                    }
-                }
-
-                const glm::vec3 radiance = directIrradiance * (albedo / kPi) +
-                                           glm::max(ambientColor, glm::vec3(0.0f)) * albedo +
-                                           emissive;
-                volume.surfelCache[idx] = glm::vec4(radiance, roughness);
             }
         }
-    }
+    });
 }
 
 [[nodiscard]] std::uint32_t packHalf2(float a, float b) noexcept {
@@ -436,36 +439,38 @@ SdfVolumeData buildSdfVolumeFromBoxes(const SdfGridConfig& cfg, std::span<const 
     const glm::vec3 voxelSize = volume.config.voxelSize();
     const float band = std::max(2.0f * glm::length(voxelSize), 0.25f);
 
-    for (std::uint32_t z = 0; z < res.z; ++z) {
-        for (std::uint32_t y = 0; y < res.y; ++y) {
-            for (std::uint32_t x = 0; x < res.x; ++x) {
-                const glm::vec3 p = volume.voxelWorldPosition(x, y, z);
-                float bestDist = std::numeric_limits<float>::max();
-                std::size_t bestBoxIdx = 0;
-                for (std::size_t b = 0; b < boxes.size(); ++b) {
-                    const float d = signedDistanceBox(p, boxes[b].min, boxes[b].max);
-                    if (d < bestDist) {
-                        bestDist = d;
-                        bestBoxIdx = b;
+    JobSystem::global().parallelFor(res.z, 2, [&](std::size_t zBegin, std::size_t zEnd) {
+        for (std::size_t z = zBegin; z < zEnd; ++z) {
+            for (std::uint32_t y = 0; y < res.y; ++y) {
+                for (std::uint32_t x = 0; x < res.x; ++x) {
+                    const glm::vec3 p = volume.voxelWorldPosition(x, y, static_cast<std::uint32_t>(z));
+                    float bestDist = std::numeric_limits<float>::max();
+                    std::size_t bestBoxIdx = 0;
+                    for (std::size_t b = 0; b < boxes.size(); ++b) {
+                        const float d = signedDistanceBox(p, boxes[b].min, boxes[b].max);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            bestBoxIdx = b;
+                        }
                     }
-                }
 
-                const std::size_t idx = (static_cast<std::size_t>(z) * res.y + y) * res.x + x;
-                const SdfBoxProxy& box = boxes[bestBoxIdx];
-                volume.distanceField[idx] = bestDist;
-                volume.surfelNormals[idx] = boxOutwardNormal(p, box.min, box.max);
+                    const std::size_t idx = (z * res.y + y) * res.x + x;
+                    const SdfBoxProxy& box = boxes[bestBoxIdx];
+                    volume.distanceField[idx] = bestDist;
+                    volume.surfelNormals[idx] = boxOutwardNormal(p, box.min, box.max);
 
-                if (bestDist <= band) {
-                    const float roughness = std::clamp(box.roughness, 0.05f, 1.0f);
-                    const glm::vec3 albedo = glm::max(box.albedo, glm::vec3(0.0f));
-                    const glm::vec3 emissive = glm::max(box.emissive, glm::vec3(0.0f));
-                    volume.surfelAlbedo[idx] = glm::vec4(albedo, roughness);
-                    volume.surfelEmissive[idx] = glm::vec4(emissive, 1.0f);
-                    volume.surfelCache[idx] = glm::vec4(emissive, roughness);
+                    if (bestDist <= band) {
+                        const float roughness = std::clamp(box.roughness, 0.05f, 1.0f);
+                        const glm::vec3 albedo = glm::max(box.albedo, glm::vec3(0.0f));
+                        const glm::vec3 emissive = glm::max(box.emissive, glm::vec3(0.0f));
+                        volume.surfelAlbedo[idx] = glm::vec4(albedo, roughness);
+                        volume.surfelEmissive[idx] = glm::vec4(emissive, 1.0f);
+                        volume.surfelCache[idx] = glm::vec4(emissive, roughness);
+                    }
                 }
             }
         }
-    }
+    });
 
     return volume;
 }
@@ -474,6 +479,12 @@ void injectDirectLightingToSurfels(SdfVolumeData& volume, const glm::vec3& sunDi
                                    std::span<const GpuLight> localLights, const glm::vec3& ambientColor) {
     const std::pair<glm::vec3, glm::vec3> dirLights[1] = {{sunDir, sunColor}};
     injectLightsInternal(volume, dirLights, localLights, ambientColor);
+}
+
+void injectDirectLightingToSurfels(SdfVolumeData& volume,
+                                   std::span<const std::pair<glm::vec3, glm::vec3>> directionalLights,
+                                   std::span<const GpuLight> localLights, const glm::vec3& ambientColor) {
+    injectLightsInternal(volume, directionalLights, localLights, ambientColor);
 }
 
 void propagateSdfMultiBounce(SdfVolumeData& volume, std::uint32_t bounces, std::uint32_t raysPerVoxel) {
@@ -490,27 +501,29 @@ void propagateSdfMultiBounce(SdfVolumeData& volume, std::uint32_t bounces, std::
 
     std::vector<glm::vec4> nextCache = volume.surfelCache;
     for (std::uint32_t bounce = 0; bounce < bounces; ++bounce) {
-        for (std::uint32_t z = 0; z < res.z; ++z) {
-            for (std::uint32_t y = 0; y < res.y; ++y) {
-                for (std::uint32_t x = 0; x < res.x; ++x) {
-                    const std::size_t idx = (static_cast<std::size_t>(z) * res.y + y) * res.x + x;
-                    const float d = volume.distanceField[idx];
-                    const bool valid = hasEmissive ? (volume.surfelEmissive[idx].a > 0.0f) : (d <= band);
-                    if (!valid || std::abs(d) > band) continue;
+        JobSystem::global().parallelFor(res.z, 2, [&](std::size_t zBegin, std::size_t zEnd) {
+            for (std::size_t z = zBegin; z < zEnd; ++z) {
+                for (std::uint32_t y = 0; y < res.y; ++y) {
+                    for (std::uint32_t x = 0; x < res.x; ++x) {
+                        const std::size_t idx = (z * res.y + y) * res.x + x;
+                        const float d = volume.distanceField[idx];
+                        const bool valid = hasEmissive ? (volume.surfelEmissive[idx].a > 0.0f) : (d <= band);
+                        if (!valid || std::abs(d) > band) continue;
 
-                    const glm::vec3 albedo = hasAlbedo ? glm::max(glm::vec3(volume.surfelAlbedo[idx]), glm::vec3(0.0f))
-                                                       : glm::vec3(0.8f);
-                    const glm::vec3 worldPos = volume.voxelWorldPosition(x, y, z);
-                    const glm::vec3 normal = hasNormals ? volume.surfelNormals[idx] : computeSdfNormal(volume, worldPos);
-                    const glm::vec3 surfacePos = worldPos - normal * d;
-                    const glm::vec3 indirectIrradiance = evaluateSdfGiPoint(
-                        volume, surfacePos, normal, glm::vec3(0.0f), raysPerVoxel, static_cast<std::uint32_t>(idx) + bounce * 977u);
-                    const glm::vec3 addedBounce = indirectIrradiance * (albedo / kPi);
-                    nextCache[idx] = glm::vec4(glm::vec3(volume.surfelCache[idx]) + addedBounce,
-                                               volume.surfelCache[idx].a);
+                        const glm::vec3 albedo = hasAlbedo ? glm::max(glm::vec3(volume.surfelAlbedo[idx]), glm::vec3(0.0f))
+                                                           : glm::vec3(0.8f);
+                        const glm::vec3 worldPos = volume.voxelWorldPosition(x, y, static_cast<std::uint32_t>(z));
+                        const glm::vec3 normal = hasNormals ? volume.surfelNormals[idx] : computeSdfNormal(volume, worldPos);
+                        const glm::vec3 surfacePos = worldPos - normal * d;
+                        const glm::vec3 indirectIrradiance = evaluateSdfGiPoint(
+                            volume, surfacePos, normal, glm::vec3(0.0f), raysPerVoxel, static_cast<std::uint32_t>(idx) + bounce * 977u);
+                        const glm::vec3 addedBounce = indirectIrradiance * (albedo / kPi);
+                        nextCache[idx] = glm::vec4(glm::vec3(volume.surfelCache[idx]) + addedBounce,
+                                                   volume.surfelCache[idx].a);
+                    }
                 }
             }
-        }
+        });
         volume.surfelCache = nextCache;
     }
 }

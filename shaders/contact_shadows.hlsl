@@ -10,22 +10,25 @@
 
 [[vk::binding(0, 1)]] [[spv::format_r8]] RWTexture2D<float> gOut DX_REGISTER_SPACE(u0, space1);
 
-static const int kSteps = 16;
+static const int kSteps = 24;
 
 [numthreads(8, 8, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID) {
-    const int2 size = int2(gFrame.viewportSize.xy);
+    uint2 outSize;
+    gOut.GetDimensions(outSize.x, outSize.y);
     const int2 p = int2(id.xy);
-    if (any(p >= size)) {
+    if (any(p >= int2(outSize))) {
         return;
     }
+    const int2 fullSize = int2(gFrame.viewportSize.xy);
+    const float2 uv = (float2(p) + 0.5) / float2(outSize);
+    const int2 fullP = clamp(int2(uv * gFrame.viewportSize.xy), int2(0, 0), fullSize - 1);
     Texture2D depthTex = gTextures[gPush.index0];
-    const float depth = depthTex.Load(int3(p, 0)).r;
+    const float depth = depthTex.Load(int3(fullP, 0)).r;
     if (depth <= 0.0 || gFrame.sunDirection.w <= 0.0) {
         gOut[p] = 1.0;
         return;
     }
-    const float2 uv = (float2(p) + 0.5) * gFrame.viewportSize.zw;
     float4 w = mul(gFrame.inverseViewProjection, float4(uv * 2.0 - 1.0, depth, 1.0));
     const float3 position = w.xyz / w.w;
     const float3 camera = gFrame.cameraPositionTime.xyz;

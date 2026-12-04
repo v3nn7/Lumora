@@ -13,13 +13,17 @@
 void mark(uint level, float2 pageCoords, float pages) {
     float2 page = floor(pageCoords);
     int2 slot = int2(page - floor(page / pages) * pages);  // positive modulo
-    InterlockedOr(gRequests[int2(slot.x, slot.y + (int)(level * (uint)pages))], 1u);
+    int2 coord = int2(slot.x, slot.y + (int)(level * (uint)pages));
+    // Skip atomic contention once this shadow page has already been marked this frame.
+    if (gRequests[coord] == 0u) {
+        InterlockedOr(gRequests[coord], 1u);
+    }
 }
 
 [numthreads(8, 8, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID) {
     const int2 size = int2(gFrame.viewportSize.xy);
-    const int2 p = int2(id.xy);
+    const int2 p = int2(id.xy) * 2;
     if (any(p >= size)) {
         return;
     }

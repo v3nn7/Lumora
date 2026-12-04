@@ -89,19 +89,24 @@ float restirPointAttenuation(float dist, float range) {
 float3 restirEvaluateIncidentLight(GpuLight light, float3 worldPos, float3 N) {
     float3 toLight = light.positionRange.xyz - worldPos;
     float distSq = dot(toLight, toLight);
-    if (distSq <= 1e-12) {
+    float range = max(light.positionRange.w, 1e-4);
+    float rangeSq = range * range;
+    if (distSq <= 1e-12 || distSq >= rangeSq) {
         return float3(0.0, 0.0, 0.0);
     }
-    float dist = sqrt(distSq);
-    float3 L = toLight / dist;
-    float NdotL = max(dot(N, L), 0.0);
-    if (NdotL <= 0.0) {
+    float NdotToLight = dot(N, toLight);
+    if (NdotToLight <= 0.0) {
         return float3(0.0, 0.0, 0.0);
     }
-    float attenuation = restirPointAttenuation(dist, light.positionRange.w);
+    float invDist = rsqrt(distSq);
+    float NdotL = NdotToLight * invDist;
+    float r2 = distSq / rangeSq;
+    float window = saturate(1.0 - r2 * r2);
+    float attenuation = (window * window) / (distSq + 1.0);
     if ((int)light.directionType.w == LIGHT_SPOT) {
         float dirLenSq = dot(light.directionType.xyz, light.directionType.xyz);
         if (dirLenSq > 1e-8) {
+            float3 L = toLight * invDist;
             float3 spotDir = light.directionType.xyz * rsqrt(dirLenSq);
             float cosAngle = dot(-L, spotDir);
             float edge0 = light.spot.x;
@@ -440,83 +445,143 @@ void CSSpatialResolve(uint3 id : SV_DispatchThreadID) {
 
     uint rng = initRng(uint2(p), frameIndex, 2u);
 
-    uint4 tapPacked[RESTIR_MAX_SPATIAL_TAPS];
-    float3 tapPos[RESTIR_MAX_SPATIAL_TAPS];
-    float3 tapNormal[RESTIR_MAX_SPATIAL_TAPS];
-
-    tapPacked[0] = gReservoirOut[p];
-    tapPos[0] = worldPos;
-    tapNormal[0] = N;
-    uint tapCount = 1u;
-
-    for (uint n = 0u; n < neighborCount; ++n) {
-        float angle = 2.0 * PI * nextFloat01(rng);
-        float r = radiusPx * sqrt(nextFloat01(rng));
-        int2 offset = int2(round(float2(cos(angle), sin(angle)) * r));
-        int2 q = p + offset;
-        if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y || (q.x == p.x && q.y == p.y)) {
-            continue;
-        }
-        float qDepth = gTextures[depthIdx].Load(int3(q, 0)).r;
-        float4 qNormalRaw = gTextures[normalIdx].Load(int3(q, 0));
-        if (!surfaceSimilar(depth, N, qDepth, qNormalRaw, depthThreshold, normalThreshold)) {
-            continue;
-        }
-        tapPacked[tapCount] = gReservoirOut[q];
-        tapPos[tapCount] = reconstructWorldPos(q, qDepth);
-        tapNormal[tapCount] = normalize(qNormalRaw.xyz);
-        ++tapCount;
-    }
-
-    uint totalM = 0u;
-    for (uint m = 0u; m < tapCount; ++m) {
-        Reservoir rm = unpackReservoir(tapPacked[m]);
-        totalM += rm.sampleCountM;
+    // Streaming O(N) Pairwise MIS (Bitterli / Wyman ReSTIR):
+    // Eliminates the O(N^2) inner MIS loop and 680B/thread local register arrays
+    // while remaining mathematically unbiased.
+    Reservoir centerRes = unpackReservoir(gReservoirOut[p]);
+    const bool centerHasLight = (centerRes.sampleCountM > 0u && centerRes.W > 0.0 && centerRes.lightIndex < lightCount);
+    GpuLight centerLight;
+    float pCenterAtCenter = 0.0;
+    if (centerHasLight) {
+        centerLight = gPointLights[centerRes.lightIndex];
+        pCenterAtCenter = restirTargetPdf(centerLight, worldPos, N);
     }
 
     Reservoir combined = emptyReservoir();
-    for (uint j = 0u; j < tapCount; ++j) {
-        Reservoir src = unpackReservoir(tapPacked[j]);
-        if (src.sampleCountM == 0u) {
-            continue;
-        }
-        if (src.W <= 0.0 || src.lightIndex >= lightCount) {
-            combined.sampleCountM += src.sampleCountM;
-            continue;
-        }
-        GpuLight light = gPointLights[src.lightIndex];
-        float pAtCenter = restirTargetPdf(light, worldPos, N);
-        float risWeight = 0.0;
-        if (pAtCenter > 0.0) {
-            if (unbiasedMis) {
-                float denom = 0.0;
-                float num = 0.0;
-                for (uint k = 0u; k < tapCount; ++k) {
-                    Reservoir rk = unpackReservoir(tapPacked[k]);
-                    if (rk.sampleCountM == 0u) {
-                        continue;
-                    }
-                    float pk = restirTargetPdf(light, tapPos[k], tapNormal[k]);
-                    float term = float(rk.sampleCountM) * pk;
-                    denom += term;
-                    if (k == j) {
-                        num = term;
-                    }
+    if (unbiasedMis) {
+        const float M_c = float(centerRes.sampleCountM);
+        if (neighborCount == 0u) {
+            combined = centerRes;
+        } else {
+            const float invNeighborCount = 1.0 / float(neighborCount);
+            const float scaledMc = M_c * invNeighborCount;
+            float canonicalMisSum = 0.0;
+
+            for (uint n = 0u; n < neighborCount; ++n) {
+                float angle = 2.0 * PI * nextFloat01(rng);
+                float r = radiusPx * sqrt(nextFloat01(rng));
+                int2 offset = int2(round(float2(cos(angle), sin(angle)) * r));
+                int2 q = p + offset;
+                if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y || (q.x == p.x && q.y == p.y)) {
+                    canonicalMisSum += invNeighborCount;
+                    continue;
                 }
-                float misWeight = denom > 0.0 ? (num / denom) : 0.0;
-                risWeight = misWeight * float(totalM) * pAtCenter * src.W;
+                float qDepth = gTextures[depthIdx].Load(int3(q, 0)).r;
+                float4 qNormalRaw = gTextures[normalIdx].Load(int3(q, 0));
+                if (!surfaceSimilar(depth, N, qDepth, qNormalRaw, depthThreshold, normalThreshold)) {
+                    canonicalMisSum += invNeighborCount;
+                    continue;
+                }
+
+                Reservoir qRes = unpackReservoir(gReservoirOut[q]);
+                if (qRes.sampleCountM == 0u) {
+                    canonicalMisSum += invNeighborCount;
+                    continue;
+                }
+
+                float3 qPos = reconstructWorldPos(q, qDepth);
+                float3 qN = normalize(qNormalRaw.xyz);
+                float M_i = float(qRes.sampleCountM);
+
+                if (qRes.W > 0.0 && qRes.lightIndex < lightCount) {
+                    GpuLight qLight = gPointLights[qRes.lightIndex];
+                    float pAtCenter = restirTargetPdf(qLight, worldPos, N);
+                    if (pAtCenter > 0.0) {
+                        float pAtNeighbor = restirTargetPdf(qLight, qPos, qN);
+                        float denom = M_i * pAtNeighbor + scaledMc * pAtCenter;
+                        float m_i = denom > 0.0 ? (invNeighborCount * (M_i * pAtNeighbor) / denom) : 0.0;
+                        float risWeight = m_i * pAtCenter * qRes.W;
+                        updateReservoir(combined, qRes.lightIndex, risWeight, qRes.sampleCountM, nextFloat01(rng));
+                    } else {
+                        combined.sampleCountM += qRes.sampleCountM;
+                    }
+                } else {
+                    combined.sampleCountM += qRes.sampleCountM;
+                }
+
+                if (centerHasLight && pCenterAtCenter > 0.0) {
+                    float pCenterAtNeighbor = restirTargetPdf(centerLight, qPos, qN);
+                    float denomC = scaledMc * pCenterAtCenter + M_i * pCenterAtNeighbor;
+                    canonicalMisSum += denomC > 0.0 ? (invNeighborCount * (scaledMc * pCenterAtCenter) / denomC) : invNeighborCount;
+                } else {
+                    canonicalMisSum += invNeighborCount;
+                }
+            }
+
+            if (centerHasLight && pCenterAtCenter > 0.0) {
+                float risWeightC = canonicalMisSum * pCenterAtCenter * centerRes.W;
+                updateReservoir(combined, centerRes.lightIndex, risWeightC, centerRes.sampleCountM, nextFloat01(rng));
             } else {
-                risWeight = pAtCenter * src.W * float(src.sampleCountM);
+                combined.sampleCountM += centerRes.sampleCountM;
+            }
+
+            // Pairwise MIS weights already normalize the mixture (sum(m_i) + m_c == 1),
+            // so W = weightSum / pFinal without dividing by combined.sampleCountM.
+            if (combined.sampleCountM > 0u && combined.weightSum > 0.0 && combined.lightIndex < lightCount) {
+                float pFinal = (centerHasLight && combined.lightIndex == centerRes.lightIndex)
+                                   ? pCenterAtCenter
+                                   : restirTargetPdf(gPointLights[combined.lightIndex], worldPos, N);
+                if (pFinal > 0.0 && !isnan(pFinal) && !isinf(pFinal) && !isnan(combined.weightSum) && !isinf(combined.weightSum)) {
+                    combined.W = combined.weightSum / pFinal;
+                } else {
+                    combined.W = 0.0;
+                }
+            } else {
+                combined.W = 0.0;
             }
         }
-        updateReservoir(combined, src.lightIndex, risWeight, src.sampleCountM, nextFloat01(rng));
-    }
-
-    if (combined.sampleCountM > 0u && combined.weightSum > 0.0 && combined.lightIndex < lightCount) {
-        float pFinal = restirTargetPdf(gPointLights[combined.lightIndex], worldPos, N);
-        finalizeReservoir(combined, pFinal);
     } else {
-        combined.W = 0.0;
+        if (centerHasLight && pCenterAtCenter > 0.0) {
+            float risWeightC = pCenterAtCenter * centerRes.W * float(centerRes.sampleCountM);
+            updateReservoir(combined, centerRes.lightIndex, risWeightC, centerRes.sampleCountM, nextFloat01(rng));
+        } else {
+            combined.sampleCountM += centerRes.sampleCountM;
+        }
+
+        for (uint n = 0u; n < neighborCount; ++n) {
+            float angle = 2.0 * PI * nextFloat01(rng);
+            float r = radiusPx * sqrt(nextFloat01(rng));
+            int2 offset = int2(round(float2(cos(angle), sin(angle)) * r));
+            int2 q = p + offset;
+            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y || (q.x == p.x && q.y == p.y)) {
+                continue;
+            }
+            float qDepth = gTextures[depthIdx].Load(int3(q, 0)).r;
+            float4 qNormalRaw = gTextures[normalIdx].Load(int3(q, 0));
+            if (!surfaceSimilar(depth, N, qDepth, qNormalRaw, depthThreshold, normalThreshold)) {
+                continue;
+            }
+            Reservoir qRes = unpackReservoir(gReservoirOut[q]);
+            if (qRes.sampleCountM == 0u) {
+                continue;
+            }
+            if (qRes.W > 0.0 && qRes.lightIndex < lightCount) {
+                float pAtCenter = restirTargetPdf(gPointLights[qRes.lightIndex], worldPos, N);
+                float risWeight = pAtCenter * qRes.W * float(qRes.sampleCountM);
+                updateReservoir(combined, qRes.lightIndex, risWeight, qRes.sampleCountM, nextFloat01(rng));
+            } else {
+                combined.sampleCountM += qRes.sampleCountM;
+            }
+        }
+
+        if (combined.sampleCountM > 0u && combined.weightSum > 0.0 && combined.lightIndex < lightCount) {
+            float pFinal = (centerHasLight && combined.lightIndex == centerRes.lightIndex)
+                               ? pCenterAtCenter
+                               : restirTargetPdf(gPointLights[combined.lightIndex], worldPos, N);
+            finalizeReservoir(combined, pFinal);
+        } else {
+            combined.W = 0.0;
+        }
     }
 
     float3 radianceOut = float3(0.0, 0.0, 0.0);

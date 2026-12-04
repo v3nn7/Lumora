@@ -1135,20 +1135,36 @@ void EditorWindow::buildMenus() {
     // weak GPUs, sharpens over a few frames). Remembered per user.
     QMenu* resolution = view->addMenu(tr("Viewport Resolution"));
     auto* resolutions = new QActionGroup(resolution);
-    const double savedScale = QSettings().value(QStringLiteral("viewport/renderScale"), 0.67).toDouble();
+    const double savedScale = QSettings().value(QStringLiteral("viewport/renderScale"), 0.0).toDouble();
+    {
+        QAction* autoAction = resolution->addAction(tr("Auto (Dynamic 60 FPS · Default)"));
+        autoAction->setCheckable(true);
+        resolutions->addAction(autoAction);
+        if (savedScale <= 0.01) {
+            autoAction->setChecked(true);
+            dynamicResolution_ = true;
+            client_->renderScale = 0.67f;
+        }
+        connect(autoAction, &QAction::triggered, this, [this] {
+            dynamicResolution_ = true;
+            QSettings().setValue(QStringLiteral("viewport/renderScale"), 0.0);
+        });
+    }
     for (const int percent : {100, 85, 67, 50}) {
         const QString label = percent == 100  ? tr("100% (Native)")
-                              : percent == 67 ? tr("67% (HD Upscaled · Default)")
+                              : percent == 67 ? tr("67% (HD Upscaled)")
                                               : tr("%1% (Upscaled)").arg(percent);
         QAction* action = resolution->addAction(label);
         action->setCheckable(true);
         resolutions->addAction(action);
         const float scale = static_cast<float>(percent) / 100.0f;
-        if (std::abs(savedScale - scale) < 0.01) {
+        if (savedScale > 0.01 && std::abs(savedScale - scale) < 0.01) {
             action->setChecked(true);
+            dynamicResolution_ = false;
             client_->renderScale = scale;
         }
         connect(action, &QAction::triggered, this, [this, scale] {
+            dynamicResolution_ = false;
             client_->renderScale = scale;
             QSettings().setValue(QStringLiteral("viewport/renderScale"), static_cast<double>(scale));
         });
@@ -1374,7 +1390,17 @@ void EditorWindow::buildStatusBar() {
             statusCamera_->setText(tr("Camera speed %1 m/s").arg(client_->camera().speed(), 0, 'f', 1));
         }
         if (viewport_ && viewport_->frameIntervalMs() > 0.0) {
-            statusFps_->setText(tr("%1 fps").arg(1000.0 / viewport_->frameIntervalMs(), 0, 'f', 0));
+            const double ms = viewport_->frameIntervalMs();
+            if (dynamicResolution_ && !client_->mode2D) {
+                if (ms > 18.5) {
+                    client_->renderScale = std::max(0.50f, client_->renderScale - 0.04f);
+                } else if (ms < 13.5) {
+                    client_->renderScale = std::min(1.0f, client_->renderScale + 0.02f);
+                }
+                statusFps_->setText(tr("%1 fps · %2%").arg(1000.0 / ms, 0, 'f', 0).arg(qRound(client_->renderScale * 100.0f)));
+            } else {
+                statusFps_->setText(tr("%1 fps").arg(1000.0 / ms, 0, 'f', 0));
+            }
         }
     });
     timer->start();
@@ -2291,10 +2317,19 @@ void EditorWindow::play() {
         QMessageBox::critical(this, tr("Cannot start play mode"), QString::fromStdString(copy.error().message));
         return;
     }
-    // Visual scripts report what runs, for the Visual Script panel's live view.
+    // Visual scripts report what runs, for the Visual Script panel's live view (only when graphs are used).
     if (landscape_ != nullptr) landscape_->endStroke();
     visual::trace::clear();
-    visual::trace::setEnabled(true);
+    bool hasVisualScripts = graph_ != nullptr && !graph_->file().isEmpty();
+    if (!hasVisualScripts && editScene_) {
+        for (auto [e, sc] : editScene_->registry().view<ScriptComponent>().each()) {
+            if (sc.behaviour.ends_with(".lgraph")) {
+                hasVisualScripts = true;
+                break;
+            }
+        }
+    }
+    visual::trace::setEnabled(hasVisualScripts);
     debugStopRequested_ = false;
     lua_debug::reset();
     visual::debug::reset();

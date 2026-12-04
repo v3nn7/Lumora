@@ -103,6 +103,7 @@ lumora_qt_module(editor
         editor/InspectorPanel.cpp
         editor/ContentBrowserPanel.cpp
         editor/CodeEditorPanel.cpp
+        editor/LuauAnalyzer.cpp
         editor/ScriptApiCatalog.cpp
         editor/MaterialEditor.cpp
         editor/QuickOpen.cpp
@@ -114,7 +115,7 @@ lumora_qt_module(editor
         editor/Thumbnails.cpp
         editor/ConsolePanel.cpp
         editor/ProfilerPanel.cpp
-    DEPS lumora_appcommon lumora_collab)
+    DEPS lumora_appcommon lumora_collab lumora_luau_analysis)
 
 lumora_qt_module(player
     SOURCES player/PlayerWindow.cpp

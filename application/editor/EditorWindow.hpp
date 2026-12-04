@@ -92,6 +92,9 @@ public:
     [[nodiscard]] bool dockInMainArea(const QDockWidget* dock) const;
     /// Brings a panel to the front, wherever it is.
     void revealDock(QDockWidget* dock);
+    /// Predefined workspace arrangements (also available under View > Workspace Layout).
+    enum class LayoutPreset { Default, Scripting, LevelDesign };
+    void applyLayoutPreset(LayoutPreset preset);
     /// The code editor in the middle of the window (a tab next to the scene) or in its dock.
     void setCodeInMainArea(bool inMainArea);
     void openCode(const QString& path, int line = 0);
@@ -215,6 +218,12 @@ private:
     QDockWidget* uiEditorDock_ = nullptr;
     class LandscapeEditorPanel* landscape_ = nullptr;  // terrain sculpting, splat painting & foliage brush
     QDockWidget* landscapeDock_ = nullptr;
+    QDockWidget* hierarchyDock_ = nullptr;
+    QDockWidget* inspectorDock_ = nullptr;
+    QDockWidget* contentDock_ = nullptr;
+    QDockWidget* consoleDock_ = nullptr;
+    QDockWidget* profilerDock_ = nullptr;
+    QWidget* dockOverlay_ = nullptr;
     QByteArray defaultLayout_;
 
     QAction* newScene_ = nullptr;

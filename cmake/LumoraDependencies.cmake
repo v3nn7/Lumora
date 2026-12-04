@@ -138,13 +138,15 @@ endforeach()
 
 enable_language(C)
 FetchContent_MakeAvailable(glm EnTT nlohmann_json cgltf stb JoltPhysics miniaudio nvrhi recastnavigation libwebp luau)
-foreach(luau_tgt Luau.Common Luau.Ast Luau.Compiler Luau.VM Luau.CodeGen)
+foreach(luau_tgt Luau.Common Luau.Ast Luau.Bytecode Luau.Config Luau.Compiler Luau.VM Luau.CodeGen Luau.Analysis)
     if(TARGET ${luau_tgt})
         set_target_properties(${luau_tgt} PROPERTIES POSITION_INDEPENDENT_CODE ON)
     endif()
 endforeach()
 add_library(lumora_lua INTERFACE)
 target_link_libraries(lumora_lua INTERFACE Luau.Compiler Luau.VM Luau.CodeGen)
+add_library(lumora_luau_analysis INTERFACE)
+target_link_libraries(lumora_luau_analysis INTERFACE Luau.Analysis)
 # NVRHI is static; the renderer module may be a shared library.
 set_target_properties(nvrhi nvrhi_vk Recast Detour DetourCrowd PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # On Windows NVRHI publishes VK_USE_PLATFORM_WIN32_KHR, which makes <vulkan/vulkan.h> include

@@ -78,14 +78,19 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QContextMenuEvent>
 #include <QEventLoop>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScreen>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QTabBar>
@@ -107,56 +112,350 @@ bool isScriptFile(const QString& file) {
     return suffix == QLatin1String("luau") || suffix == QLatin1String("lua") || suffix == QLatin1String("lgraph");
 }
 
-/// Compact dock title bar: panel icon + title, main-area/float/close buttons on the right.
-QWidget* makeDockTitleBar(EditorWindow* window, QDockWidget* dock, const QString& iconName) {
-    auto* bar = new QWidget;
-    bar->setObjectName(QStringLiteral("dockTitle"));
-    bar->setAttribute(Qt::WA_StyledBackground);
-    bar->setStyleSheet(QStringLiteral(
-        "#dockTitle { background: #16181d; border-bottom: 1px solid #23262e; }"
-        "#dockTitle QLabel#dockTitleText { color: #d3d7de; font-weight: 600; }"
-        "#dockTitle QToolButton { border: none; padding: 2px; border-radius: 4px; }"
-        "#dockTitle QToolButton:hover { background: #262a32; }"));
-    auto* layout = new QHBoxLayout(bar);
-    layout->setContentsMargins(10, 5, 6, 5);
-    layout->setSpacing(7);
-    auto* icon = new QLabel;
-    icon->setPixmap(app::theme::icon(iconName).pixmap(QSize(15, 15), bar->devicePixelRatioF()));
-    auto* title = new QLabel(dock->windowTitle());
-    title->setObjectName(QStringLiteral("dockTitleText"));
-    layout->addWidget(icon);
-    layout->addWidget(title);
-    layout->addStretch();
-    auto* toMain = new QToolButton;
-    toMain->setIcon(app::theme::icon(QStringLiteral("scene")));
-    toMain->setIconSize(QSize(12, 12));
-    toMain->setToolTip(QObject::tr("Move to the main area (a tab next to the scene)"));
-    layout->addWidget(toMain);
-    QObject::connect(toMain, &QToolButton::clicked, window, [window, dock] { window->setDockInMainArea(dock, true); });
-    for (const auto& [iconId, tip, isClose] : {std::tuple{"open", "Float / dock", false}, std::tuple{"close", "Close panel", true}}) {
-        auto* button = new QToolButton;
-        button->setIcon(app::theme::icon(QString::fromLatin1(iconId)));
-        button->setIconSize(QSize(12, 12));
-        button->setToolTip(QObject::tr(tip));
-        layout->addWidget(button);
-        if (isClose) {
-            QObject::connect(button, &QToolButton::clicked, dock, &QDockWidget::close);
+/// Translucent drop-zone preview shown over the editor window while dragging a dock panel.
+class DockDropOverlay final : public QWidget {
+public:
+    enum class Target { None, Left, Right, Top, Bottom, MainArea, Tabify };
+
+    struct Hit {
+        Target target = Target::None;
+        QRect previewRect;
+        QString label;
+        QDockWidget* tabTarget = nullptr;
+    };
+
+    explicit DockDropOverlay(EditorWindow* window) : QWidget(window), window_(window) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setAttribute(Qt::WA_TranslucentBackground);
+        hide();
+    }
+
+    Hit updateForCursor(QDockWidget* dragged, const QPoint& globalPos, bool suppressSnap) {
+        if (suppressSnap || dragged == nullptr || !window_->isVisible()) {
+            clearHit();
+            return {};
+        }
+        const QPoint local = window_->mapFromGlobal(globalPos);
+        const QRect bounds = window_->rect();
+        if (!bounds.contains(local)) {
+            clearHit();
+            return {};
+        }
+
+        // Compute the inner dockable region (below menu/toolbar, above status bar).
+        const int topY = window_->menuBar()->height() + 44;
+        const int bottomY = bounds.height() - window_->statusBar()->height();
+        const QRect area(0, std::min(topY, bounds.height() / 3), bounds.width(), std::max(120, bottomY - topY));
+
+        Hit hit;
+        // 1. Outer edge snap bands (Left / Right / Top / Bottom).
+        const int edgeW = std::clamp(area.width() / 6, 80, 220);
+        const int edgeH = std::clamp(area.height() / 5, 70, 180);
+        if (local.x() <= area.left() + edgeW) {
+            hit = {Target::Left, QRect(area.left() + 6, area.top() + 6, std::max(240, area.width() / 5), area.height() - 12),
+                   QObject::tr("Dock Left"), nullptr};
+        } else if (local.x() >= area.right() - edgeW) {
+            const int w = std::max(260, area.width() / 5);
+            hit = {Target::Right, QRect(area.right() - w - 6, area.top() + 6, w, area.height() - 12),
+                   QObject::tr("Dock Right"), nullptr};
+        } else if (local.y() >= area.bottom() - edgeH) {
+            const int h = std::max(200, area.height() / 4);
+            hit = {Target::Bottom, QRect(area.left() + 6, area.bottom() - h - 6, area.width() - 12, h),
+                   QObject::tr("Dock Bottom"), nullptr};
+        } else if (local.y() >= area.top() && local.y() <= area.top() + std::min(72, edgeH / 2)) {
+            const int h = std::max(160, area.height() / 5);
+            hit = {Target::Top, QRect(area.left() + 6, area.top() + 6, area.width() - 12, h),
+                   QObject::tr("Dock Top"), nullptr};
         } else {
-            QObject::connect(button, &QToolButton::clicked, dock, [dock] { dock->setFloating(!dock->isFloating()); });
+            // 2. Check if hovering over another visible docked panel -> tabify with it.
+            for (QDockWidget* other : window_->findChildren<QDockWidget*>()) {
+                if (other == dragged || !other->isVisible() || other->isFloating() || window_->dockInMainArea(other)) continue;
+                const QPoint topLeft = window_->mapFromGlobal(other->mapToGlobal(QPoint(0, 0)));
+                const QRect r(topLeft, other->size());
+                if (r.contains(local)) {
+                    hit = {Target::Tabify, r.adjusted(4, 4, -4, -4),
+                           QObject::tr("Tab with %1").arg(other->windowTitle()), other};
+                    break;
+                }
+            }
+            // 3. Otherwise, center region -> open in Main Area (tab next to the Scene).
+            if (hit.target == Target::None) {
+                QWidget* central = window_->centralWidget();
+                if (central != nullptr) {
+                    const QPoint tl = window_->mapFromGlobal(central->mapToGlobal(QPoint(0, 0)));
+                    const QRect cr(tl, central->size());
+                    if (cr.contains(local)) {
+                        hit = {Target::MainArea, cr.adjusted(10, 10, -10, -10),
+                               QObject::tr("Open in Main Area (Tab)"), nullptr};
+                    }
+                }
+            }
+        }
+
+        hit_ = hit;
+        if (hit_.target == Target::None) {
+            hide();
+        } else {
+            setGeometry(window_->rect());
+            raise();
+            show();
+            update();
+        }
+        return hit_;
+    }
+
+    void clearHit() {
+        hit_ = {};
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if (hit_.target == Target::None || hit_.previewRect.isEmpty()) return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setBrush(QColor(79, 140, 255, 58));
+        p.setPen(QPen(QColor(96, 165, 255, 230), 2.0));
+        p.drawRoundedRect(hit_.previewRect, 8, 8);
+
+        // Centered pill label describing the landing action.
+        const QFont f = font();
+        QFont bold = f;
+        bold.setBold(true);
+        p.setFont(bold);
+        const QFontMetrics fm(bold);
+        const QString hint = hit_.label + QStringLiteral("  ·  Shift: Float");
+        const QRect textBox = fm.boundingRect(hint).adjusted(-14, -7, 14, 7);
+        QRect pill(QPoint(0, 0), textBox.size());
+        pill.moveCenter(hit_.previewRect.center());
+        p.setBrush(QColor(18, 22, 30, 235));
+        p.setPen(QPen(QColor(96, 165, 255, 220), 1.2));
+        p.drawRoundedRect(pill, 6, 6);
+        p.setPen(QColor(238, 242, 248));
+        p.drawText(pill, Qt::AlignCenter, hint);
+    }
+
+private:
+    EditorWindow* window_;
+    Hit hit_;
+};
+
+/// Interactive dock title bar: drag anywhere (grip + title) to tear off, move across monitors,
+/// snap into Left/Right/Top/Bottom/Tab/Main Area with a live drop-zone preview, double-click
+/// to float/dock, or right-click for instant dock placement.
+class DockTitleBar final : public QWidget {
+public:
+    DockTitleBar(EditorWindow* window, QDockWidget* dock, DockDropOverlay* overlay, const QString& iconName)
+        : QWidget(dock), window_(window), dock_(dock), overlay_(overlay) {
+        setObjectName(QStringLiteral("dockTitle"));
+        setAttribute(Qt::WA_StyledBackground);
+        setCursor(Qt::OpenHandCursor);
+        setToolTip(QObject::tr("Drag to move or dock · Hold Shift to float freely · Double-click to float/dock · Right-click for placement"));
+        setStyleSheet(QStringLiteral(
+            "#dockTitle { background: #16181d; border-bottom: 1px solid #23262e; }"
+            "#dockTitle:hover { background: #1b1e25; }"
+            "#dockTitle QLabel#dockGrip { color: #5b6270; font-weight: 700; letter-spacing: 1px; }"
+            "#dockTitle QLabel#dockTitleText { color: #d3d7de; font-weight: 600; }"
+            "#dockTitle QToolButton { border: none; padding: 2px; border-radius: 4px; }"
+            "#dockTitle QToolButton:hover { background: #262a32; }"));
+
+        auto* layout = new QHBoxLayout(this);
+        layout->setContentsMargins(8, 5, 6, 5);
+        layout->setSpacing(6);
+
+        auto* grip = new QLabel(QStringLiteral("⋮⋮"));
+        grip->setObjectName(QStringLiteral("dockGrip"));
+        grip->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto* icon = new QLabel;
+        icon->setPixmap(app::theme::icon(iconName).pixmap(QSize(15, 15), devicePixelRatioF()));
+        icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto* title = new QLabel(dock->windowTitle());
+        title->setObjectName(QStringLiteral("dockTitleText"));
+        title->setAttribute(Qt::WA_TransparentForMouseEvents);
+
+        layout->addWidget(grip);
+        layout->addWidget(icon);
+        layout->addWidget(title);
+        layout->addStretch();
+
+        auto* toMain = new QToolButton;
+        toMain->setCursor(Qt::ArrowCursor);
+        toMain->setIcon(app::theme::icon(QStringLiteral("scene")));
+        toMain->setIconSize(QSize(12, 12));
+        toMain->setToolTip(QObject::tr("Move to the main area (a tab next to the scene)"));
+        layout->addWidget(toMain);
+        QObject::connect(toMain, &QToolButton::clicked, window, [window, dock] { window->setDockInMainArea(dock, true); });
+
+        for (const auto& [iconId, tip, isClose] : {std::tuple{"open", "Float / dock (or double-click title)", false},
+                                                   std::tuple{"close", "Close panel", true}}) {
+            auto* button = new QToolButton;
+            button->setCursor(Qt::ArrowCursor);
+            button->setIcon(app::theme::icon(QString::fromLatin1(iconId)));
+            button->setIconSize(QSize(12, 12));
+            button->setToolTip(QObject::tr(tip));
+            layout->addWidget(button);
+            if (isClose) {
+                QObject::connect(button, &QToolButton::clicked, dock, &QDockWidget::close);
+            } else {
+                QObject::connect(button, &QToolButton::clicked, this, [this] { toggleFloating(); });
+            }
         }
     }
-    return bar;
-}
 
-QDockWidget* makeDock(EditorWindow* window, const QString& title, const QString& objectName, const QString& iconName,
-                      QWidget* content) {
+protected:
+    void mousePressEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton) {
+            pressed_ = true;
+            dragging_ = false;
+            pressGlobal_ = e->globalPosition().toPoint();
+            dragOffset_ = e->position().toPoint();
+            setCursor(Qt::ClosedHandCursor);
+            e->accept();
+            return;
+        }
+        QWidget::mousePressEvent(e);
+    }
+
+    void mouseMoveEvent(QMouseEvent* e) override {
+        if (!pressed_ || !(e->buttons() & Qt::LeftButton)) {
+            QWidget::mouseMoveEvent(e);
+            return;
+        }
+        const QPoint globalPos = e->globalPosition().toPoint();
+        if (!dragging_) {
+            if ((globalPos - pressGlobal_).manhattanLength() < QApplication::startDragDistance()) return;
+            dragging_ = true;
+            if (!dock_->isFloating()) {
+                const QSize preferred(std::max(420, dock_->width()), std::max(300, dock_->height()));
+                dock_->setFloating(true);
+                dock_->resize(preferred);
+                dragOffset_.setX(std::clamp(dragOffset_.x(), 24, std::max(24, dock_->width() - 80)));
+                dragOffset_.setY(std::clamp(dragOffset_.y(), 8, std::max(8, height() - 4)));
+            }
+            dock_->raise();
+            grabMouse();
+        }
+        dock_->move(globalPos - dragOffset_);
+        if (overlay_ != nullptr) {
+            const bool suppressSnap = (e->modifiers() & Qt::ShiftModifier) != 0;
+            lastHit_ = overlay_->updateForCursor(dock_, globalPos, suppressSnap);
+        }
+        e->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton && pressed_) {
+            pressed_ = false;
+            setCursor(Qt::OpenHandCursor);
+            if (dragging_) {
+                dragging_ = false;
+                releaseMouse();
+                if (overlay_ != nullptr) overlay_->clearHit();
+                const bool suppressSnap = (e->modifiers() & Qt::ShiftModifier) != 0;
+                if (!suppressSnap && lastHit_.target != DockDropOverlay::Target::None) {
+                    applyDrop(lastHit_);
+                }
+                lastHit_ = {};
+            }
+            e->accept();
+            return;
+        }
+        QWidget::mouseReleaseEvent(e);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton) {
+            toggleFloating();
+            e->accept();
+            return;
+        }
+        QWidget::mouseDoubleClickEvent(e);
+    }
+
+    void contextMenuEvent(QContextMenuEvent* e) override {
+        QMenu menu(this);
+        menu.addAction(QObject::tr("Dock Left"), [this] { snapToArea(Qt::LeftDockWidgetArea); });
+        menu.addAction(QObject::tr("Dock Right"), [this] { snapToArea(Qt::RightDockWidgetArea); });
+        menu.addAction(QObject::tr("Dock Bottom"), [this] { snapToArea(Qt::BottomDockWidgetArea); });
+        menu.addAction(QObject::tr("Dock Top"), [this] { snapToArea(Qt::TopDockWidgetArea); });
+        menu.addSeparator();
+        menu.addAction(app::theme::icon(QStringLiteral("scene")), QObject::tr("Move to Main Area (Center Tab)"),
+                       [this] { window_->setDockInMainArea(dock_, true); });
+        menu.addAction(app::theme::icon(QStringLiteral("open")),
+                       dock_->isFloating() ? QObject::tr("Re-dock Panel") : QObject::tr("Float Panel"),
+                       [this] { toggleFloating(); });
+        menu.addSeparator();
+        menu.addAction(app::theme::icon(QStringLiteral("close")), QObject::tr("Close Panel"), dock_, &QDockWidget::close);
+        menu.exec(e->globalPos());
+    }
+
+private:
+    void toggleFloating() {
+        if (!dock_->isFloating()) {
+            const QSize preferred(std::max(460, dock_->width()), std::max(340, dock_->height()));
+            dock_->setFloating(true);
+            dock_->resize(preferred);
+            if (QScreen* scr = QGuiApplication::screenAt(window_->geometry().center())) {
+                const QRect avail = scr->availableGeometry();
+                QRect r(dock_->pos(), dock_->size());
+                if (!avail.intersects(r)) r.moveCenter(avail.center());
+                dock_->move(r.topLeft());
+            }
+            dock_->raise();
+        } else {
+            dock_->setFloating(false);
+        }
+    }
+
+    void snapToArea(Qt::DockWidgetArea area) {
+        dock_->setFloating(false);
+        window_->addDockWidget(area, dock_);
+        dock_->show();
+        dock_->raise();
+    }
+
+    void applyDrop(const DockDropOverlay::Hit& hit) {
+        switch (hit.target) {
+            case DockDropOverlay::Target::Left: snapToArea(Qt::LeftDockWidgetArea); break;
+            case DockDropOverlay::Target::Right: snapToArea(Qt::RightDockWidgetArea); break;
+            case DockDropOverlay::Target::Top: snapToArea(Qt::TopDockWidgetArea); break;
+            case DockDropOverlay::Target::Bottom: snapToArea(Qt::BottomDockWidgetArea); break;
+            case DockDropOverlay::Target::MainArea:
+                dock_->setFloating(false);
+                window_->setDockInMainArea(dock_, true);
+                break;
+            case DockDropOverlay::Target::Tabify:
+                if (hit.tabTarget != nullptr) {
+                    dock_->setFloating(false);
+                    window_->tabifyDockWidget(hit.tabTarget, dock_);
+                    dock_->show();
+                    dock_->raise();
+                }
+                break;
+            case DockDropOverlay::Target::None: break;
+        }
+    }
+
+    EditorWindow* window_;
+    QDockWidget* dock_;
+    DockDropOverlay* overlay_;
+    bool pressed_ = false;
+    bool dragging_ = false;
+    QPoint pressGlobal_;
+    QPoint dragOffset_;
+    DockDropOverlay::Hit lastHit_;
+};
+
+QDockWidget* makeDock(EditorWindow* window, DockDropOverlay* overlay, const QString& title, const QString& objectName,
+                      const QString& iconName, QWidget* content) {
     auto* dock = new QDockWidget(title, window);
     dock->setObjectName(objectName);
     dock->setProperty("panelIcon", iconName);  // the tab's icon in the main area
     dock->setWidget(content);
     dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
                       QDockWidget::DockWidgetClosable);
-    dock->setTitleBarWidget(makeDockTitleBar(window, dock, iconName));
+    dock->setTitleBarWidget(new DockTitleBar(window, dock, overlay, iconName));
     return dock;
 }
 
@@ -168,9 +467,12 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     client_->assets = &assets_;
     client_->projectRoot = project_.rootDir();
     setWindowIcon(app::theme::icon(QStringLiteral("logo")));
-    setDockOptions(QMainWindow::AllowTabbedDocks | QMainWindow::AllowNestedDocks | QMainWindow::AnimatedDocks);
+    setDockOptions(QMainWindow::AllowTabbedDocks | QMainWindow::AllowNestedDocks |
+                   QMainWindow::AnimatedDocks | QMainWindow::GroupedDragging);
+    setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+    dockOverlay_ = new DockDropOverlay(this);
     resize(1600, 960);
 
     client_->onSimulate = [this](float dt) {
@@ -487,8 +789,10 @@ void EditorWindow::onRenderFailed(const QString& message) {
 }
 
 void EditorWindow::buildDocks() {
+    auto* overlay = static_cast<DockDropOverlay*>(dockOverlay_);
     auto* hierarchyPanel = new SceneHierarchyPanel(ctx_);
-    auto* hierarchy = makeDock(this, tr("Hierarchy"), QStringLiteral("dock.hierarchy"), QStringLiteral("hierarchy"), hierarchyPanel);
+    auto* hierarchy = makeDock(this, overlay, tr("Hierarchy"), QStringLiteral("dock.hierarchy"), QStringLiteral("hierarchy"), hierarchyPanel);
+    hierarchyDock_ = hierarchy;
     connect(hierarchyPanel, &SceneHierarchyPanel::filesDropped, this, [this](Uuid target, const QStringList& files) {
         // Materials go on the entity they are dropped on; anything else is placed or imported.
         QStringList others;
@@ -518,7 +822,7 @@ void EditorWindow::buildDocks() {
             statusBar()->showMessage(tr("Reloaded UI: %1").arg(QFileInfo(file).fileName()), 3000);
         }
     });
-    uiEditorDock_ = makeDock(this, tr("UI Editor"), QStringLiteral("dock.uiEditor"), QStringLiteral("ui"), uiEditor_);
+    uiEditorDock_ = makeDock(this, overlay, tr("UI Editor"), QStringLiteral("dock.uiEditor"), QStringLiteral("ui"), uiEditor_);
     inspector_ = new InspectorPanel(ctx_, [this](QWidget* parent, const FieldDesc& field) -> std::optional<std::string> {
                      if (field.id == "behaviour") {
                          const QString scriptsDir = app::toQString(project_.rootDir() / "Scripts");
@@ -548,17 +852,21 @@ void EditorWindow::buildDocks() {
                  });
     inspector_->setProject(&assets_, app::toQString(project_.rootDir()));
     inspector_->setMaterialPreview([this](const QString& file, int size) { return renderPreview(file, size); });
-    auto* inspector = makeDock(this, tr("Inspector"), QStringLiteral("dock.inspector"), QStringLiteral("settings"), inspector_);
+    auto* inspector = makeDock(this, overlay, tr("Inspector"), QStringLiteral("dock.inspector"), QStringLiteral("settings"), inspector_);
+    inspectorDock_ = inspector;
     auto* content = new ContentBrowserPanel(app::toQString(project_.rootDir()));
     content_ = content;
     thumbnails_ = new ThumbnailCache(app::toQString(project_.rootDir()), this);
     thumbnails_->setRenderer([this](const QString& path) { return renderPreview(path); });
     content->setThumbnails(thumbnails_);
     watchContent();
-    auto* contentDock = makeDock(this, tr("Content Browser"), QStringLiteral("dock.content"), QStringLiteral("folder"), content);
-    auto* console = makeDock(this, tr("Console"), QStringLiteral("dock.console"), QStringLiteral("console"), new ConsolePanel(app_.logBridge()));
+    auto* contentDock = makeDock(this, overlay, tr("Content Browser"), QStringLiteral("dock.content"), QStringLiteral("folder"), content);
+    contentDock_ = contentDock;
+    auto* console = makeDock(this, overlay, tr("Console"), QStringLiteral("dock.console"), QStringLiteral("console"), new ConsolePanel(app_.logBridge()));
+    consoleDock_ = console;
     code_ = new CodeEditorPanel;
-    codeDock_ = makeDock(this, tr("Code"), QStringLiteral("dock.code"), QStringLiteral("console"), code_);
+    code_->setProjectRoot(app::toQString(project_.rootDir()));
+    codeDock_ = makeDock(this, overlay, tr("Code"), QStringLiteral("dock.code"), QStringLiteral("code"), code_);
     connect(code_, &CodeEditorPanel::placementToggled, this, [this] { setCodeInMainArea(!codeInMainArea()); });
     profiler_ = new ProfilerPanel(app_.renderContext(), [this]() -> const render::FrameStats* {
         render::Renderer* r = app_.renderer();
@@ -566,9 +874,10 @@ void EditorWindow::buildDocks() {
         profilerStats_ = r->stats();  // a copy: the render thread writes the next frame's
         return &profilerStats_;
     });
-    auto* profilerDock = makeDock(this, tr("Profiler"), QStringLiteral("dock.profiler"), QStringLiteral("chart"), profiler_);
+    auto* profilerDock = makeDock(this, overlay, tr("Profiler"), QStringLiteral("dock.profiler"), QStringLiteral("chart"), profiler_);
+    profilerDock_ = profilerDock;
     landscape_ = new LandscapeEditorPanel(ctx_, project_.rootDir());
-    landscapeDock_ = makeDock(this, tr("Landscape"), QStringLiteral("dock.landscape"), QStringLiteral("grid"), landscape_);
+    landscapeDock_ = makeDock(this, overlay, tr("Landscape"), QStringLiteral("dock.landscape"), QStringLiteral("grid"), landscape_);
     client_->landscape = landscape_;
     connect(landscape_, &LandscapeEditorPanel::textureFileChanged, this, [this](const QString& absPath) {
         const std::filesystem::path file = app::toPath(absPath);
@@ -594,11 +903,11 @@ void EditorWindow::buildDocks() {
     addDockWidget(Qt::BottomDockWidgetArea, codeDock_);
     tabifyDockWidget(contentDock, codeDock_);
     timeline_ = new TimelinePanel(ctx_, app::toQString(project_.rootDir()));
-    timelineDock_ = makeDock(this, tr("Timeline"), QStringLiteral("dock.timeline"), QStringLiteral("animation"), timeline_);
+    timelineDock_ = makeDock(this, overlay, tr("Timeline"), QStringLiteral("dock.timeline"), QStringLiteral("animation"), timeline_);
     graph_ = new GraphEditorPanel(app::toQString(project_.rootDir()));
-    graphDock_ = makeDock(this, tr("Visual Script"), QStringLiteral("dock.graph"), QStringLiteral("hierarchy"), graph_);
+    graphDock_ = makeDock(this, overlay, tr("Visual Script"), QStringLiteral("dock.graph"), QStringLiteral("hierarchy"), graph_);
     materialGraph_ = new GraphEditorPanel(app::toQString(project_.rootDir()), GraphKind::Material);
-    materialGraphDock_ = makeDock(this, tr("Material Graph"), QStringLiteral("dock.materialGraph"), QStringLiteral("sphere"), materialGraph_);
+    materialGraphDock_ = makeDock(this, overlay, tr("Material Graph"), QStringLiteral("dock.materialGraph"), QStringLiteral("sphere"), materialGraph_);
     materialGraph_->setMaterialPreview([this](const QString& file, int size) { return renderPreview(file, size); });
     connect(materialGraph_, &GraphEditorPanel::materialSaved, this, [this](const QString& file) {
         // Every object using it picks it up now, not at the next file check.
@@ -623,7 +932,7 @@ void EditorWindow::buildDocks() {
         const entt::entity e = id && editScene_ ? editScene_->findByUuid(*id) : entt::entity{entt::null};
         return e == entt::null ? QString() : QString::fromStdString(editScene_->nameOf(e));
     };
-    collabDock_ = makeDock(this, tr("Session"), QStringLiteral("dock.session"), QStringLiteral("users"), collabPanel_);
+    collabDock_ = makeDock(this, overlay, tr("Session"), QStringLiteral("dock.session"), QStringLiteral("users"), collabPanel_);
     addDockWidget(Qt::RightDockWidgetArea, collabDock_);
     tabifyDockWidget(inspector, collabDock_);
     inspector->raise();
@@ -773,7 +1082,12 @@ void EditorWindow::buildMenus() {
     codeInMainAreaAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E));
     view->addAction(tr("Show Scene"), QKeySequence(Qt::CTRL | Qt::Key_1), this, &EditorWindow::showScene);
     view->addSeparator();
-    view->addAction(resetLayout_);
+    QMenu* layouts = view->addMenu(tr("Workspace Layout"));
+    layouts->addAction(tr("Default"), this, [this] { applyLayoutPreset(LayoutPreset::Default); });
+    layouts->addAction(tr("Luau Scripting"), this, [this] { applyLayoutPreset(LayoutPreset::Scripting); });
+    layouts->addAction(tr("Level Design"), this, [this] { applyLayoutPreset(LayoutPreset::LevelDesign); });
+    layouts->addSeparator();
+    layouts->addAction(resetLayout_);
 
     QMenu* playMenu = menuBar()->addMenu(tr("&Play"));
     playMenu->addActions({play_, pause_, stop_});
@@ -953,7 +1267,38 @@ void EditorWindow::saveLayout() {
 void EditorWindow::resetLayout() {
     for (QDockWidget* dock : mainAreaPanels_.keys()) setDockInMainArea(dock, false);
     restoreState(defaultLayout_);
-    for (QDockWidget* dock : findChildren<QDockWidget*>()) dock->show();
+    for (QDockWidget* dock : findChildren<QDockWidget*>()) {
+        dock->setFloating(false);
+        dock->show();
+    }
+}
+
+void EditorWindow::applyLayoutPreset(LayoutPreset preset) {
+    resetLayout();
+    switch (preset) {
+        case LayoutPreset::Default:
+            if (inspectorDock_) inspectorDock_->raise();
+            if (contentDock_) contentDock_->raise();
+            showScene();
+            break;
+        case LayoutPreset::Scripting:
+            if (codeDock_) {
+                setDockInMainArea(codeDock_, true);
+                revealDock(codeDock_);
+            }
+            if (consoleDock_) consoleDock_->raise();
+            if (hierarchyDock_ && inspectorDock_) resizeDocks({hierarchyDock_, inspectorDock_}, {240, 300}, Qt::Horizontal);
+            if (contentDock_) resizeDocks({contentDock_}, {200}, Qt::Vertical);
+            break;
+        case LayoutPreset::LevelDesign:
+            showScene();
+            if (landscapeDock_) landscapeDock_->raise();
+            if (contentDock_) contentDock_->raise();
+            if (hierarchyDock_ && inspectorDock_) resizeDocks({hierarchyDock_, inspectorDock_}, {240, 340}, Qt::Horizontal);
+            if (contentDock_) resizeDocks({contentDock_}, {190}, Qt::Vertical);
+            break;
+    }
+    saveLayout();
 }
 
 // ---- Scenes ---------------------------------------------------------------------------------

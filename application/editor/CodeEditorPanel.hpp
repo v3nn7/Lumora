@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/ModuleExport.hpp"
+#include "editor/LuauAnalyzer.hpp"
 #include "runtime/LuaScript.hpp"
 
 #include <QPlainTextEdit>
@@ -8,6 +9,7 @@
 #include <QSyntaxHighlighter>
 #include <QWidget>
 
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -18,6 +20,7 @@ class QModelIndex;
 class QPushButton;
 class QStandardItemModel;
 class QTabWidget;
+class QTimer;
 class QTreeWidget;
 
 namespace lumora::editor {
@@ -60,6 +63,10 @@ public:
     /// Shows completions for the text before the cursor (forced: also for a short or empty word).
     void showCompletions(bool forced);
     void paintLineNumbers(class QPaintEvent* event);
+    void setAnalyzer(LuauAnalyzer* analyzer) noexcept { analyzer_ = analyzer; }
+    void setDiagnostics(std::vector<LuauDiagnostic> diagnostics);
+    [[nodiscard]] const std::vector<LuauDiagnostic>& diagnostics() const noexcept { return diagnostics_; }
+    void jumpToNextDiagnostic();
 
     // Lua Debugger breakpoints & execution line
     void toggleBreakpoint(int line);
@@ -75,6 +82,7 @@ signals:
 
 protected:
     bool event(QEvent* e) override;
+    bool viewportEvent(QEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
 
@@ -85,23 +93,29 @@ private:
     QWidget* lineNumbers_ = nullptr;
     QCompleter* completer_ = nullptr;
     QStandardItemModel* completions_ = nullptr;
+    LuauAnalyzer* analyzer_ = nullptr;
+    std::vector<LuauDiagnostic> diagnostics_;
     int completionStart_ = 0;  // where the word being completed starts (document position)
     std::set<int> breakpoints_;
     int pausedLine_ = 0;
 };
 
-/// The editor's code panel: tabs of open files (Scripts/*.lua and project text/JSON files),
-/// instant Lua syntax diagnostics, and a built-in Lua debugger (gutter breakpoints, stepping,
-/// local/self variable inspector and call stack). Saving a Lua script reloads it automatically.
+/// The editor's code panel: tabs of open files (Scripts/*.luau / *.lua and project text/JSON files),
+/// live Luau syntax/type/lint diagnostics with inline squiggles & hover tooltips, type-aware
+/// completion, and a built-in Luau debugger. Saving a Luau script reloads it automatically.
 class LUMORA_EDITOR_API CodeEditorPanel final : public QWidget {
     Q_OBJECT
 public:
     explicit CodeEditorPanel(QWidget* parent = nullptr);
 
+    /// Sets the project root so Luau `require(...)` resolves Scripts/*.luau and *.lua.
+    void setProjectRoot(const QString& root);
     /// Opens a file (or switches to it if it is open already).
     CodeEdit* openFile(const QString& path, int line = 0);
-    /// Checks the Lua syntax of `edit` (or the current tab) and updates the diagnostics list.
+    /// Runs Luau syntax + type + lint analysis on `edit` (or the current tab); true if no errors.
     bool checkSyntax(CodeEdit* edit = nullptr);
+    /// Toggles the `--!strict` header on the active Luau script.
+    void toggleStrictMode();
     /// Shows paused debugger state (opens file, highlights paused line, populates locals & stack).
     void setDebugPaused(const lua_debug::PauseState& state);
     void clearDebugPaused();
@@ -110,6 +124,9 @@ public:
     bool saveAll();
     [[nodiscard]] int openFileCount() const;
     [[nodiscard]] int diagnosticCount() const;
+    [[nodiscard]] int errorCount() const noexcept { return errorCount_; }
+    [[nodiscard]] int warningCount() const noexcept { return warningCount_; }
+    [[nodiscard]] LuauAnalyzer& analyzer() noexcept { return *analyzer_; }
 
     /// Shows whether the panel sits in the editor's main area (next to the scene) or in a dock.
     void setInMainArea(bool inMainArea);
@@ -125,7 +142,10 @@ private:
     void updateTabTitle(CodeEdit* edit);
     bool closeTab(int index);
     void updateBottomPaneVisibility();
+    void updateStrictButton();
 
+    std::unique_ptr<LuauAnalyzer> analyzer_;
+    QTimer* liveCheckTimer_ = nullptr;
     QTabWidget* tabs_ = nullptr;
     QTabWidget* bottomTabs_ = nullptr;
     QListWidget* diagnostics_ = nullptr;
@@ -133,8 +153,12 @@ private:
     QListWidget* callStack_ = nullptr;
     QWidget* debugBar_ = nullptr;
     QLabel* debugLabel_ = nullptr;
+    QLabel* diagBadge_ = nullptr;
     QLabel* status_ = nullptr;
+    QPushButton* strictButton_ = nullptr;
     QPushButton* placement_ = nullptr;
+    int errorCount_ = 0;
+    int warningCount_ = 0;
     bool debugPaused_ = false;
 };
 

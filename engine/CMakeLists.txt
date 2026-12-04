@@ -75,6 +75,8 @@ lumora_engine_module(scene
         scene/Landscape.cpp
         scene/Timeline.cpp
         scene/WorldStreaming.cpp
+        scene/WorldSystems.cpp
+        scene/GameplaySystems.cpp
     DEPS lumora_core lumora_assets lumora_input EnTT::EnTT glm::glm nlohmann_json::nlohmann_json)
 
 lumora_engine_module(project

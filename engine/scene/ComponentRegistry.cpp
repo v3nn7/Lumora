@@ -742,6 +742,78 @@ ComponentRegistry makeBuiltin() {
         };
         reg.add(std::move(d));
     }
+    {
+        auto d = R::describe<PostProcessVolumeComponent>("PostProcessVolume", "Post-Process Volume");
+        using V = PostProcessVolumeComponent;
+        d.fields = {
+            R::field(&V::halfExtents, "halfExtents", "Half Extents", FieldKind::Vec3),
+            ranged(R::field(&V::blendDistance, "blendDistance", "Blend Distance", FieldKind::Float), 0.0f, 100.0f, 0.1f),
+            ranged(R::field(&V::priority, "priority", "Priority", FieldKind::Int), -100.0f, 100.0f, 1.0f),
+            R::field(&V::isGlobal, "isGlobal", "Global", FieldKind::Bool),
+            ranged(R::field(&V::exposure, "exposure", "Exposure", FieldKind::Float), 0.01f, 16.0f, 0.05f),
+            ranged(R::field(&V::bloomIntensity, "bloomIntensity", "Bloom", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            ranged(R::field(&V::vignette, "vignette", "Vignette", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            ranged(R::field(&V::contrast, "contrast", "Contrast", FieldKind::Float), 0.2f, 3.0f, 0.01f),
+            ranged(R::field(&V::saturation, "saturation", "Saturation", FieldKind::Float), 0.0f, 3.0f, 0.01f),
+            ranged(R::field(&V::temperature, "temperature", "Temperature", FieldKind::Float), -1.0f, 1.0f, 0.01f),
+            ranged(R::field(&V::tint, "tint", "Tint", FieldKind::Float), -1.0f, 1.0f, 0.01f),
+            ranged(R::field(&V::chromaticAberration, "chromaticAberration", "Chromatic Aberration", FieldKind::Float), 0.0f, 0.05f, 0.0005f),
+            ranged(R::field(&V::lensFlare, "lensFlare", "Lens Flare", FieldKind::Float), 0.0f, 2.0f, 0.01f),
+            ranged(R::field(&V::filmGrain, "filmGrain", "Film Grain", FieldKind::Float), 0.0f, 0.2f, 0.005f),
+            ranged(R::field(&V::fogDensity, "fogDensity", "Fog Density", FieldKind::Float), 0.0f, 0.5f, 0.001f),
+            R::field(&V::fogColor, "fogColor", "Fog Color", FieldKind::Color),
+            ranged(R::field(&V::rainWetness, "rainWetness", "Rain Wetness", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto d = R::describe<FractureComponent>("Fracture", "Fracture / Destruction");
+        using F = FractureComponent;
+        d.fields = {
+            R::field(&F::fractured, "fractured", "Fractured", FieldKind::Bool),
+            ranged(R::field(&F::pieceCount, "pieceCount", "Piece Count", FieldKind::Int), 2.0f, 32.0f, 1.0f),
+            ranged(R::field(&F::impulseThreshold, "impulseThreshold", "Impulse Threshold", FieldKind::Float), 0.1f, 500.0f, 0.5f),
+            ranged(R::field(&F::scatterImpulse, "scatterImpulse", "Scatter Impulse", FieldKind::Float), 0.0f, 100.0f, 0.25f),
+            ranged(R::field(&F::pieceLifetime, "pieceLifetime", "Piece Lifetime (s)", FieldKind::Float), 0.5f, 120.0f, 0.5f),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto d = R::describe<ClothComponent>("Cloth", "Cloth (Verlet)");
+        using C = ClothComponent;
+        d.fields = {
+            ranged(R::field(&C::width, "width", "Grid Width", FieldKind::Int), 2.0f, 64.0f, 1.0f),
+            ranged(R::field(&C::height, "height", "Grid Height", FieldKind::Int), 2.0f, 64.0f, 1.0f),
+            ranged(R::field(&C::spacing, "spacing", "Spacing (m)", FieldKind::Float), 0.02f, 2.0f, 0.01f),
+            ranged(R::field(&C::stiffness, "stiffness", "Stiffness", FieldKind::Float), 0.1f, 1.0f, 0.01f),
+            ranged(R::field(&C::damping, "damping", "Damping", FieldKind::Float), 0.8f, 1.0f, 0.005f),
+            R::field(&C::wind, "wind", "Wind", FieldKind::Vec3),
+            R::field(&C::pinTopRow, "pinTopRow", "Pin Top Row", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto d = R::describe<ReverbZoneComponent>("ReverbZone", "Audio Reverb Zone");
+        using Z = ReverbZoneComponent;
+        d.fields = {
+            R::field(&Z::halfExtents, "halfExtents", "Half Extents", FieldKind::Vec3),
+            enumerated(R::field(&Z::preset, "preset", "Preset", FieldKind::Enum), {"Room", "Hall", "Cave", "Outdoor"}),
+            ranged(R::field(&Z::decaySeconds, "decaySeconds", "Decay (s)", FieldKind::Float), 0.1f, 10.0f, 0.1f),
+            ranged(R::field(&Z::wetMix, "wetMix", "Wet Mix", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            ranged(R::field(&Z::occlusionStrength, "occlusionStrength", "Occlusion", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto d = R::describe<NavObstacleComponent>("NavObstacle", "NavMesh Obstacle");
+        using N = NavObstacleComponent;
+        d.fields = {
+            R::field(&N::halfExtents, "halfExtents", "Half Extents", FieldKind::Vec3),
+            R::field(&N::carve, "carve", "Carve NavMesh", FieldKind::Bool),
+            R::field(&N::blocksSight, "blocksSight", "Blocks Sight", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
     return reg;
 }
 

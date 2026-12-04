@@ -111,19 +111,7 @@ set(NVRHI_WITH_DX12 ${LUMORA_WITH_D3D12} CACHE BOOL "" FORCE)
 set(NVRHI_WITH_RTXMU OFF CACHE BOOL "" FORCE)
 set(NVRHI_FETCH_VULKAN_HEADERS OFF CACHE BOOL "" FORCE)  # the Vulkan SDK's headers (Vulkan::Headers)
 
-# Luau 0.748 (MIT): high-performance typed Lua VM, optimizing bytecode compiler, and native CodeGen JIT.
-FetchContent_Declare(luau
-    GIT_REPOSITORY https://github.com/luau-lang/luau.git
-    GIT_TAG 0.748
-    GIT_SHALLOW TRUE
-    EXCLUDE_FROM_ALL
-    SYSTEM)
-set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)
-set(LUAU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(LUAU_BUILD_WEB OFF CACHE BOOL "" FORCE)
-set(LUAU_WERROR OFF CACHE BOOL "" FORCE)
-set(LUAU_STATIC_CRT OFF CACHE BOOL "" FORCE)
-set(LUAU_EXTERN_C OFF CACHE BOOL "" FORCE)
+# LuaLum VM (MIT): Lumora's vendored fork of Lua 5.4.8 (added after enable_language(C) below).
 
 # libwebp 1.6.0 (BSD): WebP decoding (EXT_texture_webp, .webp textures). Only the decoder
 # library is built (EXCLUDE_FROM_ALL; the tools and encoder are not).
@@ -140,20 +128,12 @@ foreach(opt WEBP_BUILD_ANIM_UTILS WEBP_BUILD_CWEBP WEBP_BUILD_DWEBP WEBP_BUILD_G
 endforeach()
 
 enable_language(C)
-FetchContent_MakeAvailable(glm EnTT nlohmann_json cgltf stb JoltPhysics miniaudio nvrhi recastnavigation libwebp luau)
-foreach(luau_tgt Luau.Common Luau.Ast Luau.Bytecode Luau.Config Luau.Compiler Luau.VM Luau.CodeGen Luau.Analysis)
-    if(TARGET ${luau_tgt})
-        set_target_properties(${luau_tgt} PROPERTIES
-            POSITION_INDEPENDENT_CODE ON
-            CXX_VISIBILITY_PRESET hidden
-            C_VISIBILITY_PRESET hidden
-            VISIBILITY_INLINES_HIDDEN ON)
-    endif()
-endforeach()
+add_subdirectory("${CMAKE_SOURCE_DIR}/third_party/lualum" "${CMAKE_BINARY_DIR}/lualum")
+FetchContent_MakeAvailable(glm EnTT nlohmann_json cgltf stb JoltPhysics miniaudio nvrhi recastnavigation libwebp)
 add_library(lumora_lua INTERFACE)
-target_link_libraries(lumora_lua INTERFACE Luau.Compiler Luau.VM Luau.CodeGen)
+target_link_libraries(lumora_lua INTERFACE lualum)
 add_library(lumora_luau_analysis INTERFACE)
-target_link_libraries(lumora_luau_analysis INTERFACE Luau.Analysis)
+target_link_libraries(lumora_luau_analysis INTERFACE lualum)
 # NVRHI is static; the renderer module may be a shared library.
 set_target_properties(nvrhi nvrhi_vk Recast Detour DetourCrowd PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # On Windows NVRHI publishes VK_USE_PLATFORM_WIN32_KHR, which makes <vulkan/vulkan.h> include

@@ -924,7 +924,7 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
 ScriptRunner::~ScriptRunner() { destroyInstances(); }
 
 ScriptRunner::Kind ScriptRunner::kindOf(std::string_view behaviour) noexcept {
-    if (behaviour.ends_with(".luau") || behaviour.ends_with(".lua")) return Kind::Lua;
+    if (behaviour.ends_with(".luau") || behaviour.ends_with(".lualum") || behaviour.ends_with(".lua")) return Kind::Lua;
     if (behaviour.ends_with(".lgraph")) return Kind::Graph;
     return Kind::Unsupported;
 }
@@ -1257,6 +1257,8 @@ void ScriptRunner::update(float dt, double simulatedSeconds) {
         }
     }
     finishStep();
+    // Hybrid C++-managed GC: bounded generational sweep at frame end keeps frame times smooth.
+    if (lua_) lua_->stepGarbageCollector(32);
 }
 
 void ScriptRunner::setProjectRoot(std::filesystem::path root) {
@@ -1278,6 +1280,7 @@ void ScriptRunner::setProjectRoot(std::filesystem::path root) {
 
 void ScriptRunner::restart() {
     destroyInstances();
+    if (lua_) lua_->collectGarbage();
     context_.pendingDestroy.clear();
     context_.pendingScene.clear();
     created_ = false;

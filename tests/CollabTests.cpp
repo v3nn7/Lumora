@@ -391,8 +391,8 @@ TEST_F(CollabTest, AssetsAddedByAGuestReachTheHost) {
 }
 
 TEST_F(CollabTest, LuauScriptsSyncOnJoinAndLiveCodeEditingWithMousePresence) {
-    const QByteArray initialScript("--!strict\nlocal M = Behaviour:extend()\nreturn M\n");
-    writeFile(QDir(hostRoot_).filePath(QStringLiteral("Scripts/Player.luau")), initialScript);
+    const QByteArray initialScript("local M = LuaLum.extend()\nreturn M\n");
+    writeFile(QDir(hostRoot_).filePath(QStringLiteral("Scripts/Player.lualum")), initialScript);
 
     Member a(memberRoot("a"));
     Member b(memberRoot("b"));
@@ -400,13 +400,13 @@ TEST_F(CollabTest, LuauScriptsSyncOnJoinAndLiveCodeEditingWithMousePresence) {
     ASSERT_TRUE(b.join(server_.port(), QStringLiteral("Bob")));
 
     // 1. Both guests automatically download host's Scripts/*.luau on join.
-    const QString aScript = QDir(a.root).filePath(QStringLiteral("Scripts/Player.luau"));
-    const QString bScript = QDir(b.root).filePath(QStringLiteral("Scripts/Player.luau"));
+    const QString aScript = QDir(a.root).filePath(QStringLiteral("Scripts/Player.lualum"));
+    const QString bScript = QDir(b.root).filePath(QStringLiteral("Scripts/Player.lualum"));
     ASSERT_TRUE(waitUntil([&] { return QFileInfo::exists(aScript) && QFileInfo::exists(bScript); }));
     EXPECT_EQ(readFile(aScript), initialScript);
     EXPECT_EQ(readFile(bScript), initialScript);
 
-    // 2. Ada types live + moves mouse in Scripts/Player.luau -> Bob receives both codeEdit and codePresence.
+    // 2. Ada types live + moves mouse in Scripts/Player.lualum -> Bob receives both codeEdit and codePresence.
     QString bobReceivedFile;
     QString bobReceivedContent;
     bool bobReceivedSaved = false;
@@ -418,7 +418,7 @@ TEST_F(CollabTest, LuauScriptsSyncOnJoinAndLiveCodeEditingWithMousePresence) {
                      });
 
     CodePresence pres;
-    pres.file = QStringLiteral("Scripts/Player.luau");
+    pres.file = QStringLiteral("Scripts/Player.lualum");
     pres.line = 2;
     pres.col = 12;
     pres.anchorLine = 2;
@@ -429,16 +429,16 @@ TEST_F(CollabTest, LuauScriptsSyncOnJoinAndLiveCodeEditingWithMousePresence) {
     pres.typing = true;
     a.client.sendCodePresence(pres);
 
-    const QString updated = QStringLiteral("--!strict\nlocal Player = Behaviour:extend()\nreturn Player\n");
-    a.client.sendCodeEdit(QStringLiteral("Scripts/Player.luau"), updated, true);
+    const QString updated = QStringLiteral("local Player = LuaLum.extend()\nreturn Player\n");
+    a.client.sendCodeEdit(QStringLiteral("Scripts/Player.lualum"), updated, true);
 
     ASSERT_TRUE(waitUntil([&] { return bobReceivedContent == updated && bobReceivedSaved; }));
-    EXPECT_EQ(bobReceivedFile, QStringLiteral("Scripts/Player.luau"));
-    EXPECT_EQ(readFile(QDir(hostRoot_).filePath(QStringLiteral("Scripts/Player.luau"))), updated.toUtf8());
+    EXPECT_EQ(bobReceivedFile, QStringLiteral("Scripts/Player.lualum"));
+    EXPECT_EQ(readFile(QDir(hostRoot_).filePath(QStringLiteral("Scripts/Player.lualum"))), updated.toUtf8());
 
     ASSERT_TRUE(waitUntil([&] {
         const auto it = b.client.participants().find(a.client.id());
-        return it != b.client.participants().end() && it->second.code.file == QStringLiteral("Scripts/Player.luau") &&
+        return it != b.client.participants().end() && it->second.code.file == QStringLiteral("Scripts/Player.lualum") &&
                it->second.code.hasMouse && it->second.code.mouseLine == 3 && it->second.code.typing;
     }));
     const CodePresence& seen = b.client.participants().at(a.client.id()).code;

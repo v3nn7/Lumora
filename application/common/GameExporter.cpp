@@ -84,7 +84,7 @@ Result<fs::path> exportWebGame(const GameExport& request, const fs::path& runtim
         std::error_code e;
         if (fs::is_directory(request.projectRoot / relative, e)) return false;
         const auto ext = relative.extension();
-        return ext != ".luau" && ext != ".lua" && ext != ".lgraph";
+        return ext != ".lualum" && ext != ".luau" && ext != ".lua" && ext != ".lgraph";
     });
     if (!copied) return std::unexpected(copied.error());
 
@@ -239,7 +239,7 @@ Result<fs::path> exportGame(const GameExport& request) {
         std::error_code e;
         if (fs::is_directory(request.projectRoot / relative, e)) return false;
         const auto ext = relative.extension();
-        return ext != ".luau" && ext != ".lua" && ext != ".lgraph";
+        return ext != ".lualum" && ext != ".luau" && ext != ".lua" && ext != ".lgraph";
     });
     if (!copied) return std::unexpected(copied.error());
 

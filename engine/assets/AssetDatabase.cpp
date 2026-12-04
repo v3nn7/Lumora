@@ -173,7 +173,7 @@ AssetKind classifyAssetKind(const std::filesystem::path& path) {
     if (ext == ".lmat" || ext == ".lmgraph" || isMaterialFile(path)) return AssetKind::Material;
     if (ext == ".lscene" || ext == ".lprefab") return AssetKind::Scene;
     if (ext == ".wav" || ext == ".flac" || ext == ".mp3" || ext == ".ogg") return AssetKind::Audio;
-    if (ext == ".luau" || ext == ".lua" || ext == ".lgraph") return AssetKind::Script;
+    if (ext == ".luau" || ext == ".lualum" || ext == ".lua" || ext == ".lgraph") return AssetKind::Script;
     return AssetKind::Other;
 }
 

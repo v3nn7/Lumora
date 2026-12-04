@@ -121,6 +121,13 @@ json SceneSerializer::environmentToJson(const EnvironmentSettings& env) {
         {"skyTexture", env.skyTexture},
         {"skyIntensity", env.skyIntensity},
         {"skyRotation", env.skyRotationDeg},
+        {"chromaticAberration", env.chromaticAberration},
+        {"lensFlare", env.lensFlare},
+        {"filmGrain", env.filmGrain},
+        {"rainWetness", env.rainWetness},
+        {"dynamicTimeOfDay", env.dynamicTimeOfDay},
+        {"timeOfDayHours", env.timeOfDayHours},
+        {"daySpeedHoursPerMin", env.daySpeedHoursPerMin},
     };
 }
 
@@ -170,6 +177,15 @@ void SceneSerializer::applyEnvironment(EnvironmentSettings& env, const json& j) 
     if (const auto it = j.find("skyTexture"); it != j.end() && it->is_string()) env.skyTexture = it->get<std::string>();
     number("skyIntensity", env.skyIntensity);
     number("skyRotation", env.skyRotationDeg);
+    number("chromaticAberration", env.chromaticAberration);
+    number("lensFlare", env.lensFlare);
+    number("filmGrain", env.filmGrain);
+    number("rainWetness", env.rainWetness);
+    if (const auto it = j.find("dynamicTimeOfDay"); it != j.end() && it->is_boolean()) {
+        env.dynamicTimeOfDay = it->get<bool>();
+    }
+    number("timeOfDayHours", env.timeOfDayHours);
+    number("daySpeedHoursPerMin", env.daySpeedHoursPerMin);
 }
 
 void SceneSerializer::applyComponents(Scene& scene, entt::entity e, const json& componentsJson, bool removeMissing) {

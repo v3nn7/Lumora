@@ -147,6 +147,10 @@ public:
     /// Most memory the Luau state may hold; allocations beyond it fail inside the script.
     void setMemoryLimit(std::size_t bytes) noexcept { memory_.limit = bytes; }
     [[nodiscard]] std::size_t memoryUsed() const noexcept { return memory_.used; }
+    /// Drives a bounded generational GC step from C++ (e.g. end of frame) to keep frame times smooth.
+    void stepGarbageCollector(int kbBudget = 32) noexcept;
+    /// Runs a full GC collection cycle (used on scene restart / stop).
+    void collectGarbage() noexcept;
     /// True when Luau Native CodeGen JIT is active on this CPU architecture.
     [[nodiscard]] bool nativeCodeGenActive() const noexcept { return codeGenReady_; }
 

@@ -621,6 +621,75 @@ struct EnvironmentSettings {
     /// Sun shadows from a virtual shadow map: sharp up close, cached between frames. Off = the
     /// classic four cascades.
     bool virtualShadowMaps = true;
+    // Cinematic lens optics & dynamic weather (0.2.5).
+    float chromaticAberration = 0.0f;  // 0..0.02 radial RGB edge split
+    float lensFlare = 0.0f;            // 0..2 anamorphic horizontal glare + ghosting
+    float filmGrain = 0.0f;            // 0..0.2 temporal organic film grain
+    float rainWetness = 0.0f;          // 0..1 dynamic wet surfaces & puddle ripples
+    bool dynamicTimeOfDay = false;     // drives sun arc, twilight/night sky & ambient automatically
+    float timeOfDayHours = 12.0f;      // 0..24 hours (6 = sunrise, 12 = noon, 18 = sunset, 0 = midnight)
+    float daySpeedHoursPerMin = 1.0f;  // simulated hours per real-time minute in Play Mode
+};
+
+/// Local or global post-processing override volume: blends smoothly into EnvironmentSettings
+/// when the camera enters its box + blendDistance.
+struct PostProcessVolumeComponent {
+    glm::vec3 halfExtents{5.0f};
+    float blendDistance = 2.0f;
+    std::int32_t priority = 0;
+    bool isGlobal = false;
+    float exposure = 0.9f;
+    float bloomIntensity = 0.05f;
+    float vignette = 0.35f;
+    float contrast = 1.0f;
+    float saturation = 1.0f;
+    float temperature = 0.0f;
+    float tint = 0.0f;
+    float chromaticAberration = 0.0f;
+    float lensFlare = 0.0f;
+    float filmGrain = 0.0f;
+    float fogDensity = 0.008f;
+    glm::vec3 fogColor{1.0f};
+    float rainWetness = 0.0f;
+};
+
+/// Destructible mesh that shatters into physics-enabled shards when fractured or hit above threshold.
+struct FractureComponent {
+    bool fractured = false;
+    std::int32_t pieceCount = 8;
+    float impulseThreshold = 6.0f;
+    float scatterImpulse = 3.5f;
+    float pieceLifetime = 10.0f;
+};
+
+/// Real-time Verlet cloth simulation grid (flags, capes, curtains).
+struct ClothComponent {
+    std::int32_t width = 8;
+    std::int32_t height = 8;
+    float spacing = 0.25f;
+    float stiffness = 0.85f;
+    float damping = 0.98f;
+    glm::vec3 wind{1.5f, 0.0f, 0.5f};
+    bool pinTopRow = true;
+};
+
+/// Acoustic reverb preset for 3D audio zones.
+enum class ReverbPreset : std::int32_t { Room = 0, Hall = 1, Cave = 2, Outdoor = 3 };
+
+/// Spatial 3D audio reverb & occlusion zone.
+struct ReverbZoneComponent {
+    glm::vec3 halfExtents{8.0f};
+    ReverbPreset preset = ReverbPreset::Room;
+    float decaySeconds = 1.4f;
+    float wetMix = 0.35f;
+    float occlusionStrength = 0.5f;
+};
+
+/// Dynamic navigation obstacle that carves walkable space and optionally blocks AI line-of-sight.
+struct NavObstacleComponent {
+    glm::vec3 halfExtents{1.0f};
+    bool carve = true;
+    bool blocksSight = true;
 };
 
 } // namespace lumora

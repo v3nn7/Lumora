@@ -23,19 +23,31 @@ namespace {
 
 // Lumora global & behaviour type declarations loaded into Luau.Analysis so scripts written
 // with `--!strict` or `--!nonstrict` type-check cleanly and get real typed completions/hovers.
+// Kept strictly in sync with runtime/LuaPrelude.lua.
 constexpr const char kLumoraDefs[] = R"luau(
-export type Vec3 = {
-    x: number,
-    y: number,
-    z: number,
-    length: (self: Vec3) -> number,
-    normalized: (self: Vec3) -> Vec3,
-    dot: (self: Vec3, b: Vec3) -> number,
-    cross: (self: Vec3, b: Vec3) -> Vec3,
-    distance: (self: Vec3, b: Vec3) -> number,
-    lerp: (self: Vec3, b: Vec3, t: number) -> Vec3,
-    unpack: (self: Vec3) -> (number, number, number),
-}
+declare extern type Vec3 with
+    x: number
+    y: number
+    z: number
+    function length(self): number
+    function normalized(self): Vec3
+    function dot(self, b: Vec3): number
+    function cross(self, b: Vec3): Vec3
+    function distance(self, b: Vec3): number
+    function lerp(self, b: Vec3, t: number): Vec3
+    function unpack(self): (number, number, number)
+    function __add(self, b: Vec3): Vec3
+    function __sub(self, b: Vec3): Vec3
+    function __unm(self): Vec3
+    function __mul(self, b: Vec3): Vec3
+    function __mul(self, b: number): Vec3
+    function __div(self, b: Vec3): Vec3
+    function __div(self, b: number): Vec3
+    function __eq(self, b: Vec3): boolean
+    function __tostring(self): string
+end
+
+export type Vec3Init = { x: number?, y: number?, z: number? } | { number }
 
 export type RaycastHit = {
     entity: number,
@@ -47,107 +59,200 @@ export type RaycastHit = {
 export type BehaviourBase = {
     entity: number,
     extend: (self: any) -> any,
-    log: (self: any, ...any) -> (),
-    warn: (self: any, ...any) -> (),
-    error: (self: any, ...any) -> (),
+
+    -- Entities and the scene
+    name: (self: any, e: number?) -> string?,
     find: (self: any, name: string) -> number?,
     findAll: (self: any, name: string) -> { number },
-    name: (self: any, entity: number?) -> string?,
-    position: (self: any) -> Vec3,
-    setPosition: (self: any, pos: Vec3) -> boolean,
-    moveBy: (self: any, delta: Vec3) -> boolean,
-    rotation: (self: any) -> Vec3,
-    setRotation: (self: any, rot: Vec3) -> boolean,
-    rotateBy: (self: any, delta: Vec3) -> boolean,
-    scale: (self: any) -> Vec3,
-    setScale: (self: any, s: Vec3) -> boolean,
-    positionOf: (self: any, entity: number) -> Vec3,
-    setPositionOf: (self: any, entity: number, pos: Vec3) -> boolean,
-    velocity: (self: any) -> Vec3,
-    setVelocity: (self: any, v: Vec3) -> boolean,
-    addForce: (self: any, force: Vec3) -> boolean,
-    raycast: (self: any, origin: Vec3, dir: Vec3, maxDist: number?) -> RaycastHit?,
-    move: (self: any, velocity: Vec3) -> boolean,
-    jump: (self: any, speed: number) -> boolean,
-    grounded: (self: any) -> boolean,
-    clone: (self: any, entity: number?) -> number?,
-    destroy: (self: any, entity: number?) -> boolean,
-    spawn: (self: any, prefab: string, pos: Vec3?) -> number?,
+    clone: (self: any, e: number?) -> number?,
+    spawn: (self: any, prefab: string, position: Vec3?) -> number?,
+    destroy: (self: any, e: number?) -> (),
+    loadScene: (self: any, path: string) -> boolean,
     param: (self: any, name: string, fallback: number?) -> number,
+    exists: (self: any, e: number?) -> boolean,
+
+    -- Transform
+    position: (self: any) -> Vec3,
+    rotation: (self: any) -> Vec3,
+    scale: (self: any) -> Vec3,
+    positionOf: (self: any, e: number) -> Vec3,
+    rotationOf: (self: any, e: number) -> Vec3,
+    setPosition: (self: any, v: Vec3) -> (),
+    setRotation: (self: any, v: Vec3) -> (),
+    setScale: (self: any, v: Vec3) -> (),
+    setPositionOf: (self: any, e: number, v: Vec3) -> (),
+    setRotationOf: (self: any, e: number, v: Vec3) -> (),
+    moveBy: (self: any, v: Vec3) -> (),
+    rotateBy: (self: any, v: Vec3) -> (),
+
+    -- Physics
+    velocity: (self: any, e: number?) -> Vec3,
+    setVelocity: (self: any, v: Vec3, e: number?) -> (),
+    addForce: (self: any, v: Vec3, e: number?) -> (),
+    addImpulse: (self: any, v: Vec3, e: number?) -> (),
+    raycast: (self: any, origin: Vec3, direction: Vec3, maxDistance: number?) -> RaycastHit?,
+
+    -- Character controller
+    move: (self: any, velocity: Vec3) -> (),
+    jump: (self: any, speed: number?) -> boolean,
+    grounded: (self: any) -> boolean,
+
+    -- Vehicles and ragdolls
+    drive: (self: any, throttle: number, steering: number, brake: number?, handbrake: number?) -> (),
+    vehicleSpeed: (self: any) -> number,
+    setRagdoll: (self: any, active: boolean) -> (),
+    isRagdoll: (self: any) -> boolean,
+
+    -- Input
     keyDown: (self: any, key: string) -> boolean,
     keyPressed: (self: any, key: string) -> boolean,
-    mouseDown: (self: any, button: string) -> boolean,
-    mousePressed: (self: any, button: string) -> boolean,
-    mouseReleased: (self: any, button: string) -> boolean,
-    mouseDelta: (self: any) -> (number, number),
-    mousePosition: (self: any) -> (number, number),
-    axis: (self: any, name: string) -> number,
-    actionDown: (self: any, name: string) -> boolean,
+    mouseDown: (self: any, button: string?) -> boolean,
+    mousePressed: (self: any, button: string?) -> boolean,
+    mouseReleased: (self: any, button: string?) -> boolean,
+    mouseDelta: (self: any) -> Vec3,
+    mousePosition: (self: any) -> Vec3,
+    action: (self: any, name: string) -> boolean,
     actionPressed: (self: any, name: string) -> boolean,
+    axis: (self: any, name: string) -> number,
+    gamepadConnected: (self: any) -> boolean,
+    gamepadButton: (self: any, button: string) -> boolean,
+    gamepadPressed: (self: any, button: string) -> boolean,
+    gamepadAxis: (self: any, axis: string) -> number,
+
+    -- Time and logging
     time: (self: any) -> number,
-    playSound: (self: any, clip: string?, volume: number?) -> boolean,
-    stopSound: (self: any) -> boolean,
-    playAnimation: (self: any, clip: string, loop: boolean?, speed: number?) -> boolean,
-    stopAnimation: (self: any) -> boolean,
-    setAnimFloat: (self: any, name: string, value: number) -> boolean,
-    setAnimBool: (self: any, name: string, value: boolean) -> boolean,
-    setAnimTrigger: (self: any, name: string) -> boolean,
+    log: (self: any, ...any) -> (),
+    warn: (self: any, ...any) -> (),
+
+    -- Timers
+    after: (self: any, seconds: number, fn: (self: any) -> ()) -> number,
+    every: (self: any, seconds: number, fn: (self: any) -> ()) -> number,
+    cancelTimer: (self: any, id: number) -> (),
+
+    -- Audio, animation, particles, rendering
+    playSound: (self: any, e: number?) -> (),
+    stopSound: (self: any, e: number?) -> (),
+    soundPlaying: (self: any, e: number?) -> boolean,
+    playAnimation: (self: any, clip: string?) -> boolean,
+    stopAnimation: (self: any) -> (),
+    animationPlaying: (self: any) -> boolean,
+    crossfadeAnimation: (self: any, clip: string, seconds: number?) -> boolean,
+    setAnimFloat: (self: any, name: string, value: number) -> (),
+    setAnimBool: (self: any, name: string, value: boolean) -> (),
+    setAnimTrigger: (self: any, name: string) -> (),
     animState: (self: any) -> string,
-    drawRect: (self: any, x: number, y: number, w: number, h: number, color: Vec3?, alpha: number?) -> (),
-    drawText: (self: any, text: string, x: number, y: number, size: number?, color: Vec3?, alpha: number?) -> (),
-    drawTextCentered: (self: any, text: string, x: number, y: number, size: number?, color: Vec3?, alpha: number?) -> (),
-    drawImage: (self: any, asset: string, x: number, y: number, w: number, h: number, alpha: number?) -> (),
+    emitParticles: (self: any, count: number?, e: number?) -> (),
+    setParticlesPlaying: (self: any, playing: boolean, e: number?) -> (),
+    particleCount: (self: any, e: number?) -> number,
+    setColor: (self: any, rgb: Vec3, e: number?) -> (),
+    setMaterial: (self: any, path: string?, e: number?) -> boolean,
+
+    -- HUD
     screenSize: (self: any) -> (number, number),
-    openUi: (self: any, doc: string) -> boolean,
-    closeUi: (self: any, doc: string) -> boolean,
-    isUiOpen: (self: any, doc: string) -> boolean,
-    uiClicked: (self: any, doc: string, widget: string) -> boolean,
-    uiValue: (self: any, doc: string, widget: string) -> number,
-    uiText: (self: any, doc: string, widget: string) -> string,
-    setUiText: (self: any, doc: string, widget: string, text: string) -> boolean,
-    setUiVisible: (self: any, doc: string, widget: string, visible: boolean) -> boolean,
-    setUiValue: (self: any, doc: string, widget: string, value: number) -> boolean,
-    setColor: (self: any, color: Vec3, entity: number?) -> boolean,
-    setMaterial: (self: any, path: string, entity: number?) -> boolean,
-    loadScene: (self: any, path: string) -> boolean,
-    saveNumber: (self: any, key: string, value: number) -> boolean,
-    loadNumber: (self: any, key: string, fallback: number?) -> number,
-    saveText: (self: any, key: string, value: string) -> boolean,
-    loadText: (self: any, key: string, fallback: string?) -> string,
+    drawRect: (self: any, x: number, y: number, w: number, h: number, color: Vec3?, alpha: number?) -> (),
+    drawText: (self: any, text: any, x: number, y: number, size: number?, color: Vec3?, alpha: number?) -> (),
+    drawTextCentered: (self: any, text: any, x: number, y: number, size: number?, color: Vec3?, alpha: number?) -> (),
+    drawTextRight: (self: any, text: any, x: number, y: number, size: number?, color: Vec3?, alpha: number?) -> (),
+    drawImage: (self: any, texture: string, x: number, y: number, w: number, h: number, color: Vec3?, alpha: number?) -> (),
+    drawTextFont: (self: any, text: any, font: string, x: number, y: number, size: number?, color: Vec3?, alpha: number?) -> (),
+
+    -- Audio mixer buses
+    setBusVolume: (self: any, bus: string, volume: number) -> (),
+    busVolume: (self: any, bus: string) -> number,
+    setBusMuted: (self: any, bus: string, muted: boolean) -> (),
+    busMuted: (self: any, bus: string) -> boolean,
+
+    -- UI documents (.lui)
+    openUi: (self: any, path: string) -> boolean,
+    closeUi: (self: any, path: string?) -> (),
+    uiOpen: (self: any, path: string) -> boolean,
+    uiClicked: (self: any, name: string) -> boolean,
+    uiChanged: (self: any, name: string) -> boolean,
+    uiValue: (self: any, name: string) -> number,
+    setUiValue: (self: any, name: string, value: number) -> (),
+    setUiText: (self: any, name: string, text: any) -> (),
+    setUiVisible: (self: any, name: string, visible: boolean) -> (),
+    uiText: (self: any, name: string) -> string,
+
+    -- Network games
     hostGame: (self: any, port: number?, password: string?) -> boolean,
     joinGame: (self: any, address: string, password: string?) -> boolean,
-    leaveGame: (self: any) -> boolean,
+    leaveGame: (self: any) -> (),
+    networkState: (self: any) -> string,
     isServer: (self: any) -> boolean,
     isClient: (self: any) -> boolean,
     playerId: (self: any) -> number,
     players: (self: any) -> { number },
     ping: (self: any) -> number,
-    rpc: (self: any, name: string, data: string?, target: string?) -> boolean,
-    rpcOn: (self: any, entity: number, name: string, data: string?, target: string?) -> boolean,
-    rpcGame: (self: any, name: string, data: string?, target: string?) -> boolean,
-    owner: (self: any, entity: number?) -> number,
-    setOwner: (self: any, entity: number, player: number) -> boolean,
-    hasAuthority: (self: any, entity: number?) -> boolean,
-    isNetworked: (self: any, entity: number?) -> boolean,
-    setNetNumber: (self: any, key: string, value: number, entity: number?) -> boolean,
-    netNumber: (self: any, key: string, fallback: number?, entity: number?) -> number,
-    setNetText: (self: any, key: string, value: string, entity: number?) -> boolean,
-    netText: (self: any, key: string, fallback: string?, entity: number?) -> string,
+    networkError: (self: any) -> string,
+    rpc: (self: any, name: string, data: any?, target: string?) -> boolean,
+    rpcOn: (self: any, entity: number, name: string, data: any?, target: string?) -> boolean,
+    rpcGame: (self: any, name: string, data: any?, target: string?) -> boolean,
+    owner: (self: any, e: number?) -> number,
+    setOwner: (self: any, e: number, player: number) -> boolean,
+    hasAuthority: (self: any, e: number?) -> boolean,
+    isNetworked: (self: any, e: number?) -> boolean,
+    setNetNumber: (self: any, key: string, value: number, e: number?) -> boolean,
+    netNumber: (self: any, key: string, fallback: number?, e: number?) -> number,
+    setNetText: (self: any, key: string, text: any, e: number?) -> boolean,
+    netText: (self: any, key: string, fallback: string?, e: number?) -> string,
     setGameNumber: (self: any, key: string, value: number) -> boolean,
     gameNumber: (self: any, key: string, fallback: number?) -> number,
-    setGameText: (self: any, key: string, value: string) -> boolean,
+    setGameText: (self: any, key: string, text: any) -> boolean,
     gameText: (self: any, key: string, fallback: string?) -> string,
-    [string]: any,
+
+    -- Immediate-mode UI widgets
+    button: (self: any, text: string, x: number, y: number, w: number?, h: number?) -> boolean,
+    checkbox: (self: any, text: string, value: boolean, x: number, y: number, w: number?, h: number?) -> (boolean, boolean),
+    slider: (self: any, text: string, value: number, min: number, max: number, x: number, y: number, w: number?, h: number?) -> (number, boolean),
+    panel: (self: any, x: number, y: number, w: number, h: number) -> (),
+    uiStyle: (self: any, accent: Vec3, fontSize: number?) -> (),
+
+    -- Debug drawing
+    debugLine: (self: any, a: Vec3, b: Vec3, color: Vec3?) -> (),
+    debugBox: (self: any, center: Vec3, halfSize: Vec3, color: Vec3?) -> (),
+    debugSphere: (self: any, center: Vec3, radius: number, color: Vec3?) -> (),
+
+    -- Navigation
+    findPath: (self: any, from: Vec3, to: Vec3) -> { Vec3 },
+    moveTo: (self: any, target: Vec3) -> boolean,
+    stopMoving: (self: any) -> (),
+    isMoving: (self: any) -> boolean,
+
+    -- Saved game data
+    saveNumber: (self: any, key: string, value: number) -> (),
+    loadNumber: (self: any, key: string, fallback: number?) -> number,
+    saveText: (self: any, key: string, value: any) -> (),
+    loadText: (self: any, key: string, fallback: string?) -> string,
+    hasSave: (self: any, key: string) -> boolean,
+    deleteSave: (self: any, key: string) -> (),
+    deleteAllSaves: (self: any) -> (),
+
+    -- Localization, game menu, timelines
+    tr: (self: any, key: string) -> string,
+    setLanguage: (self: any, code: string) -> boolean,
+    language: (self: any) -> string,
+    openGameMenu: (self: any) -> (),
+    openGameSettings: (self: any) -> (),
+    gameMenuOpen: (self: any) -> boolean,
+    playTimeline: (self: any, e: number?) -> boolean,
+    stopTimeline: (self: any, e: number?) -> (),
+    timelinePlaying: (self: any, e: number?) -> boolean,
+    timelineTime: (self: any, e: number?) -> number,
+    timelineEvent: (self: any, name: string) -> boolean,
 }
 
 declare Behaviour: BehaviourBase
-declare vec3: ((x: number?, y: number?, z: number?) -> Vec3) & {
-    zero: () -> Vec3,
-    up: () -> Vec3,
-    forward: () -> Vec3,
-    right: () -> Vec3,
-}
-declare engine: { [string]: any }
+declare vec3: (() -> Vec3)
+    & ((n: number) -> Vec3)
+    & ((x: number, y: number, z: number) -> Vec3)
+    & ((t: Vec3Init) -> Vec3)
+    & {
+        zero: () -> Vec3,
+        up: () -> Vec3,
+        forward: () -> Vec3,
+        right: () -> Vec3,
+    }
 )luau";
 
 std::optional<std::string> readTextFile(const std::filesystem::path& path) {
@@ -251,16 +356,18 @@ struct LuauAnalyzer::Impl {
     LumoraFileResolver fileResolver;
     LumoraConfigResolver configResolver;
     Luau::Frontend frontend;
+    bool defsLoaded = false;
 
     Impl()
         : frontend(Luau::SolverMode::Old, &fileResolver, &configResolver, makeOptions()) {
         Luau::registerBuiltinGlobals(frontend, frontend.globals, false);
         Luau::registerBuiltinGlobals(frontend, frontend.globalsForAutocomplete, true);
 
-        frontend.loadDefinitionFile(frontend.globals, frontend.globals.globalScope,
-                                    kLumoraDefs, "@lumora", false, false);
-        frontend.loadDefinitionFile(frontend.globalsForAutocomplete, frontend.globalsForAutocomplete.globalScope,
-                                    kLumoraDefs, "@lumora", false, true);
+        const auto resMain = frontend.loadDefinitionFile(frontend.globals, frontend.globals.globalScope,
+                                                         kLumoraDefs, "@lumora", false, false);
+        const auto resAc = frontend.loadDefinitionFile(frontend.globalsForAutocomplete, frontend.globalsForAutocomplete.globalScope,
+                                                       kLumoraDefs, "@lumora", false, true);
+        defsLoaded = resMain.success && resAc.success;
 
         Luau::freeze(frontend.globals.globalTypes);
         Luau::freeze(frontend.globalsForAutocomplete.globalTypes);
@@ -444,5 +551,9 @@ std::optional<std::string> LuauAnalyzer::hoverType(const std::string& modulePath
     }
     return std::nullopt;
 }
+
+bool LuauAnalyzer::definitionsLoaded() const noexcept { return impl_->defsLoaded; }
+
+std::string_view LuauAnalyzer::definitionsSource() noexcept { return kLumoraDefs; }
 
 } // namespace lumora::editor

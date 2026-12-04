@@ -3,6 +3,35 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.2.0 — Luau IDE, Web/Standalone Foundations, Enhanced Docking & Graph/UI Editor UX
+
+Major feature release bringing full static Luau IDE analysis, Phase 4 Web & standalone player
+foundations, Phase 5 editor & rendering quality upgrades, and major usability improvements across
+docking, Visual Script, Material Graph, and the UI Editor:
+
+- **Luau IDE (`Luau.Analysis`)**: embedded Luau type checker, linter, type-aware autocomplete, and
+  hover type tooltips with 1:1 API definitions matching `runtime/LuaPrelude.lua` (`Vec3` arithmetic
+  metamethods, `vec3` overloads, full `Behaviour` API, `require()` resolution across `Scripts/`).
+  Includes live wavy squiggles, gutter markers, `--!strict` toggle, `F8` next-issue navigation, and
+  strict-typed `.luau` Platformer templates.
+- **Enhanced Docking & Workspace Layouts**: custom draggable `DockTitleBar` with grip handle, 1:1
+  cross-monitor floating, live `DockDropOverlay` snap/tab/main-area previews (hold `Shift` to float
+  freely), double-click float/dock, right-click placement menu, `GroupedDragging`, top-aligned dock
+  tabs, and `View > Workspace Layout` presets (*Default*, *Luau Scripting*, *Level Design*).
+- **Visual Script & Material Graph UX**: right-click context menus now feature **Remove Link** and
+  **Delete (Del)** actions directly above an inline searchable node picker, wider `14px` clickable
+  wires with selection highlight, and panel-wide `Del`/`Backspace` deletion in both `.lgraph` and
+  `.lmgraph`.
+- **UI Editor Immediate Editing**: opens directly with an editable blank screen (`Untitled UI`) so
+  widgets, drag-and-drop, templates, and properties work immediately before saving; `Save` prompts
+  for a `.lui` filename on first save, and keyboard shortcuts no longer hijack text input fields.
+- **Phase 4 (Web & Standalone Player)**: Qt-free standalone player (`player/standalone`), WebGPU
+  context & WGSL shaders (`pbr.wgsl`, `sky.wgsl`, `tonemap.wgsl`), Emscripten toolchain support,
+  and Web export in `GameExporter`.
+- **Phase 5 (Quality) & Realistic Dirty Reflections**: `AssetSearch`, `MultiScene`, nested `Prefab`
+  overrides, CPU `Profiler`, visual regression `ImageDiff`, and realistic dirty/imperfection
+  reflections in `mesh.hlsl` and `ssr.hlsl`.
+
 ## 0.1.1 — 0.1.0 Release 2
 
 Second stable release in the 0.1 series, delivering major scripting, rendering, animation, terrain,

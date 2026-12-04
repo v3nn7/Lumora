@@ -642,6 +642,119 @@ TEST(CodeEditor, LuauTypeCheckerSquigglesAutocompleteAndStrictToggle) {
     EXPECT_EQ(*ty, "number");
 }
 
+TEST(CodeEditor, LuauDefinitionsMatchPreludeAndStrictTypecheck) {
+    editor::LuauAnalyzer analyzer;
+    ASSERT_TRUE(analyzer.definitionsLoaded()) << "kLumoraDefs must parse and typecheck cleanly";
+
+    auto errorCountOf = [&](const std::string& code) {
+        int errs = 0;
+        for (const auto& d : analyzer.analyze("Test.luau", code)) {
+            if (d.isError) ++errs;
+        }
+        return errs;
+    };
+
+    // 1. Valid strict script exercising Vec3 arithmetic, overloads, mouse, sound, image, UI, timers, nav, tr.
+    const std::string validStrict = R"luau(--!strict
+local function exercise(b: BehaviourBase)
+    local a: Vec3 = vec3()
+    local u: Vec3 = vec3(2)
+    local c: Vec3 = vec3(1, 2, 3)
+    local t1: Vec3 = vec3{ 1, 2, 3 }
+    local t2: Vec3 = vec3{ x = 1, y = 2, z = 3 }
+    local sum: Vec3 = a + c
+    local diff: Vec3 = sum - u
+    local neg: Vec3 = -diff
+    local scaled: Vec3 = neg * 2
+    local prod: Vec3 = scaled * t1
+    local quot: Vec3 = prod / 2
+    local vdiv: Vec3 = quot / t2
+    local _: number = vdiv:length()
+
+    b:drawImage("Content/UI/Heart.png", 10, 10, 32, 32, vec3(1, 1, 1), 0.8)
+    b:playSound()
+    b:playSound(1)
+    local _animOk: boolean = b:playAnimation("Run")
+    local _animDef: boolean = b:playAnimation()
+    local md: Vec3 = b:mouseDelta()
+    local mp: Vec3 = b:mousePosition()
+    local _mx: number = md.x + mp.y
+
+    local _open: boolean = b:uiOpen("Content/UI/Menu.lui")
+    local _clicked: boolean = b:uiClicked("Start")
+    local _changed: boolean = b:uiChanged("Volume")
+    local _val: number = b:uiValue("Volume")
+    b:setUiValue("Volume", 0.5)
+    b:setUiText("Title", "Hello")
+    b:setUiVisible("Card", true)
+    local _txt: string = b:uiText("Title")
+
+    local _act: boolean = b:action("Jump")
+    local _t1: number = b:after(1.0, function() end)
+    local _t2: number = b:every(0.5, function() end)
+    local _btn: boolean = b:button("Play", 10, 10)
+    local _sv, _sc = b:slider("Vol", 0.5, 0, 1, 10, 60)
+    local _path: { Vec3 } = b:findPath(a, c)
+    local _loc: string = b:tr("menu.play")
+    b:setPosition(c)
+end
+return exercise
+)luau";
+    const auto validDiags = analyzer.analyze("Valid.luau", validStrict);
+    for (const auto& d : validDiags) {
+        EXPECT_FALSE(d.isError) << "line " << d.line << ": [" << d.code << "] " << d.message;
+    }
+
+    // 2. Invalid strict calls that must be rejected so editor diagnostics match Play mode runtime.
+    EXPECT_GT(errorCountOf("--!strict\nengine.log(0, 'hi')\n"), 0) << "global engine is hidden at runtime";
+    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) return b:isUiOpen('x') end\n"), 0);
+    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) return b:actionDown('Jump') end\n"), 0);
+    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) return b:uiClicked('doc', 'btn') end\n"), 0);
+    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) b:playSound('hit.wav', 1.0) end\n"), 0);
+    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) b:drawImage('a.png', 0, 0, 10, 10, 0.5) end\n"), 0);
+    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) local ok: boolean = b:setPosition(vec3(1)) return ok end\n"), 0);
+    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) local x: number = b:mouseDelta() return x end\n"), 0);
+
+    // 3. Verify 1-to-1 parity between public Behaviour methods in runtime/LuaPrelude.lua and kLumoraDefs.
+    const std::filesystem::path preludePath = std::filesystem::path(__FILE__).parent_path().parent_path() / "runtime" / "LuaPrelude.lua";
+    std::ifstream in(preludePath);
+    ASSERT_TRUE(in.good()) << "could not open " << preludePath.string();
+    const std::string prelude((std::istreambuf_iterator<char>(in)), {});
+
+    std::set<std::string> preludeMethods;
+    {
+        static const QRegularExpression fnRe(QStringLiteral(R"(function\s+Behaviour:([A-Za-z_][A-Za-z0-9_]*)\s*\()"));
+        const QString src = QString::fromStdString(prelude);
+        for (auto it = fnRe.globalMatch(src); it.hasNext();) {
+            const std::string name = it.next().captured(1).toStdString();
+            if (!name.starts_with("_")) preludeMethods.insert(name);
+        }
+    }
+    ASSERT_FALSE(preludeMethods.empty());
+
+    std::set<std::string> declaredMethods;
+    {
+        const std::string defs(editor::LuauAnalyzer::definitionsSource());
+        const std::size_t start = defs.find("export type BehaviourBase = {");
+        ASSERT_NE(start, std::string::npos);
+        const std::size_t end = defs.find("\n}", start);
+        ASSERT_NE(end, std::string::npos);
+        const QString block = QString::fromStdString(defs.substr(start, end - start));
+        static const QRegularExpression declRe(QStringLiteral(R"(^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\(self:)"),
+                                               QRegularExpression::MultilineOption);
+        for (auto it = declRe.globalMatch(block); it.hasNext();) {
+            declaredMethods.insert(it.next().captured(1).toStdString());
+        }
+    }
+
+    for (const std::string& m : preludeMethods) {
+        EXPECT_TRUE(declaredMethods.contains(m)) << "Missing Behaviour method in kLumoraDefs: " << m;
+    }
+    for (const std::string& m : declaredMethods) {
+        EXPECT_TRUE(preludeMethods.contains(m)) << "Extra/stale Behaviour method in kLumoraDefs not in LuaPrelude.lua: " << m;
+    }
+}
+
 #include "editor/ScriptApiCatalog.hpp"
 
 #include <QAbstractItemView>

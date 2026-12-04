@@ -167,6 +167,7 @@ private:
     bool failed_ = false;
     bool vsync_ = true;
     bool updatePending_ = false;
+    bool frameInFlight_ = false;
     double frameIntervalMs_ = 0.0;
     QElapsedTimer diagTimer_;
     int diagRendered_ = 0;

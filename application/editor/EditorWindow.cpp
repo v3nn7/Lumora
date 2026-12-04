@@ -44,6 +44,7 @@
 #include "editor/SceneHierarchyPanel.hpp"
 #include "project/ProjectTemplates.hpp"
 #include "renderer/RenderContext.hpp"
+#include "renderer/RenderThread.hpp"
 #include "renderer/LightProbes.hpp"
 #include "renderer/ReflectionProbes.hpp"
 #include "renderer/Renderer.hpp"
@@ -606,6 +607,7 @@ void EditorWindow::updateDiscordActivity() {
 }
 
 EditorWindow::~EditorWindow() {
+    if (render::RenderThread* thread = app_.renderThread()) thread->forget(this);
     if (mcpServer_) mcpServer_->stop();
     // End any live session first: it references the scene, the context and the panel.
     collabSession_.reset();
@@ -1861,6 +1863,10 @@ QImage EditorWindow::renderPreview(const QString& path, int size) {
     render::RenderSettings settings;
     settings.assets = &assets_;
     settings.blockOnAssets = true;
+    settings.shadows = false;
+    settings.screenSpaceReflections = false;
+    settings.ambientOcclusion = false;
+    settings.temporalAntiAliasing = false;
     settings.bloom = false;
     const auto pixels = static_cast<std::uint32_t>(std::clamp(size, 16, 1024));
     auto image = renderer->capture(scene, view, {pixels, pixels}, settings);
@@ -1926,14 +1932,22 @@ int EditorWindow::reloadChangedIn(const QString& dir) {
         fileStamps_.insert(path, stamp);
         if (!changed) continue;
         const std::filesystem::path file = app::toPath(path);
-        // Not while a frame uses what the file gave (the render thread reads the library).
-        render::Renderer* frames = app_.renderer();
-        std::unique_lock<std::recursive_mutex> held;
-        if (frames != nullptr) held = frames->lock();
-        if (assets_.invalidateFile(file) > 0) {
-            if (frames != nullptr) frames->invalidateAssetFile(file);
-            log::info("Editor", "reloaded {}", project_.relativePath(file));
-            ++reloaded;
+        const QString suffix = f.suffix().toLower();
+        // Skip locking the render thread for non-GPU text/scene/script files.
+        const bool gpuAsset = suffix != QLatin1String("lscene") && suffix != QLatin1String("luau") &&
+                              suffix != QLatin1String("lua") && suffix != QLatin1String("json") &&
+                              suffix != QLatin1String("lumora") && suffix != QLatin1String("lgraph") &&
+                              suffix != QLatin1String("lui") && suffix != QLatin1String("ltimeline") &&
+                              suffix != QLatin1String("md") && suffix != QLatin1String("txt");
+        if (gpuAsset) {
+            render::Renderer* frames = app_.renderer();
+            std::unique_lock<std::recursive_mutex> held;
+            if (frames != nullptr) held = frames->lock();
+            if (assets_.invalidateFile(file) > 0) {
+                if (frames != nullptr) frames->invalidateAssetFile(file);
+                log::info("Editor", "reloaded {}", project_.relativePath(file));
+                ++reloaded;
+            }
         }
         thumbnails_->invalidate(path);
     }
@@ -2293,19 +2307,44 @@ bool EditorWindow::maybeSave() {
 void EditorWindow::saveThumbnail() {
     render::Renderer* renderer = app_.renderer();
     if (renderer == nullptr || !editScene_) return;
+    editScene_->updateWorldTransforms();
+    const CameraView view = client_->viewportCamera(16.0f / 9.0f);
+    const QString path = app::toQString(project_.thumbnailPath());
+    render::RenderSettings settings;
+    settings.assets = &assets_;
+    settings.blockOnAssets = true;  // thumbnails must show every model
+    settings.temporalAntiAliasing = false;
+
+    if (render::RenderThread* thread = app_.renderThread()) {
+        // Offload thumbnail capture and PNG encoding to the render thread so Ctrl+S never stalls the UI.
+        auto snap = std::make_shared<render::RenderSnapshot>();
+        snap->capture(*editScene_, view, settings);
+        thread->post(this, [renderer, snap = std::move(snap), path] {
+            try {
+                auto image = renderer->capture(snap->scene, snap->camera, {640, 360}, snap->settings);
+                if (!image) {
+                    log::warn("Editor", "thumbnail capture failed: {}", image.error().message);
+                    return;
+                }
+                const QImage qimg(image->rgba.data(), static_cast<int>(image->width), static_cast<int>(image->height),
+                                  QImage::Format_RGBA8888);
+                QDir().mkpath(QFileInfo(path).absolutePath());
+                if (!qimg.save(path, "PNG")) log::warn("Editor", "could not write {}", path.toStdString());
+            } catch (const std::exception& e) {
+                log::error("Editor", "thumbnail capture failed: {}", e.what());
+            }
+        });
+        return;
+    }
+
     try {
-        editScene_->updateWorldTransforms();
-        render::RenderSettings settings;
-        settings.assets = &assets_;
-        settings.blockOnAssets = true;  // thumbnails must show every model
-        auto image = renderer->capture(*editScene_, client_->viewportCamera(16.0f / 9.0f), {640, 360}, settings);
+        auto image = renderer->capture(*editScene_, view, {640, 360}, settings);
         if (!image) {
             log::warn("Editor", "thumbnail capture failed: {}", image.error().message);
             return;
         }
         const QImage qimg(image->rgba.data(), static_cast<int>(image->width), static_cast<int>(image->height),
                           QImage::Format_RGBA8888);
-        const QString path = app::toQString(project_.thumbnailPath());
         QDir().mkpath(QFileInfo(path).absolutePath());
         if (!qimg.save(path, "PNG")) log::warn("Editor", "could not write {}", path.toStdString());
     } catch (const std::exception& e) {

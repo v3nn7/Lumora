@@ -215,18 +215,17 @@ void VulkanViewport::setVsync(bool vsync) {
 }
 
 void VulkanViewport::scheduleNextFrame() {
-    if (updatePending_ || failed_) return;
+    if (updatePending_ || failed_ || !isExposed() || width() <= 0 || height() <= 0) return;
+    if (app_.renderThread() != nullptr && frameInFlight_) return;  // frameDone() schedules the next tick
     updatePending_ = true;
-    // We drive frames with our own precise timer instead of QWindow::requestUpdate(): on
-    // Wayland Qt ties update requests to frame callbacks of surfaces *it* commits, and a Vulkan
-    // surface is committed by the driver, so requests stall after the first frame.
-    // Presentation never blocks this (UI) thread, so with vsync we pace to the screen refresh
-    // rate ourselves; FIFO presents already throttle and uncapped mode runs flat out.
-    double waitMs = 0.0;
-    // With the render thread the UI paces itself: nothing it does waits for presentation.
+    // We drive frames with our own timer instead of QWindow::requestUpdate(): on Wayland Qt ties
+    // update requests to frame callbacks of surfaces *it* commits, and a Vulkan surface is committed
+    // by the driver, so requests stall after the first frame.
+    // Always leave at least 1 ms so the OS/Qt event loop never starves (prevents Windows "Not Responding").
+    double waitMs = 1.0;
     if (vsync_ && target_ && (app_.renderThread() != nullptr || !target_->presentBlocks())) {
         const double hz = screen() != nullptr && screen()->refreshRate() > 1.0 ? screen()->refreshRate() : 60.0;
-        waitMs = std::max(0.0, 1000.0 / hz - static_cast<double>(paceTimer_.nsecsElapsed()) * 1e-6);
+        waitMs = std::max(1.0, 1000.0 / hz - static_cast<double>(paceTimer_.nsecsElapsed()) * 1e-6);
     }
     QTimer::singleShot(static_cast<int>(waitMs), Qt::PreciseTimer, this, [this] {
         updatePending_ = false;
@@ -275,6 +274,7 @@ bool VulkanViewport::ensureTarget() {
 void VulkanViewport::releaseTarget() {
     if (!target_) return;
     if (render::RenderThread* thread = app_.renderThread()) thread->forget(this);  // its frame finishes first
+    frameInFlight_ = false;
     if (render::Renderer* renderer = app_.renderer()) {
         const auto held = renderer->lock();
         try {
@@ -333,7 +333,8 @@ void VulkanViewport::exposeEvent(QExposeEvent*) {
 }
 
 void VulkanViewport::renderFrame() {
-    if (failed_ || !isExposed()) return;  // exposeEvent restarts the loop
+    if (failed_ || !isExposed() || width() <= 0 || height() <= 0) return;  // exposeEvent restarts the loop
+    if (app_.renderThread() != nullptr && frameInFlight_) return;          // wait for previous snapshot to finish
     if (!ensureTarget()) {
         if (!failed_) scheduleNextFrame();
         return;
@@ -363,6 +364,7 @@ void VulkanViewport::renderFrame() {
         frame->capture(*scene, client_.viewportCamera(aspect), client_.viewportSettings());
         frame->extent = extent;
         frame->policy = policy();
+        frameInFlight_ = true;
         thread->post(this, [this, renderer = app_.renderer(), target = target_.get(), pool = snapshots_.get(),
                             frame = std::move(frame)]() mutable {
             // On the render thread. The target lives until forget(this) has returned.
@@ -383,7 +385,6 @@ void VulkanViewport::renderFrame() {
             QMetaObject::invokeMethod(
                 this, [this, result, error, deviceLost] { frameDone(result, error, deviceLost); }, Qt::QueuedConnection);
         });
-        if (vsync_) scheduleNextFrame();  // paced to the display; uncapped: when this frame is done
         return;
     }
 
@@ -422,6 +423,7 @@ void VulkanViewport::renderFrame() {
 }
 
 void VulkanViewport::frameDone(render::FrameResult result, const QString& error, bool deviceLost) {
+    frameInFlight_ = false;
     if (!error.isEmpty()) {
         fail(deviceLost ? QStringLiteral("The GPU device was lost (driver reset or hang). Rendering is stopped; save your "
                                          "work and restart Lumora.\n\n%1")
@@ -448,7 +450,7 @@ void VulkanViewport::frameDone(render::FrameResult result, const QString& error,
         presentTimer_.restart();
         emit frameRendered();
     }
-    if (!vsync_) scheduleNextFrame();
+    scheduleNextFrame();
 }
 
 QImage VulkanViewport::captureFrame(QSize pixels) {

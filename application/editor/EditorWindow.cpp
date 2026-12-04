@@ -22,10 +22,12 @@
 #include "editor/EditorViewportClient.hpp"
 #include "editor/EntityFactory.hpp"
 #include "editor/InspectorPanel.hpp"
+#include "editor/McpServer.hpp"
 #include "editor/QuickOpen.hpp"
 #include "editor/Thumbnails.hpp"
 #include "scene/Camera.hpp"
 
+#include <QBuffer>
 #include <QFileSystemWatcher>
 #include <QPointer>
 #include <QThreadPool>
@@ -64,6 +66,7 @@
 
 #include <QActionGroup>
 #include <QApplication>
+#include <QClipboard>
 #include <QProgressDialog>
 #include <QDesktopServices>
 #include <QCloseEvent>
@@ -453,6 +456,8 @@ QDockWidget* makeDock(EditorWindow* window, DockDropOverlay* overlay, const QStr
     dock->setObjectName(objectName);
     dock->setProperty("panelIcon", iconName);  // the tab's icon in the main area
     dock->setWidget(content);
+    dock->setMinimumWidth(180);
+    dock->setMinimumHeight(100);
     dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
                       QDockWidget::DockWidgetClosable);
     dock->setTitleBarWidget(new DockTitleBar(window, dock, overlay, iconName));
@@ -467,8 +472,9 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     client_->assets = &assets_;
     client_->projectRoot = project_.rootDir();
     setWindowIcon(app::theme::icon(QStringLiteral("logo")));
-    setDockOptions(QMainWindow::AllowTabbedDocks | QMainWindow::AllowNestedDocks |
-                   QMainWindow::AnimatedDocks | QMainWindow::GroupedDragging);
+    // Omit AnimatedDocks: animated dock geometry transitions smear native Vulkan/D3D12 child HWNDs
+    // and leave QMainWindow separator trails while dragging dock splitters on Windows.
+    setDockOptions(QMainWindow::AllowTabbedDocks | QMainWindow::AllowNestedDocks | QMainWindow::GroupedDragging);
     setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
@@ -544,6 +550,7 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     restoreLayout();
 
     connect(&ctx_, &EditorContext::dirtyChanged, this, &EditorWindow::updateTitle);
+    connect(&ctx_, &EditorContext::selectionChanged, this, &EditorWindow::updateRemoteMarkers);
 
     // Load the project's default scene (or start a fresh one if it is missing).
     const QString defaultScene = app::toQString(project_.defaultScenePath());
@@ -561,6 +568,7 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
                                                                                         : tr("Making a game");
         discord_->connectNow();
     }
+    initMcpServer();
     updatePlayState();
     updateSessionUi();
     log::info("Editor", "opened project '{}'", project_.name());
@@ -583,6 +591,7 @@ void EditorWindow::updateDiscordActivity() {
 }
 
 EditorWindow::~EditorWindow() {
+    if (mcpServer_) mcpServer_->stop();
     // End any live session first: it references the scene, the context and the panel.
     collabSession_.reset();
     collabClient_.reset();
@@ -722,13 +731,18 @@ void EditorWindow::buildActions() {
 void EditorWindow::buildCentral() {
     viewportFrame_ = new QFrame;
     viewportFrame_->setObjectName(QStringLiteral("viewportFrame"));
+    viewportFrame_->setAutoFillBackground(true);
+    viewportFrame_->setStyleSheet(QStringLiteral("#viewportFrame { background: #121316; }"));
     auto* frameLayout = new QVBoxLayout(viewportFrame_);
     frameLayout->setContentsMargins(2, 2, 2, 2);
     viewportStack_ = new QStackedWidget;
+    viewportStack_->setAutoFillBackground(true);
+    viewportStack_->setStyleSheet(QStringLiteral("background: #121316;"));
     frameLayout->addWidget(viewportStack_);
 
     viewport_ = new app::VulkanViewport(app_, *client_);
     QWidget* container = QWidget::createWindowContainer(viewport_);
+    container->setAutoFillBackground(true);
     container->setFocusPolicy(Qt::StrongFocus);
     container->setMinimumSize(320, 200);
     app::registerViewportContainer(container, viewport_);
@@ -791,6 +805,7 @@ void EditorWindow::onRenderFailed(const QString& message) {
 void EditorWindow::buildDocks() {
     auto* overlay = static_cast<DockDropOverlay*>(dockOverlay_);
     auto* hierarchyPanel = new SceneHierarchyPanel(ctx_);
+    hierarchy_ = hierarchyPanel;
     auto* hierarchy = makeDock(this, overlay, tr("Hierarchy"), QStringLiteral("dock.hierarchy"), QStringLiteral("hierarchy"), hierarchyPanel);
     hierarchyDock_ = hierarchy;
     connect(hierarchyPanel, &SceneHierarchyPanel::filesDropped, this, [this](Uuid target, const QStringList& files) {
@@ -821,6 +836,7 @@ void EditorWindow::buildDocks() {
         if (simulation_ && simulation_->reloadUi(app::toPath(file))) {
             statusBar()->showMessage(tr("Reloaded UI: %1").arg(QFileInfo(file).fileName()), 3000);
         }
+        broadcastProjectFile(file);
     });
     uiEditorDock_ = makeDock(this, overlay, tr("UI Editor"), QStringLiteral("dock.uiEditor"), QStringLiteral("ui"), uiEditor_);
     inspector_ = new InspectorPanel(ctx_, [this](QWidget* parent, const FieldDesc& field) -> std::optional<std::string> {
@@ -852,6 +868,8 @@ void EditorWindow::buildDocks() {
                  });
     inspector_->setProject(&assets_, app::toQString(project_.rootDir()));
     inspector_->setMaterialPreview([this](const QString& file, int size) { return renderPreview(file, size); });
+    connect(inspector_, &InspectorPanel::materialEdited, this,
+            [this](const QString& relKey) { broadcastProjectFile(relKey); });
     auto* inspector = makeDock(this, overlay, tr("Inspector"), QStringLiteral("dock.inspector"), QStringLiteral("settings"), inspector_);
     inspectorDock_ = inspector;
     auto* content = new ContentBrowserPanel(app::toQString(project_.rootDir()));
@@ -868,6 +886,26 @@ void EditorWindow::buildDocks() {
     code_->setProjectRoot(app::toQString(project_.rootDir()));
     codeDock_ = makeDock(this, overlay, tr("Code"), QStringLiteral("dock.code"), QStringLiteral("code"), code_);
     connect(code_, &CodeEditorPanel::placementToggled, this, [this] { setCodeInMainArea(!codeInMainArea()); });
+    connect(code_, &CodeEditorPanel::localCodePresenceChanged, this,
+            [this](const QString& relPath, int line, int col, int anchorLine, int anchorCol, bool hasMouse,
+                   int mouseLine, int mouseCol, bool typing) {
+                if (!collabClient_) return;
+                collab::CodePresence p;
+                p.file = relPath;
+                p.line = line;
+                p.col = col;
+                p.anchorLine = anchorLine;
+                p.anchorCol = anchorCol;
+                p.hasMouse = hasMouse;
+                p.mouseLine = mouseLine;
+                p.mouseCol = mouseCol;
+                p.typing = typing;
+                collabClient_->sendCodePresence(p);
+            });
+    connect(code_, &CodeEditorPanel::localCodeEdited, this,
+            [this](const QString& relPath, const QString& content, bool saved) {
+                if (collabClient_) collabClient_->sendCodeEdit(relPath, content, saved);
+            });
     profiler_ = new ProfilerPanel(app_.renderContext(), [this]() -> const render::FrameStats* {
         render::Renderer* r = app_.renderer();
         if (r == nullptr) return nullptr;
@@ -906,6 +944,7 @@ void EditorWindow::buildDocks() {
     timelineDock_ = makeDock(this, overlay, tr("Timeline"), QStringLiteral("dock.timeline"), QStringLiteral("animation"), timeline_);
     graph_ = new GraphEditorPanel(app::toQString(project_.rootDir()));
     graphDock_ = makeDock(this, overlay, tr("Visual Script"), QStringLiteral("dock.graph"), QStringLiteral("hierarchy"), graph_);
+    connect(graph_, &GraphEditorPanel::graphSaved, this, [this](const QString& file) { broadcastProjectFile(file); });
     materialGraph_ = new GraphEditorPanel(app::toQString(project_.rootDir()), GraphKind::Material);
     materialGraphDock_ = makeDock(this, overlay, tr("Material Graph"), QStringLiteral("dock.materialGraph"), QStringLiteral("sphere"), materialGraph_);
     materialGraph_->setMaterialPreview([this](const QString& file, int size) { return renderPreview(file, size); });
@@ -913,6 +952,7 @@ void EditorWindow::buildDocks() {
         // Every object using it picks it up now, not at the next file check.
         assets_.reloadMaterial(project_.relativePath(std::filesystem::absolute(app::toPath(file))));
         if (thumbnails_ != nullptr) thumbnails_->invalidate(file);
+        broadcastProjectFile(file);
     });
     addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
     tabifyDockWidget(contentDock, timelineDock_);
@@ -939,6 +979,7 @@ void EditorWindow::buildDocks() {
     connect(collabPanel_, &collab::CollabPanel::hostRequested, this, &EditorWindow::hostSession);
     connect(collabPanel_, &collab::CollabPanel::joinRequested, joinSession_, &QAction::trigger);
     connect(collabPanel_, &collab::CollabPanel::leaveRequested, leaveSession_, &QAction::trigger);
+    connect(collabPanel_, &collab::CollabPanel::followParticipantRequested, this, &EditorWindow::followParticipant);
 
     connect(content, &ContentBrowserPanel::openSceneRequested, this, [this](const QString& path) { openScene(path); });
     connect(content, &ContentBrowserPanel::addModelRequested, this, [this](const QString& path) { addModelToScene(path); });
@@ -1120,6 +1161,33 @@ void EditorWindow::buildMenus() {
     collaborate->addSeparator();
     collaborate->addAction(collabDock_->toggleViewAction());
 
+    QMenu* aiMenu = menuBar()->addMenu(tr("&AI"));
+    mcpToggle_ = aiMenu->addAction(app::theme::icon(QStringLiteral("sparkle")), tr("Enable MCP Server"));
+    mcpToggle_->setCheckable(true);
+    connect(mcpToggle_, &QAction::triggered, this, [this](bool on) {
+        QSettings s;
+        s.setValue(QStringLiteral("mcp/enabled"), on);
+        if (!mcpServer_) return;
+        if (on) {
+            const auto savedPort = static_cast<std::uint16_t>(
+                std::clamp(s.value(QStringLiteral("mcp/port"), static_cast<int>(McpServer::kDefaultPort)).toInt(), 1024, 65535));
+            if (!mcpServer_->start(savedPort, true)) {
+                statusBar()->showMessage(tr("MCP server failed to start: %1").arg(mcpServer_->lastError()), 6000);
+            } else {
+                statusBar()->showMessage(tr("MCP server listening on %1").arg(mcpServer_->endpointUrl()), 4000);
+            }
+        } else {
+            mcpServer_->stop();
+            statusBar()->showMessage(tr("MCP server stopped"), 3000);
+        }
+        updateMcpUi();
+    });
+    aiMenu->addAction(tr("Configure MCP Port…"), this, &EditorWindow::configureMcpPort);
+    aiMenu->addAction(tr("Copy MCP Client Config JSON"), this, &EditorWindow::copyMcpConfig);
+    aiMenu->addSeparator();
+    mcpEndpointAction_ = aiMenu->addAction(tr("MCP: Stopped"));
+    mcpEndpointAction_->setEnabled(false);
+
     QMenu* help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("Viewport Controls"), this, &EditorWindow::showControls);
     help->addAction(tr("About Lumora"), this, [this] {
@@ -1217,6 +1285,12 @@ void EditorWindow::buildStatusBar() {
                                                 "padding: 1px 8px; color: #7be0a0; margin: 2px 3px; font-weight: 600;"));
     statusCollab_->hide();
     statusBar()->insertPermanentWidget(0, statusCollab_);
+    statusMcp_ = new QLabel;
+    statusMcp_->setObjectName(QStringLiteral("statusMcp"));
+    statusMcp_->setStyleSheet(QStringLiteral("background: #192438; border: 1px solid #2b446c; border-radius: 4px;"
+                                             "padding: 1px 8px; color: #8cb8ff; margin: 2px 3px; font-weight: 600;"));
+    statusMcp_->hide();
+    statusBar()->insertPermanentWidget(1, statusMcp_);
     statusScene_->setContentsMargins(6, 0, 0, 0);
     statusBar()->addWidget(statusScene_);
     if (render::RenderContext* rc = app_.renderContext()) {
@@ -2389,8 +2463,31 @@ void EditorWindow::beginSession(bool hosting, const QString& publicAddress, cons
     connect(collabSession_.get(), &collab::CollabSession::resyncing, this,
             [this] { statusBar()->showMessage(tr("Re-syncing the scene with the host…"), 3000); });
     connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateRemoteMarkers);
+    connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateRemoteCodePresence);
     connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateSessionUi);
     connect(client, &collab::CollabClient::presenceChanged, this, &EditorWindow::updateRemoteMarkers);
+    connect(client, &collab::CollabClient::codePresenceChanged, this, &EditorWindow::updateRemoteCodePresence);
+    connect(client, &collab::CollabClient::codeEditReceived, this,
+            [this](int, const QString& relPath, const QString& content, bool saved) {
+                if (code_ != nullptr) code_->applyRemoteCodeEdit(relPath, content, saved);
+                if (!saved) return;
+                const QString abs = QDir(app::toQString(project_.rootDir())).filePath(relPath);
+                if (relPath.endsWith(QLatin1String(".lmat"), Qt::CaseInsensitive) ||
+                    relPath.endsWith(QLatin1String(".lmgraph"), Qt::CaseInsensitive)) {
+                    assets_.reloadMaterial(relPath.toStdString());
+                    if (thumbnails_ != nullptr) thumbnails_->invalidate(abs);
+                    if (inspector_ != nullptr && !inspector_->shownAsset().isEmpty() &&
+                        QFileInfo(inspector_->shownAsset()) == QFileInfo(abs)) {
+                        inspector_->showAsset(abs);
+                    }
+                } else if (relPath.endsWith(QLatin1String(".lui"), Qt::CaseInsensitive)) {
+                    if (simulation_ != nullptr) simulation_->reloadUi(app::toPath(abs));
+                }
+            });
+    connect(&ctx_, &EditorContext::structureChanged, collabSession_.get(),
+            [s = collabSession_.get()] { s->notifyLocalEdit(); });
+    connect(&ctx_, &EditorContext::valuesChanged, collabSession_.get(),
+            [s = collabSession_.get()](QObject*) { s->notifyLocalEdit(); });
     connect(client, &collab::CollabClient::left, this, [this](const QString& reason) { leaveSession(reason); });
 
     collabSession_->begin(scene, seq);
@@ -2416,6 +2513,9 @@ void EditorWindow::leaveSession(const QString& note) {
     retireClient();
     collabServer_.reset();
     client_->remoteMarkers.clear();
+    if (inspector_ != nullptr) inspector_->setRemoteCollaborators({});
+    if (hierarchy_ != nullptr) hierarchy_->setRemoteSelections({});
+    if (code_ != nullptr) code_->setRemoteCodePresence({});
     if (collabPanel_) collabPanel_->detach(note);
     if (!note.isEmpty()) statusBar()->showMessage(note, 6000);
     updateSessionUi();
@@ -2442,17 +2542,185 @@ void EditorWindow::updateSessionUi() {
 
 void EditorWindow::updateRemoteMarkers() {
     client_->remoteMarkers.clear();
+    QStringList onSameSelection;
+    std::unordered_map<Uuid, std::vector<std::pair<QString, QColor>>> byEntity;
+    const Uuid localSel = ctx_.selectedUuid();
+    if (collabClient_) {
+        for (const auto& [id, p] : collabClient_->participants()) {
+            if (id == collabClient_->id()) continue;
+            EditorViewportClient::RemoteMarker marker;
+            marker.position = p.position;
+            marker.forward = p.forward;
+            marker.hasPose = p.hasPose;
+            marker.color = glm::vec4(static_cast<float>(p.color.redF()), static_cast<float>(p.color.greenF()),
+                                     static_cast<float>(p.color.blueF()), 1.0f);
+            if (auto uuid = Uuid::parse(p.selection.toStdString())) {
+                marker.selection = *uuid;
+                byEntity[*uuid].emplace_back(p.name, p.color);
+                if (localSel.isValid() && *uuid == localSel) onSameSelection << p.name;
+            }
+            client_->remoteMarkers.push_back(marker);
+        }
+    }
+    if (inspector_ != nullptr) inspector_->setRemoteCollaborators(onSameSelection);
+    if (hierarchy_ != nullptr) hierarchy_->setRemoteSelections(byEntity);
+}
+
+void EditorWindow::updateRemoteCodePresence() {
+    if (code_ == nullptr) return;
+    std::vector<RemoteCodeCursor> cursors;
+    if (collabClient_) {
+        for (const auto& [id, p] : collabClient_->participants()) {
+            if (id == collabClient_->id() || p.code.file.isEmpty()) continue;
+            RemoteCodeCursor rc;
+            rc.id = id;
+            rc.name = p.name;
+            rc.color = p.color;
+            rc.file = p.code.file;
+            rc.line = p.code.line;
+            rc.col = p.code.col;
+            rc.anchorLine = p.code.anchorLine;
+            rc.anchorCol = p.code.anchorCol;
+            rc.hasMouse = p.code.hasMouse;
+            rc.mouseLine = p.code.mouseLine;
+            rc.mouseCol = p.code.mouseCol;
+            rc.typing = p.code.typing;
+            cursors.push_back(std::move(rc));
+        }
+    }
+    code_->setRemoteCodePresence(cursors);
+}
+
+void EditorWindow::broadcastProjectFile(const QString& file) {
+    if (!collabClient_ || file.isEmpty()) return;
+    std::filesystem::path abs = app::toPath(file);
+    if (abs.is_relative()) abs = project_.rootDir() / abs;
+    std::string rel = project_.relativePath(std::filesystem::absolute(abs));
+    std::ranges::replace(rel, '\\', '/');
+    if (rel.empty() || rel.starts_with("..")) return;
+    QFile f(app::toQString(abs));
+    if (!f.open(QIODevice::ReadOnly)) return;
+    collabClient_->sendCodeEdit(QString::fromStdString(rel), QString::fromUtf8(f.readAll()), true);
+}
+
+void EditorWindow::followParticipant(int participantId) {
     if (!collabClient_) return;
-    for (const auto& [id, p] : collabClient_->participants()) {
-        if (id == collabClient_->id()) continue;
-        EditorViewportClient::RemoteMarker marker;
-        marker.position = p.position;
-        marker.forward = p.forward;
-        marker.hasPose = p.hasPose;
-        marker.color = glm::vec4(static_cast<float>(p.color.redF()), static_cast<float>(p.color.greenF()),
-                                 static_cast<float>(p.color.blueF()), 1.0f);
-        if (auto uuid = Uuid::parse(p.selection.toStdString())) marker.selection = *uuid;
-        client_->remoteMarkers.push_back(marker);
+    const auto& people = collabClient_->participants();
+    const auto it = people.find(participantId);
+    if (it == people.end()) return;
+    const collab::Participant& p = it->second;
+    if (!p.code.file.isEmpty()) {
+        const QString abs = QDir(app::toQString(project_.rootDir())).filePath(p.code.file);
+        if (QFileInfo::exists(abs)) {
+            openCode(abs, p.code.line);
+            statusBar()->showMessage(tr("Jumped to %1 in %2:%3").arg(p.name, QFileInfo(abs).fileName()).arg(p.code.line),
+                                     3500);
+            return;
+        }
+    }
+    if (p.hasPose) {
+        client_->camera().setPosition(p.position);
+        client_->camera().lookAt(p.position + p.forward);
+        showScene();
+        statusBar()->showMessage(tr("Jumped to %1's camera").arg(p.name), 3000);
+    }
+}
+
+void EditorWindow::initMcpServer() {
+    McpServer::Callbacks cb;
+    cb.projectName = [this] { return QString::fromStdString(project_.name()); };
+    cb.projectRoot = [this] { return project_.rootDir(); };
+    cb.scenePath = [this] { return scenePath_; };
+    cb.isPlaying = [this] { return isPlaying(); };
+    cb.isPaused = [this] { return isPaused(); };
+    cb.inCollabSession = [this] { return inSession(); };
+    cb.saveScene = [this] { return saveScene(); };
+    cb.play = [this] { play(); };
+    cb.togglePause = [this] { togglePause(); };
+    cb.stop = [this] { stop(); };
+    cb.captureViewportPng = [this](int width, int height) -> QByteArray {
+        render::Renderer* renderer = app_.renderer();
+        if (renderer == nullptr || !editScene_) return {};
+        std::unique_lock<std::recursive_mutex> held = renderer->lock();
+        editScene_->updateWorldTransforms();
+        render::RenderSettings settings;
+        settings.assets = &assets_;
+        settings.blockOnAssets = true;
+        settings.temporalAntiAliasing = false;
+        const float aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 16.0f / 9.0f;
+        auto image = renderer->capture(*editScene_, client_->camera().view(aspect),
+                                       {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)}, settings);
+        if (!image) {
+            log::warn("MCP", "capture_viewport failed: {}", image.error().message);
+            return {};
+        }
+        const QImage qimg(image->rgba.data(), static_cast<int>(image->width), static_cast<int>(image->height),
+                          QImage::Format_RGBA8888);
+        QByteArray bytes;
+        QBuffer buf(&bytes);
+        if (buf.open(QIODevice::WriteOnly)) qimg.save(&buf, "PNG");
+        return bytes;
+    };
+    cb.logBridge = &app_.logBridge();
+    mcpServer_ = std::make_unique<McpServer>(ctx_, std::move(cb), this);
+    connect(mcpServer_.get(), &McpServer::stateChanged, this, [this](bool, quint16) { updateMcpUi(); });
+
+    QSettings s;
+    const bool enabled = s.value(QStringLiteral("mcp/enabled"), true).toBool();
+    const auto savedPort = static_cast<std::uint16_t>(
+        std::clamp(s.value(QStringLiteral("mcp/port"), static_cast<int>(McpServer::kDefaultPort)).toInt(), 1024, 65535));
+    if (enabled) mcpServer_->start(savedPort, true);
+    updateMcpUi();
+}
+
+void EditorWindow::configureMcpPort() {
+    if (!mcpServer_) return;
+    QSettings s;
+    const int current = mcpServer_->isRunning()
+                            ? static_cast<int>(mcpServer_->port())
+                            : std::clamp(s.value(QStringLiteral("mcp/port"), static_cast<int>(McpServer::kDefaultPort)).toInt(),
+                                         1024, 65535);
+    bool ok = false;
+    const int chosen = QInputDialog::getInt(this, tr("MCP Server Port"),
+                                            tr("Localhost TCP port for AI agent connections (127.0.0.1):"), current, 1024,
+                                            65535, 1, &ok);
+    if (!ok) return;
+    s.setValue(QStringLiteral("mcp/port"), chosen);
+    s.setValue(QStringLiteral("mcp/enabled"), true);
+    if (mcpServer_->start(static_cast<std::uint16_t>(chosen), false)) {
+        statusBar()->showMessage(tr("MCP server listening on %1").arg(mcpServer_->endpointUrl()), 4000);
+    } else {
+        QMessageBox::warning(this, tr("MCP Server"),
+                             tr("Could not bind 127.0.0.1:%1: %2").arg(chosen).arg(mcpServer_->lastError()));
+    }
+    updateMcpUi();
+}
+
+void EditorWindow::copyMcpConfig() {
+    if (!mcpServer_) return;
+    const QString cfg = mcpServer_->clientConfigJson();
+    if (QClipboard* cb = QApplication::clipboard()) cb->setText(cfg);
+    statusBar()->showMessage(tr("Copied MCP config (%1) to clipboard").arg(mcpServer_->endpointUrl()), 5000);
+}
+
+void EditorWindow::updateMcpUi() {
+    const bool running = mcpServer_ && mcpServer_->isRunning();
+    if (mcpToggle_ != nullptr) {
+        const QSignalBlocker block(mcpToggle_);
+        mcpToggle_->setChecked(running);
+    }
+    if (mcpEndpointAction_ != nullptr) {
+        mcpEndpointAction_->setText(running ? tr("Endpoint: %1").arg(mcpServer_->endpointUrl()) : tr("MCP: Stopped"));
+    }
+    if (statusMcp_ != nullptr) {
+        if (running) {
+            statusMcp_->setText(tr("MCP :%1").arg(mcpServer_->port()));
+            statusMcp_->setToolTip(tr("AI MCP server listening at %1\nUse AI > Copy MCP Client Config JSON to connect")
+                                       .arg(mcpServer_->endpointUrl()));
+            statusMcp_->show();
+        } else {
+            statusMcp_->hide();
+        }
     }
 }
 
@@ -2475,6 +2743,13 @@ void EditorWindow::newLuaScript() {
         return;
     }
     log::info("Script", "created {}", file.toStdString());
+    if (collabClient_) {
+        if (auto text = fs::readTextFile(app::toPath(file))) {
+            std::string rel = project_.relativePath(std::filesystem::absolute(app::toPath(file)));
+            std::ranges::replace(rel, '\\', '/');
+            collabClient_->sendCodeEdit(QString::fromStdString(rel), QString::fromStdString(*text), true);
+        }
+    }
     openCode(file);
 }
 

@@ -296,6 +296,10 @@ bool VulkanViewport::event(QEvent* e) {
         case QEvent::Leave:
             updateEngagement(false, clickFocus_);
             break;
+        case QEvent::Resize:
+            if (inputContainer_ != nullptr) inputContainer_->update();
+            scheduleNextFrame();
+            break;
         case QEvent::UpdateRequest:
             scheduleNextFrame();
             return true;

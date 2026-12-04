@@ -61,6 +61,8 @@ void FrameTimeGraph::paintEvent(QPaintEvent*) {
 
 ProfilerPanel::ProfilerPanel(render::RenderContext* context, StatsProvider stats, QWidget* parent)
     : QWidget(parent), context_(context), stats_(std::move(stats)) {
+    setMinimumWidth(180);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(8);

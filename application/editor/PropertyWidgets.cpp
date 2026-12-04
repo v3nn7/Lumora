@@ -15,6 +15,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -39,8 +40,19 @@ int decimalsFor(float step) {
     return std::clamp(static_cast<int>(std::ceil(-std::log10(step))) + 1, 2, 4);
 }
 
+class CompactDoubleSpinBox final : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+    [[nodiscard]] QSize minimumSizeHint() const override {
+        return {42, QDoubleSpinBox::minimumSizeHint().height()};
+    }
+    [[nodiscard]] QSize sizeHint() const override {
+        return {64, QDoubleSpinBox::sizeHint().height()};
+    }
+};
+
 QDoubleSpinBox* makeSpin(const FieldDesc& d) {
-    auto* spin = new QDoubleSpinBox;
+    auto* spin = new CompactDoubleSpinBox;
     const double min = d.min <= std::numeric_limits<float>::lowest() / 2 ? -1e9 : d.min;
     const double max = d.max >= std::numeric_limits<float>::max() / 2 ? 1e9 : d.max;
     spin->setRange(min, max);
@@ -49,12 +61,15 @@ QDoubleSpinBox* makeSpin(const FieldDesc& d) {
     spin->setButtonSymbols(QAbstractSpinBox::NoButtons);
     spin->setKeyboardTracking(false);
     spin->setAccelerated(true);
-    spin->setMinimumWidth(48);
-    spin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    spin->setMinimumWidth(42);
+    spin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     return spin;
 }
 
-bool editing(const QWidget* w) { return w->hasFocus() || w->isAncestorOf(QApplication::focusWidget()); }
+bool editing(const QWidget* w) {
+    return w->hasFocus() || w->isAncestorOf(QApplication::focusWidget()) ||
+           w->property("lumoraScrubbing").toBool() || w->property("lumoraSliderDown").toBool();
+}
 
 } // namespace
 
@@ -68,6 +83,7 @@ void ScrubLabel::mousePressEvent(QMouseEvent* e) {
     if (e->button() == Qt::LeftButton) {
         dragging_ = true;
         last_ = e->globalPosition();
+        if (target_ != nullptr) target_->setProperty("lumoraScrubbing", true);
     }
 }
 
@@ -79,7 +95,10 @@ void ScrubLabel::mouseMoveEvent(QMouseEvent* e) {
     target_->setValue(target_->value() + dx * target_->singleStep() * scale);
 }
 
-void ScrubLabel::mouseReleaseEvent(QMouseEvent*) { dragging_ = false; }
+void ScrubLabel::mouseReleaseEvent(QMouseEvent*) {
+    dragging_ = false;
+    if (target_ != nullptr) target_->setProperty("lumoraScrubbing", false);
+}
 
 ColorButton::ColorButton(QWidget* parent) : QPushButton(parent) {
     setFixedHeight(24);
@@ -110,15 +129,21 @@ void ColorButton::paintEvent(QPaintEvent*) {
 
 void ColorButton::pick() {
     const QColor original = color_;
+    picking_ = true;
+    QPointer<ColorButton> self(this);
     QColorDialog dialog(color_, window());
     dialog.setOption(QColorDialog::DontUseNativeDialog);
-    connect(&dialog, &QColorDialog::currentColorChanged, this, [this](const QColor& c) {
-        setColor(c);
-        emit colorEdited(c);
+    connect(&dialog, &QColorDialog::currentColorChanged, this, [self](const QColor& c) {
+        if (!self) return;
+        self->setColor(c);
+        emit self->colorEdited(c);
     });
-    if (dialog.exec() != QDialog::Accepted) {
-        setColor(original);
-        emit colorEdited(original);
+    const int accepted = dialog.exec();
+    if (!self) return;
+    self->picking_ = false;
+    if (accepted != QDialog::Accepted) {
+        self->setColor(original);
+        emit self->colorEdited(original);
     }
 }
 
@@ -169,6 +194,12 @@ Section::Section(const QString& title, const QIcon& icon, bool removable, QWidge
     });
 }
 
+bool Section::isExpanded() const noexcept { return header_ != nullptr && header_->isChecked(); }
+
+void Section::setExpanded(bool open) {
+    if (header_ != nullptr) header_->setChecked(open);
+}
+
 QWidget* createFieldEditor(const FieldDesc& d, FieldGetter get, FieldSetter set, std::vector<Refresher>& refreshers,
                            const AssetPicker& pickAsset) {
     switch (d.kind) {
@@ -184,6 +215,8 @@ QWidget* createFieldEditor(const FieldDesc& d, FieldGetter get, FieldSetter set,
         }
         case FieldKind::Enum: {
             auto* combo = new QComboBox;
+            combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            combo->setMinimumWidth(48);
             for (const auto& label : d.enumLabels) combo->addItem(QString::fromStdString(label));
             combo->setCurrentIndex(std::get<int>(get()));
             QObject::connect(combo, &QComboBox::currentIndexChanged, combo, [set](int i) { set(FieldValue(i)); });
@@ -221,6 +254,10 @@ QWidget* createFieldEditor(const FieldDesc& d, FieldGetter get, FieldSetter set,
                 slider->setRange(0, 1000);
                 auto toSlider = [d](double v) { return static_cast<int>((v - d.min) / (d.max - d.min) * 1000.0); };
                 slider->setValue(toSlider(spin->value()));
+                QObject::connect(slider, &QSlider::sliderPressed, spin,
+                                 [spin] { spin->setProperty("lumoraSliderDown", true); });
+                QObject::connect(slider, &QSlider::sliderReleased, spin,
+                                 [spin] { spin->setProperty("lumoraSliderDown", false); });
                 QObject::connect(slider, &QSlider::valueChanged, spin,
                                  [spin, d](int v) { spin->setValue(d.min + (d.max - d.min) * v / 1000.0); });
                 QObject::connect(spin, &QDoubleSpinBox::valueChanged, slider, [slider, toSlider](double v) {
@@ -228,7 +265,7 @@ QWidget* createFieldEditor(const FieldDesc& d, FieldGetter get, FieldSetter set,
                     slider->setValue(toSlider(v));
                 });
                 refreshers.push_back([slider, spin, toSlider] {
-                    if (slider->isSliderDown()) return;
+                    if (slider->isSliderDown() || editing(spin)) return;
                     const QSignalBlocker block(slider);
                     slider->setValue(toSlider(spin->value()));
                 });
@@ -280,7 +317,10 @@ QWidget* createFieldEditor(const FieldDesc& d, FieldGetter get, FieldSetter set,
             button->setColor(toQColor(std::get<glm::vec3>(get())));
             QObject::connect(button, &ColorButton::colorEdited, button,
                              [set](const QColor& c) { set(FieldValue(fromQColor(c))); });
-            refreshers.push_back([button, get] { button->setColor(toQColor(std::get<glm::vec3>(get()))); });
+            refreshers.push_back([button, get] {
+                if (button->isPicking()) return;
+                button->setColor(toQColor(std::get<glm::vec3>(get())));
+            });
             return button;
         }
         case FieldKind::Asset: {
@@ -290,6 +330,8 @@ QWidget* createFieldEditor(const FieldDesc& d, FieldGetter get, FieldSetter set,
             layout->setSpacing(4);
             auto* label = new QLineEdit;
             label->setReadOnly(true);
+            label->setMinimumWidth(40);
+            label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             label->setPlaceholderText(d.id == "meshAsset" ? QObject::tr("None (built-in mesh)") : QObject::tr("None"));
             auto show = [label, get] {
                 const QString value = QString::fromStdString(std::get<std::string>(get()));
@@ -316,6 +358,8 @@ QWidget* createFieldEditor(const FieldDesc& d, FieldGetter get, FieldSetter set,
         }
         case FieldKind::String: {
             auto* edit = new QLineEdit(QString::fromStdString(std::get<std::string>(get())));
+            edit->setMinimumWidth(48);
+            edit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             QObject::connect(edit, &QLineEdit::editingFinished, edit,
                              [edit, set] { set(FieldValue(edit->text().toStdString())); });
             refreshers.push_back([edit, get] {

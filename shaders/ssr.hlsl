@@ -83,6 +83,11 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     const bool jitter = (gPush.flags & 1u) != 0u;
     const float frame = gPush.param3;
     float3 R = reflect(-V, N);
+    // Dead-on camera-facing reflections have cameraFade == 0 anyway; skip the 64-step march.
+    if (!jitter && dot(R, V) >= 0.98) {
+        gOut[p] = 0.0;
+        return;
+    }
     float startOffset = 0.5;
     if (jitter && roughness > 0.04) {
         float2 xi = float2(interleavedGradientNoise(float2(p) + frame * 5.588238),
@@ -107,13 +112,18 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     }
 
     // The ray in clip space, from just off the surface to `maxDistance` (clipped at the near plane).
-    const float3 origin = position + N * (0.01 + 0.002 * distance(camera, position));
+    const float camDist = distance(camera, position);
+    const float3 origin = position + N * (0.015 + 0.0025 * camDist);
+    const float near = max(gFrame.depthOfField.w, 1e-4);
     float4 c0 = mul(gFrame.viewProjection, float4(origin, 1.0));
     float4 c1 = mul(gFrame.viewProjection, float4(origin + R * gPush.param1, 1.0));
-    const float near = c0.z;  // reverse-Z infinite: clip z is the near distance everywhere
+    if (c0.w <= near) {
+        gOut[p] = 0.0;
+        return;
+    }
     if (c1.w < near * 1.01) {
-        float t = (c0.w - near * 1.01) / max(c0.w - c1.w, 1e-6);
-        c1 = lerp(c0, c1, t);
+        float tClip = (c0.w - near * 1.01) / max(c0.w - c1.w, 1e-6);
+        c1 = lerp(c0, c1, saturate(tClip));
     }
     const float2 s0 = c0.xy / c0.w;
     float2 s1 = c1.xy / c1.w;
@@ -123,31 +133,50 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     {
         float2 delta = s1 - s0;
         float scale = 1.0;
-        if (s1.x > 1.0) scale = min(scale, (1.0 - s0.x) / delta.x);
-        if (s1.x < -1.0) scale = min(scale, (-1.0 - s0.x) / delta.x);
-        if (s1.y > 1.0) scale = min(scale, (1.0 - s0.y) / delta.y);
-        if (s1.y < -1.0) scale = min(scale, (-1.0 - s0.y) / delta.y);
+        if (s1.x > 1.0 && delta.x > 1e-6) scale = min(scale, (1.0 - s0.x) / delta.x);
+        if (s1.x < -1.0 && delta.x < -1e-6) scale = min(scale, (-1.0 - s0.x) / delta.x);
+        if (s1.y > 1.0 && delta.y > 1e-6) scale = min(scale, (1.0 - s0.y) / delta.y);
+        if (s1.y < -1.0 && delta.y < -1e-6) scale = min(scale, (-1.0 - s0.y) / delta.y);
         scale = saturate(scale);
         s1 = s0 + delta * scale;
         k1 = lerp(k0, k1, scale);
     }
 
+    const float2 p0Px = (s0 * 0.5 + 0.5) * gFrame.viewportSize.xy;
+    const float2 p1Px = (s1 * 0.5 + 0.5) * gFrame.viewportSize.xy;
+    const float rayPixels = length(p1Px - p0Px);
+    if (rayPixels < 1.5) {
+        gOut[p] = 0.0;
+        return;
+    }
+    // Leave the originating pixel before testing depth so close-up surfaces never self-intersect.
+    const float minT = min(1.5 / rayPixels, 0.25);
+
     float hitT = -1.0;
-    float previousT = 0.0;
+    float previousT = minT;
+    float prevRayDepth = 1.0 / lerp(k0, k1, minT);
+    bool prevInFront = true;
     [loop] for (int i = 0; i <= kSteps; ++i) {
-        float t = min((float(i) + startOffset) / float(kSteps), 1.0);  // the last step tests the end
+        float t = lerp(minT, 1.0, min((float(i) + startOffset) / float(kSteps), 1.0));
         float2 s = lerp(s0, s1, t);
         float rayDepth = 1.0 / lerp(k0, k1, t);
-        // The segment ends at the screen edge, so only the end can land a pixel outside.
         int2 q = clamp(int2((s * 0.5 + 0.5) * gFrame.viewportSize.xy), int2(0, 0), size - 1);
-        float sceneDepth = viewDepth(depthTex.Load(int3(q, 0)).r, near);
-        float stepDepth = abs(rayDepth - 1.0 / lerp(k0, k1, max(t - 1.0 / float(kSteps), 0.0)));
-        float thickness = 0.1 + 0.02 * sceneDepth + stepDepth;
-        if (rayDepth > sceneDepth && rayDepth - sceneDepth < thickness) {
+        float rawDepth = depthTex.Load(int3(q, 0)).r;
+        float sceneDepth = viewDepth(rawDepth, near);
+        float stepDepth = abs(rayDepth - prevRayDepth);
+        // Bound thickness so rays clipped near the camera do not snap onto foreground walls.
+        float thickness = 0.04 + 0.015 * sceneDepth + min(stepDepth, 0.15 + 0.03 * sceneDepth);
+        float depthDiff = rayDepth - sceneDepth;
+        bool awayFromOrigin = dot(float2(q - p), float2(q - p)) >= 2.25;
+        if (rawDepth > 0.0 && awayFromOrigin && prevInFront && depthDiff > 0.0 && depthDiff < thickness) {
             hitT = t;
             break;
         }
+        // Only allow a crossing from in front of the depth buffer (prevents false hits while
+        // emerging from behind a closer foreground object).
+        prevInFront = (rawDepth <= 0.0) || (rayDepth <= sceneDepth);
         previousT = t;
+        prevRayDepth = rayDepth;
     }
     float4 result = 0.0;
     if (hitT >= 0.0) {
@@ -166,12 +195,23 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         }
         float2 hitUv = lerp(s0, s1, hi) * 0.5 + 0.5;
         int2 hitPixel = clamp(int2(hitUv * gFrame.viewportSize.xy), int2(0, 0), size - 1);
+        float hitRawDepth = depthTex.Load(int3(hitPixel, 0)).r;
+        float hitSceneDepth = viewDepth(hitRawDepth, near);
+        float hitRayDepth = 1.0 / lerp(k0, k1, hi);
+        float finalStepDepth = abs(hitRayDepth - 1.0 / lerp(k0, k1, lo));
+        float finalThickness = 0.06 + 0.02 * hitSceneDepth + min(finalStepDepth, 0.15 + 0.03 * hitSceneDepth);
         float3 hitNormal = normalTex.Load(int3(hitPixel, 0)).xyz;
-        // Back faces of what was hit (seen from behind through the depth buffer) do not count.
-        if (dot(hitNormal, R) < 0.1 || dot(hitNormal, hitNormal) < 0.25) {
+        float hitNormalLen2 = dot(hitNormal, hitNormal);
+        bool awayFromOrigin = dot(float2(hitPixel - p), float2(hitPixel - p)) >= 2.25;
+        // Validate after bisection: must be a real front-facing surface (never a back face,
+        // coplanar self-hit, sky pixel, or silhouette snap onto a closer foreground wall).
+        bool validDepth = hitRawDepth > 0.0 && abs(hitRayDepth - hitSceneDepth) < finalThickness;
+        bool frontFacing = hitNormalLen2 >= 0.25 && dot(hitNormal * rsqrt(hitNormalLen2), R) < -0.02;
+        if (awayFromOrigin && validDepth && frontFacing) {
             float3 reflected = colorTex.SampleLevel(gSamplers[0], hitUv, 0.0).rgb;
             float2 edge = smoothstep(0.0, 0.08, min(hitUv, 1.0 - hitUv));
-            float confidence = edge.x * edge.y * (1.0 - smoothstep(0.85, 1.0, hi));
+            float cameraFade = 1.0 - smoothstep(0.75, 0.98, dot(R, V));
+            float confidence = edge.x * edge.y * (1.0 - smoothstep(0.85, 1.0, hi)) * cameraFade;
             result = float4(min(reflected, 256.0), confidence);
         }
     }
@@ -201,7 +241,7 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
         return;
     }
     const float3 N = normalize(normalRoughness.xyz);
-    const float near = mul(gFrame.viewProjection, float4(gFrame.cameraPositionTime.xyz + float3(0.0, 0.0, 1.0), 1.0)).z;
+    const float near = max(gFrame.depthOfField.w, 1e-4);
     const float centreDepth = viewDepth(depth, near);
 
     const float2 uv = (float2(p) + 0.5) * gFrame.viewportSize.zw;

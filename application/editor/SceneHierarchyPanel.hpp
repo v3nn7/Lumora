@@ -4,10 +4,14 @@
 
 #include "core/Uuid.hpp"
 
+#include <QColor>
 #include <QTreeWidget>
 #include <QWidget>
 
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 class QLineEdit;
 
@@ -39,6 +43,8 @@ class LUMORA_EDITOR_API SceneHierarchyPanel final : public QWidget {
 public:
     explicit SceneHierarchyPanel(EditorContext& ctx, QWidget* parent = nullptr);
     [[nodiscard]] HierarchyTree* tree() const noexcept { return tree_; }
+    /// Shows colored collaborator presence dots next to entities selected by teammates.
+    void setRemoteSelections(const std::unordered_map<Uuid, std::vector<std::pair<QString, QColor>>>& remote);
 
 signals:
     void filesDropped(lumora::Uuid target, const QStringList& files);
@@ -46,6 +52,7 @@ signals:
 private:
     void rebuild();
     void syncSelection();
+    void applyRemoteBadges();
     void applyFilter();
     void showContextMenu(const QPoint& pos);
 
@@ -53,6 +60,7 @@ private:
     HierarchyTree* tree_ = nullptr;
     QLineEdit* filter_ = nullptr;
     std::unordered_set<Uuid> collapsed_;
+    std::unordered_map<Uuid, std::vector<std::pair<QString, QColor>>> remoteSelections_;
     bool rebuilding_ = false;
 };
 

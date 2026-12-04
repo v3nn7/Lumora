@@ -11,6 +11,7 @@
 #include "scene/ComponentRegistry.hpp"
 #include "scene/Scene.hpp"
 
+#include <QApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -18,8 +19,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -64,7 +67,8 @@ bool overriddenByMaterial(const std::string& field) {
 QLabel* fieldLabel(const QString& text) {
     auto* label = new QLabel(text);
     label->setProperty("muted", true);
-    label->setMinimumWidth(92);
+    label->setMinimumWidth(62);
+    label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     return label;
 }
 
@@ -72,27 +76,35 @@ QLabel* fieldLabel(const QString& text) {
 
 InspectorPanel::InspectorPanel(EditorContext& ctx, AssetPicker pickAsset, QWidget* parent)
     : QWidget(parent), ctx_(ctx), pickAsset_(std::move(pickAsset)) {
+    setMinimumWidth(200);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     scroll_ = new QScrollArea;
     scroll_->setWidgetResizable(true);
     scroll_->setFrameShape(QFrame::NoFrame);
     scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    scroll_->setMinimumWidth(180);
     layout->addWidget(scroll_);
 
     refreshTimer_ = new QTimer(this);
     refreshTimer_->setInterval(100);  // live values while simulating
-    connect(refreshTimer_, &QTimer::timeout, this, &InspectorPanel::refreshValues);
+    connect(refreshTimer_, &QTimer::timeout, this, [this] {
+        if (ctx_.isPlaying() || pendingRebuild_) refreshValues();
+    });
     refreshTimer_->start();
 
     connect(&ctx_, &EditorContext::selectionChanged, this, [this] {
         assetPath_.clear();  // an entity (or nothing) was selected: show that again
-        rebuild();
+        syncStructure();
     });
     connect(&ctx_, &EditorContext::sceneReplaced, this, &InspectorPanel::rebuild);
     connect(&ctx_, &EditorContext::structureChanged, this, [this] {
-        // Component add/remove or deletion: rebuild; renames only need a value refresh.
-        rebuild();
+        // Only rebuild if the inspected entity/mode's actual layout changed (e.g. a component was
+        // added/removed on this entity). Remote collab edits to other entities or field values
+        // only refresh in place so focus, drags, and scroll position are never interrupted.
+        syncStructure();
     });
     connect(&ctx_, &EditorContext::valuesChanged, this, [this](QObject* source) {
         if (source != this) refreshValues();
@@ -100,10 +112,80 @@ InspectorPanel::InspectorPanel(EditorContext& ctx, AssetPicker pickAsset, QWidge
     rebuild();
 }
 
+InspectorPanel::LayoutSignature InspectorPanel::computeSignature() const {
+    LayoutSignature sig;
+    if (!assetPath_.isEmpty()) {
+        sig.mode = LayoutSignature::Mode::Asset;
+        sig.assetPath = assetPath_;
+        return sig;
+    }
+    Scene* scene = ctx_.scene();
+    if (scene == nullptr) {
+        sig.mode = LayoutSignature::Mode::Empty;
+        return sig;
+    }
+    const entt::entity e = ctx_.selectedEntity();
+    if (e == entt::null) {
+        sig.mode = LayoutSignature::Mode::Environment;
+        return sig;
+    }
+    sig.mode = LayoutSignature::Mode::Entity;
+    sig.entity = scene->uuidOf(e);
+    sig.selectionCount = ctx_.selection().size();
+    const ComponentRegistry& registry = ComponentRegistry::builtin();
+    for (const ComponentDesc& desc : registry.components()) {
+        if (desc.has(scene->registry(), e)) sig.componentIds.push_back(desc.id);
+    }
+    if (const auto* mesh = scene->registry().try_get<MeshRendererComponent>(e)) {
+        sig.meshMaterial = mesh->material;
+    }
+    return sig;
+}
+
+void InspectorPanel::syncStructure() {
+    if (computeSignature() == lastSignature_) {
+        refreshValues();
+        return;
+    }
+    if (QApplication::activeModalWidget() != nullptr) {
+        pendingRebuild_ = true;
+        return;
+    }
+    rebuild();
+}
+
+void InspectorPanel::setRemoteCollaborators(const QStringList& names) {
+    if (remoteCollaborators_ == names) return;
+    remoteCollaborators_ = names;
+    updateCollabBanner();
+}
+
+void InspectorPanel::updateCollabBanner() {
+    if (collabBanner_ == nullptr) return;
+    if (remoteCollaborators_.isEmpty()) {
+        collabBanner_->hide();
+        return;
+    }
+    collabBanner_->setText(tr("Also selected by %1").arg(remoteCollaborators_.join(QStringLiteral(", "))));
+    collabBanner_->show();
+}
+
+void InspectorPanel::registerSection(const QString& key, Section* section) {
+    if (section == nullptr) return;
+    if (sectionExpanded_.contains(key)) section->setExpanded(sectionExpanded_.value(key));
+    sections_.emplace_back(key, section);
+}
+
 void InspectorPanel::clearContent() {
+    for (const auto& [key, section] : sections_) {
+        if (section != nullptr) sectionExpanded_[key] = section->isExpanded();
+    }
+    sections_.clear();
     refreshers_.clear();
     nameEdit_ = nullptr;
+    collabBanner_ = nullptr;
     content_ = new QWidget;
+    content_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     contentLayout_ = new QVBoxLayout(content_);
     contentLayout_->setContentsMargins(8, 8, 8, 8);
     contentLayout_->setSpacing(6);
@@ -148,7 +230,10 @@ QWidget* InspectorPanel::materialSection(const std::string& key) {
         layout->addLayout(row);
         return section;
     }
-    layout->addWidget(new MaterialEditor(file, key, assets_, pickAsset_, materialPreview_));
+    auto* editor = new MaterialEditor(file, key, assets_, pickAsset_, materialPreview_);
+    const QString relKey = QString::fromStdString(key);
+    connect(editor, &MaterialEditor::changed, this, [this, relKey] { emit materialEdited(relKey); });
+    layout->addWidget(editor);
     return section;
 }
 
@@ -170,6 +255,13 @@ void InspectorPanel::buildMaterialAsset() {
 }
 
 void InspectorPanel::rebuild() {
+    const int savedScroll = scroll_ && scroll_->verticalScrollBar() ? scroll_->verticalScrollBar()->value() : 0;
+    const LayoutSignature nextSig = computeSignature();
+    const bool sameContext = nextSig.mode == lastSignature_.mode && nextSig.entity == lastSignature_.entity &&
+                             nextSig.assetPath == lastSignature_.assetPath;
+    lastSignature_ = nextSig;
+    pendingRebuild_ = false;
+    ++rebuildCount_;
     clearContent();
     if (!assetPath_.isEmpty()) {
         buildMaterialAsset();
@@ -183,6 +275,12 @@ void InspectorPanel::rebuild() {
         buildEntity();
     }
     contentLayout_->addStretch();
+    if (sameContext && savedScroll > 0 && scroll_ && scroll_->verticalScrollBar()) {
+        QPointer<QScrollBar> bar(scroll_->verticalScrollBar());
+        QTimer::singleShot(0, this, [bar, savedScroll] {
+            if (bar) bar->setValue(savedScroll);
+        });
+    }
 }
 
 void InspectorPanel::buildEntity() {
@@ -206,6 +304,13 @@ void InspectorPanel::buildEntity() {
     uuid->setTextInteractionFlags(Qt::TextSelectableByMouse);
     uuid->setStyleSheet(QStringLiteral("font-family: monospace; font-size: 8pt; padding-left: 4px;"));
     contentLayout_->addWidget(uuid);
+    collabBanner_ = new QLabel;
+    collabBanner_->setObjectName(QStringLiteral("inspectorCollabBanner"));
+    collabBanner_->setWordWrap(true);
+    collabBanner_->setStyleSheet(QStringLiteral(
+        "background: #1d2c44; color: #9bc1ff; border: 1px solid #2d4c7a; border-radius: 5px; padding: 4px 8px;"));
+    contentLayout_->addWidget(collabBanner_);
+    updateCollabBanner();
     if (ctx_.selection().size() > 1) {
         auto* multi = new QLabel(tr("%n entities selected: changes apply to all of them that have the component.",
                                     nullptr, static_cast<int>(ctx_.selection().size())));
@@ -221,6 +326,7 @@ void InspectorPanel::buildEntity() {
     for (const ComponentDesc& desc : registry.components()) {
         if (!desc.has(scene.registry(), e)) continue;
         auto* section = new Section(QString::fromStdString(desc.label), componentIcon(desc.id), desc.removable);
+        registerSection(QStringLiteral("comp:%1").arg(QString::fromStdString(desc.id)), section);
         auto* form = makeForm(section->body());
         for (const FieldDesc& field : desc.fields) {
             // Getter/setter resolve the entity by UUID each time: the panel may outlive the handle.
@@ -346,6 +452,7 @@ void InspectorPanel::buildEnvironment() {
     };
     auto addSection = [this](const QString& sectionTitle, const QString& iconName, std::span<const EnvField> fields) {
         auto* section = new Section(sectionTitle, app::theme::icon(iconName), false);
+        registerSection(QStringLiteral("env:%1").arg(sectionTitle), section);
         auto* form = makeForm(section->body());
         for (const EnvField& f : fields) {
             FieldDesc desc;
@@ -452,6 +559,10 @@ void InspectorPanel::buildEnvironment() {
 }
 
 void InspectorPanel::refreshValues() {
+    if (pendingRebuild_ && QApplication::activeModalWidget() == nullptr) {
+        rebuild();
+        return;
+    }
     if (!isVisible()) return;
     if (nameEdit_ != nullptr && !nameEdit_->hasFocus() && ctx_.scene() != nullptr) {
         const entt::entity e = ctx_.selectedEntity();

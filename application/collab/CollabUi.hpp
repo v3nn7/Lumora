@@ -106,6 +106,8 @@ signals:
     void hostRequested();
     void joinRequested();
     void leaveRequested();
+    /// User double-clicked a remote participant to jump to their script or 3D camera.
+    void followParticipantRequested(int participantId);
 
 private:
     void refreshParticipants();

@@ -168,8 +168,8 @@ static_assert(sizeof(FrameConstants) ==
 static_assert(sizeof(GpuProbeVolume) == 64);
 static_assert(sizeof(GpuReflectionProbe) == 64);
 static_assert(sizeof(GpuObject) == 464);
-static_assert(offsetof(GpuObject, dirtParams) == 432);
 static_assert(offsetof(GpuObject, dirtColor) == 448);
+static_assert(offsetof(GpuObject, dirtParams) == 432);
 static_assert(offsetof(GpuObject, graph) == 368);
 static_assert(offsetof(GpuObject, uvTransformU) == 272);
 static_assert(offsetof(GpuObject, attenuation) == 352);

@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <fstream>
 
 using namespace lumora;
@@ -92,10 +93,15 @@ TEST(GameExport, ExportsForTheOtherPlatformWithItsBuildSupport) {
     std::filesystem::create_directories(editor / "platforms" / "macos-arm64");  // empty: not support
 
     const auto targets = app::exportTargets(editor);
-    ASSERT_EQ(targets.size(), 2u);
+    ASSERT_EQ(targets.size(), 3u);
     EXPECT_EQ(targets[0].platform, app::hostPlatform());
-    EXPECT_EQ(targets[1].platform, other);
-    EXPECT_EQ(targets[1].runtimeRoot, support);
+    const auto otherIt = std::find_if(targets.begin(), targets.end(),
+                                      [&](const app::ExportTarget& t) { return t.platform == other; });
+    ASSERT_NE(otherIt, targets.end());
+    EXPECT_EQ(otherIt->runtimeRoot, support);
+    const auto webIt = std::find_if(targets.begin(), targets.end(),
+                                    [](const app::ExportTarget& t) { return t.platform == "web-wasm"; });
+    EXPECT_NE(webIt, targets.end());
 
     std::vector<std::string> warnings;
     const auto out = dir.path() / "Export";

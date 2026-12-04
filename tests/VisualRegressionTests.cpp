@@ -99,15 +99,15 @@ TEST_F(VisualRegressionGpuTest, DeterministicLitSceneMatchesGolden) {
     CameraView cam;
     cam.position = {0.0f, 0.5f, 3.2f};
     cam.view = glm::lookAt(cam.position, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    cam.projection = perspectiveReverseZ(cam.fovYRadians, cam.aspect, cam.nearPlane);
     RenderSettings settings;
     settings.temporalAntiAliasing = false;
 
     const auto frameA = renderer_->capture(scene, cam, {128, 128}, settings);
-    ASSERT_TRUE(frameA.has_value()) << frameA.error().message;
     const auto frameB = renderer_->capture(scene, cam, {128, 128}, settings);
+    ASSERT_TRUE(frameA.has_value()) << frameA.error().message;
     ASSERT_TRUE(frameB.has_value()) << frameB.error().message;
-    const auto metrics = compareRgba8(frameA->rgba, frameA->width, frameA->height,
-                                      frameB->rgba, frameB->width, frameB->height);
+    const auto metrics = compareRgba8(frameA->rgba, frameA->width, frameA->height, frameB->rgba, frameB->width, frameB->height);
     EXPECT_TRUE(passesVisualThresholds(metrics, ImageDiffThresholds{55.0, 0.999, 0.1, 1}));
 }
 

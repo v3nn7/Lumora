@@ -159,6 +159,7 @@ CodeEdit::CodeEdit(QString path, QWidget* parent) : QPlainTextEdit(parent), path
     setFont(mono);
     setTabStopDistance(QFontMetricsF(mono).horizontalAdvance(QLatin1Char(' ')) * 4);
     setLineWrapMode(QPlainTextEdit::NoWrap);
+    viewport()->setMouseTracking(true);
     lineNumbers_ = new LineNumberArea(this);
     connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { setViewportMargins(lineNumberAreaWidth(), 0, 0, 0); });
     connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect& rect, int dy) {
@@ -168,7 +169,13 @@ CodeEdit::CodeEdit(QString path, QWidget* parent) : QPlainTextEdit(parent), path
             lineNumbers_->update(0, rect.y(), lineNumbers_->width(), rect.height());
         }
     });
-    connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEdit::highlightCurrentLine);
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+        highlightCurrentLine();
+        if (!applyingRemote_) emitPresenceNow();
+    });
+    connect(this, &QPlainTextEdit::selectionChanged, this, [this] {
+        if (!applyingRemote_) emitPresenceNow();
+    });
     setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
     new LuaHighlighter(document(), isJsonLike(path_));
     completions_ = new QStandardItemModel(this);
@@ -319,6 +326,80 @@ void CodeEdit::setDiagnostics(std::vector<LuauDiagnostic> diagnostics) {
     highlightCurrentLine();
 }
 
+QTextCursor CodeEdit::cursorAtLineCol(int line, int col) const {
+    const int maxBlock = std::max(0, blockCount() - 1);
+    QTextBlock block = document()->findBlockByNumber(std::clamp(line - 1, 0, maxBlock));
+    if (!block.isValid()) block = document()->firstBlock();
+    const int maxOffset = std::max(0, block.length() - 1);
+    QTextCursor c(block);
+    c.setPosition(block.position() + std::clamp(col - 1, 0, maxOffset));
+    return c;
+}
+
+void CodeEdit::setRemoteCursors(std::vector<RemoteCodeCursor> cursors) {
+    remoteCursors_ = std::move(cursors);
+    highlightCurrentLine();
+    viewport()->update();
+}
+
+void CodeEdit::applyRemoteContent(const QString& content, bool saved) {
+    const QString currentText = toPlainText();
+    if (currentText == content) {
+        if (saved && document()->isModified()) {
+            QSaveFile file(path_);
+            if (file.open(QIODevice::WriteOnly) && file.write(content.toUtf8()) >= 0 && file.commit()) {
+                document()->setModified(false);
+            }
+        }
+        return;
+    }
+
+    const int savedVScroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
+    const int savedHScroll = horizontalScrollBar() ? horizontalScrollBar()->value() : 0;
+
+    // Minimal common-prefix / common-suffix span replacement so local cursor & scroll stay steady.
+    qsizetype prefix = 0;
+    const qsizetype minLen = std::min(currentText.size(), content.size());
+    while (prefix < minLen && currentText.at(prefix) == content.at(prefix)) ++prefix;
+    qsizetype suffix = 0;
+    while (suffix < (minLen - prefix) &&
+           currentText.at(currentText.size() - 1 - suffix) == content.at(content.size() - 1 - suffix)) {
+        ++suffix;
+    }
+
+    applyingRemote_ = true;
+    {
+        QTextCursor editCursor(document());
+        editCursor.beginEditBlock();
+        editCursor.setPosition(static_cast<int>(prefix));
+        editCursor.setPosition(static_cast<int>(currentText.size() - suffix), QTextCursor::KeepAnchor);
+        editCursor.insertText(content.mid(prefix, content.size() - prefix - suffix));
+        editCursor.endEditBlock();
+    }
+    if (saved) {
+        QSaveFile file(path_);
+        if (file.open(QIODevice::WriteOnly) && file.write(content.toUtf8()) >= 0 && file.commit()) {
+            document()->setModified(false);
+        }
+    }
+    applyingRemote_ = false;
+
+    if (verticalScrollBar()) verticalScrollBar()->setValue(savedVScroll);
+    if (horizontalScrollBar()) horizontalScrollBar()->setValue(savedHScroll);
+    viewport()->update();
+}
+
+void CodeEdit::emitPresenceNow() {
+    const QTextCursor c = textCursor();
+    const int line = c.blockNumber() + 1;
+    const int col = c.positionInBlock() + 1;
+    QTextCursor anchor = c;
+    anchor.setPosition(c.anchor());
+    const int anchorLine = anchor.blockNumber() + 1;
+    const int anchorCol = anchor.positionInBlock() + 1;
+    emit localPresenceChanged(line, col, anchorLine, anchorCol, hasLocalMouse_, localMouseLine_, localMouseCol_);
+}
+
 void CodeEdit::jumpToNextDiagnostic() {
     if (diagnostics_.empty()) return;
     const int curLine = textCursor().blockNumber() + 1;
@@ -352,6 +433,18 @@ void CodeEdit::highlightCurrentLine() {
             paused.cursor = QTextCursor(block);
             selections.append(paused);
         }
+    }
+    for (const RemoteCodeCursor& rc : remoteCursors_) {
+        if (rc.anchorLine == rc.line && rc.anchorCol == rc.col) continue;
+        QTextCursor sel = cursorAtLineCol(rc.anchorLine, rc.anchorCol);
+        const QTextCursor end = cursorAtLineCol(rc.line, rc.col);
+        sel.setPosition(end.position(), QTextCursor::KeepAnchor);
+        QTextEdit::ExtraSelection remoteSel;
+        QColor fill = rc.color.isValid() ? rc.color : QColor(0x4f, 0x8c, 0xff);
+        fill.setAlpha(60);
+        remoteSel.format.setBackground(fill);
+        remoteSel.cursor = sel;
+        selections.append(remoteSel);
     }
     for (const LuauDiagnostic& d : diagnostics_) {
         QTextBlock startBlock = document()->findBlockByNumber(std::max(0, d.line - 1));
@@ -401,7 +494,23 @@ bool CodeEdit::event(QEvent* e) {
 }
 
 bool CodeEdit::viewportEvent(QEvent* e) {
-    if (e->type() == QEvent::ToolTip && isLuauScript(path_)) {
+    if (e->type() == QEvent::MouseMove) {
+        auto* me = static_cast<QMouseEvent*>(e);
+        const QTextCursor tc = cursorForPosition(me->position().toPoint());
+        const int line = tc.blockNumber() + 1;
+        const int col = tc.positionInBlock() + 1;
+        if (!hasLocalMouse_ || line != localMouseLine_ || col != localMouseCol_) {
+            hasLocalMouse_ = true;
+            localMouseLine_ = line;
+            localMouseCol_ = col;
+            if (!applyingRemote_) emitPresenceNow();
+        }
+    } else if (e->type() == QEvent::Leave) {
+        if (hasLocalMouse_) {
+            hasLocalMouse_ = false;
+            if (!applyingRemote_) emitPresenceNow();
+        }
+    } else if (e->type() == QEvent::ToolTip && isLuauScript(path_)) {
         auto* help = static_cast<QHelpEvent*>(e);
         const QTextCursor tc = cursorForPosition(help->pos());
         const int lineNo = tc.blockNumber() + 1;
@@ -427,6 +536,74 @@ bool CodeEdit::viewportEvent(QEvent* e) {
         QToolTip::hideText();
     }
     return QPlainTextEdit::viewportEvent(e);
+}
+
+void CodeEdit::paintEvent(QPaintEvent* e) {
+    QPlainTextEdit::paintEvent(e);
+    if (remoteCursors_.empty()) return;
+
+    QPainter painter(viewport());
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QFont tagFont = font();
+    tagFont.setPointSizeF(std::max(7.5, tagFont.pointSizeF() - 2.0));
+    tagFont.setBold(true);
+    painter.setFont(tagFont);
+    const QFontMetrics fm(tagFont);
+    const QRect vp = viewport()->rect();
+
+    for (const RemoteCodeCursor& rc : remoteCursors_) {
+        const QColor col = rc.color.isValid() ? rc.color : QColor(0x4f, 0x8c, 0xff);
+        const QColor textCol = col.lightnessF() > 0.62 ? QColor(0x10, 0x12, 0x16) : QColor(Qt::white);
+
+        // 1. Live remote typing caret + floating name pill
+        const QRect caret = cursorRect(cursorAtLineCol(rc.line, rc.col));
+        if (caret.bottom() >= vp.top() - 24 && caret.top() <= vp.bottom() + 24) {
+            painter.fillRect(QRect(caret.left(), caret.top(), 2, std::max(caret.height(), 12)), col);
+
+            const QString label = rc.typing ? (rc.name + QStringLiteral(" ✎")) : rc.name;
+            const int pillW = fm.horizontalAdvance(label) + 10;
+            const int pillH = fm.height() + 3;
+            const int pillX = std::clamp(caret.left(), 2, std::max(2, vp.width() - pillW - 2));
+            int pillY = caret.top() - pillH - 1;
+            if (pillY < 2) pillY = caret.bottom() + 2;
+            const QRectF pillRect(pillX, pillY, pillW, pillH);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(col);
+            painter.drawRoundedRect(pillRect, 3.5, 3.5);
+            painter.setPen(textCol);
+            painter.drawText(pillRect, Qt::AlignCenter, label);
+        }
+
+        // 2. Live remote mouse pointer arrow + subtle name tag
+        if (rc.hasMouse) {
+            const QRect mr = cursorRect(cursorAtLineCol(rc.mouseLine, rc.mouseCol));
+            const QPointF tip(mr.left() + 1.0, mr.center().y());
+            if (vp.adjusted(-20, -20, 20, 20).contains(tip.toPoint())) {
+                QPainterPath arrow;
+                arrow.moveTo(tip);
+                arrow.lineTo(tip + QPointF(0.0, 14.0));
+                arrow.lineTo(tip + QPointF(4.0, 10.5));
+                arrow.lineTo(tip + QPointF(10.0, 10.5));
+                arrow.closeSubpath();
+                painter.setPen(QPen(QColor(0x10, 0x12, 0x16), 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.setBrush(col);
+                painter.drawPath(arrow);
+
+                const int mw = fm.horizontalAdvance(rc.name) + 8;
+                const int mh = fm.height() + 2;
+                const QRectF mTag(std::clamp(static_cast<int>(tip.x()) + 11, 2, std::max(2, vp.width() - mw - 2)),
+                                  std::clamp(static_cast<int>(tip.y()) + 10, 2, std::max(2, vp.height() - mh - 2)),
+                                  mw, mh);
+                QColor tagBg = col;
+                tagBg.setAlpha(215);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(tagBg);
+                painter.drawRoundedRect(mTag, 3.0, 3.0);
+                painter.setPen(textCol);
+                painter.drawText(mTag, Qt::AlignCenter, rc.name);
+            }
+        }
+    }
 }
 
 void CodeEdit::showCompletions(bool forced) {
@@ -667,6 +844,12 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
         "padding: 2px 8px; color: #7be0a0; font-weight: 600; font-size: 8.5pt;"));
     diagBadge_->setToolTip(tr("Live Luau type & syntax check status (press F8 to jump to next issue)"));
     diagBadge_->hide();
+    collabBadge_ = new QLabel;
+    collabBadge_->setObjectName(QStringLiteral("codeCollabBadge"));
+    collabBadge_->setStyleSheet(QStringLiteral(
+        "background: #1b2840; border: 1px solid #35588a; border-radius: 4px; "
+        "padding: 2px 8px; color: #9bc1ff; font-weight: 600; font-size: 8.5pt;"));
+    collabBadge_->hide();
     status_ = new QLabel(tr("Open a Luau script (.luau / .lua) from the Content Browser or Scripts > New Luau Script. Click a line number to set a breakpoint."));
     status_->setProperty("muted", true);
     placement_ = new QPushButton;
@@ -675,6 +858,7 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
     bar->addWidget(save);
     bar->addWidget(strictButton_);
     bar->addWidget(diagBadge_);
+    bar->addWidget(collabBadge_);
     bar->addWidget(status_, 1);
     bar->addWidget(placement_);
     layout->addLayout(bar);
@@ -686,6 +870,46 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
         if (CodeEdit* edit = current(); edit != nullptr && isLuauScript(edit->path())) {
             checkSyntax(edit);
         }
+    });
+
+    collabEditTimer_ = new QTimer(this);
+    collabEditTimer_->setSingleShot(true);
+    collabEditTimer_->setInterval(45);
+    connect(collabEditTimer_, &QTimer::timeout, this, [this] {
+        CodeEdit* edit = current();
+        if (edit == nullptr || edit->isApplyingRemote()) return;
+        const QString rel = relativePathOf(edit->path());
+        if (!rel.isEmpty()) emit localCodeEdited(rel, edit->toPlainText(), false);
+    });
+
+    collabPresenceTimer_ = new QTimer(this);
+    collabPresenceTimer_->setSingleShot(true);
+    collabPresenceTimer_->setInterval(45);
+    connect(collabPresenceTimer_, &QTimer::timeout, this, [this] {
+        CodeEdit* edit = current();
+        if (edit == nullptr) {
+            emit localCodePresenceChanged(QString(), 1, 1, 1, 1, false, 1, 1, false);
+            return;
+        }
+        const QString rel = relativePathOf(edit->path());
+        const QTextCursor c = edit->textCursor();
+        QTextCursor anchor = c;
+        anchor.setPosition(c.anchor());
+        const int mLine = edit->property("lumoraMouseLine").toInt();
+        const int mCol = edit->property("lumoraMouseCol").toInt();
+        const bool hasM = edit->property("lumoraHasMouse").toBool();
+        emit localCodePresenceChanged(rel, c.blockNumber() + 1, c.positionInBlock() + 1, anchor.blockNumber() + 1,
+                                      anchor.positionInBlock() + 1, hasM, std::max(1, mLine), std::max(1, mCol),
+                                      localTyping_);
+    });
+
+    typingDecayTimer_ = new QTimer(this);
+    typingDecayTimer_->setSingleShot(true);
+    typingDecayTimer_->setInterval(1500);
+    connect(typingDecayTimer_, &QTimer::timeout, this, [this] {
+        if (!localTyping_) return;
+        localTyping_ = false;
+        schedulePresenceBroadcast(false);
     });
 
     // Lua Debugger bar (visible while paused at a breakpoint / step).
@@ -751,6 +975,7 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &CodeEditorPanel::closeTab);
     connect(tabs_, &QTabWidget::currentChanged, this, [this] {
         updateStrictButton();
+        schedulePresenceBroadcast(false);
         if (CodeEdit* edit = current(); edit != nullptr && isLuauScript(edit->path())) {
             checkSyntax(edit);
         } else {
@@ -780,7 +1005,82 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
 }
 
 void CodeEditorPanel::setProjectRoot(const QString& root) {
+    projectRoot_ = QFileInfo(root).absoluteFilePath();
     analyzer_->setProjectRoot(app::toPath(root));
+}
+
+QString CodeEditorPanel::relativePathOf(const QString& absolutePath) const {
+    if (projectRoot_.isEmpty() || absolutePath.isEmpty()) return {};
+    QString rel = QDir(projectRoot_).relativeFilePath(QFileInfo(absolutePath).absoluteFilePath());
+    rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (rel.startsWith(QLatin1String(".."))) return {};
+    return rel;
+}
+
+QString CodeEditorPanel::activeRelativeFile() const {
+    CodeEdit* edit = current();
+    return edit != nullptr ? relativePathOf(edit->path()) : QString();
+}
+
+void CodeEditorPanel::schedulePresenceBroadcast(bool typing) {
+    if (typing) {
+        localTyping_ = true;
+        typingDecayTimer_->start();
+    }
+    if (!collabPresenceTimer_->isActive()) collabPresenceTimer_->start();
+}
+
+void CodeEditorPanel::setRemoteCodePresence(const std::vector<RemoteCodeCursor>& cursors) {
+    remoteCursors_ = cursors;
+    applyRemoteCursorsToTabs();
+}
+
+void CodeEditorPanel::applyRemoteCursorsToTabs() {
+    QStringList liveSummary;
+    for (const RemoteCodeCursor& rc : remoteCursors_) {
+        if (rc.file.isEmpty()) continue;
+        const QString fname = QFileInfo(rc.file).fileName();
+        liveSummary << (rc.typing ? tr("%1 is typing in %2:%3").arg(rc.name, fname).arg(rc.line)
+                                  : tr("%1 in %2:%3").arg(rc.name, fname).arg(rc.line));
+    }
+    if (liveSummary.isEmpty()) {
+        collabBadge_->hide();
+    } else {
+        collabBadge_->setText(QStringLiteral("● ") + liveSummary.join(QStringLiteral("  ·  ")));
+        collabBadge_->show();
+    }
+
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto* edit = qobject_cast<CodeEdit*>(tabs_->widget(i));
+        if (edit == nullptr) continue;
+        const QString rel = relativePathOf(edit->path());
+        std::vector<RemoteCodeCursor> matching;
+        for (const RemoteCodeCursor& rc : remoteCursors_) {
+            if (!rel.isEmpty() && rc.file == rel) matching.push_back(rc);
+        }
+        edit->setRemoteCursors(std::move(matching));
+        updateTabTitle(edit);
+    }
+}
+
+void CodeEditorPanel::applyRemoteCodeEdit(const QString& relativePath, const QString& content, bool saved) {
+    if (relativePath.isEmpty()) return;
+    bool appliedToTab = false;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto* edit = qobject_cast<CodeEdit*>(tabs_->widget(i));
+        if (edit == nullptr) continue;
+        if (relativePathOf(edit->path()) == relativePath) {
+            edit->applyRemoteContent(content, saved);
+            if (edit == current() && isLuauScript(edit->path())) liveCheckTimer_->start();
+            appliedToTab = true;
+        }
+    }
+    if (!appliedToTab && saved && !projectRoot_.isEmpty()) {
+        const QString abs = QDir(projectRoot_).filePath(relativePath);
+        QDir().mkpath(QFileInfo(abs).absolutePath());
+        QSaveFile file(abs);
+        if (file.open(QIODevice::WriteOnly) && file.write(content.toUtf8()) >= 0) file.commit();
+    }
 }
 
 CodeEdit* CodeEditorPanel::current() const { return qobject_cast<CodeEdit*>(tabs_->currentWidget()); }
@@ -858,12 +1158,26 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
             updateStrictButton();
             liveCheckTimer_->start();
         }
+        if (!edit->isApplyingRemote() && edit == current()) {
+            collabEditTimer_->start();
+            schedulePresenceBroadcast(true);
+        }
     });
+    connect(edit, &CodeEdit::localPresenceChanged, this,
+            [this, edit](int, int, int, int, bool hasMouse, int mouseLine, int mouseCol) {
+                edit->setProperty("lumoraHasMouse", hasMouse);
+                edit->setProperty("lumoraMouseLine", mouseLine);
+                edit->setProperty("lumoraMouseCol", mouseCol);
+                if (edit == current()) schedulePresenceBroadcast(false);
+            });
     connect(edit, &CodeEdit::breakpointsChanged, this, [](const QString& file, const std::set<int>& lines) {
         lua_debug::setBreakpoints(lua_debug::keyOf(app::toPath(file)), lines);
     });
     connect(edit, &CodeEdit::saved, this, [this, edit](const QString& file) {
         liveCheckTimer_->stop();
+        collabEditTimer_->stop();
+        const QString rel = relativePathOf(file);
+        if (!rel.isEmpty()) emit localCodeEdited(rel, edit->toPlainText(), true);
         if (isLuauScript(file)) {
             if (checkSyntax(edit)) {
                 status_->setText(tr("Saved %1 — Luau OK (auto-reloads in Play mode)").arg(QFileInfo(file).fileName()));
@@ -874,6 +1188,8 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
     });
     if (line > 0) edit->goToLine(line);
     updateStrictButton();
+    applyRemoteCursorsToTabs();
+    schedulePresenceBroadcast(false);
     if (isLuauScript(absolute)) checkSyntax(edit);
     return edit;
 }
@@ -1018,7 +1334,16 @@ void CodeEditorPanel::clearDebugPaused() {
 void CodeEditorPanel::updateTabTitle(CodeEdit* edit) {
     const int index = tabs_->indexOf(edit);
     if (index < 0) return;
-    tabs_->setTabText(index, QFileInfo(edit->path()).fileName() + (edit->document()->isModified() ? QStringLiteral(" *") : QString()));
+    QString title = QFileInfo(edit->path()).fileName() + (edit->document()->isModified() ? QStringLiteral(" *") : QString());
+    if (!edit->remoteCursors().empty()) {
+        QStringList names;
+        for (const RemoteCodeCursor& rc : edit->remoteCursors()) names << rc.name;
+        title += QStringLiteral(" [") + names.join(QStringLiteral(", ")) + QLatin1Char(']');
+        tabs_->setTabToolTip(index, edit->path() + QStringLiteral("\nCollaborators: ") + names.join(QStringLiteral(", ")));
+    } else {
+        tabs_->setTabToolTip(index, edit->path());
+    }
+    tabs_->setTabText(index, title);
 }
 
 bool CodeEditorPanel::closeTab(int index) {

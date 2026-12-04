@@ -224,8 +224,11 @@ float3 environmentSpecular(float3 position, float3 normal, float3 view, float ro
         float3 dir = dominant;
         if (probe.position.w > 0.5) {
             // Box projection: where the reflected ray leaves the box, seen from the capture point.
-            float3 far = max((probe.boxMax.xyz - position) / dominant, (probe.boxMin.xyz - position) / dominant);
-            float t = min(far.x, min(far.y, far.z));
+            float3 safeDir = float3(abs(dominant.x) < 1e-5 ? (dominant.x >= 0.0 ? 1e-5 : -1e-5) : dominant.x,
+                                    abs(dominant.y) < 1e-5 ? (dominant.y >= 0.0 ? 1e-5 : -1e-5) : dominant.y,
+                                    abs(dominant.z) < 1e-5 ? (dominant.z >= 0.0 ? 1e-5 : -1e-5) : dominant.z);
+            float3 far = max((probe.boxMax.xyz - position) / safeDir, (probe.boxMin.xyz - position) / safeDir);
+            float t = max(min(far.x, min(far.y, far.z)), 0.0);
             dir = position + dominant * t - probe.position.xyz;
         }
         float lod = roughness * float(probe.textures.y);

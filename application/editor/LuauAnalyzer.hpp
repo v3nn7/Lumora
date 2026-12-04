@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace lumora::editor {
@@ -57,6 +58,12 @@ public:
                                                        const std::string& source,
                                                        int line,
                                                        int column);
+
+    /// Returns true if Lumora's embedded Luau API definitions parsed and loaded cleanly.
+    [[nodiscard]] bool definitionsLoaded() const noexcept;
+
+    /// Returns the embedded Lumora `.d.luau` API definition source (kept in sync with LuaPrelude.lua).
+    [[nodiscard]] static std::string_view definitionsSource() noexcept;
 
 private:
     struct Impl;

@@ -5,7 +5,10 @@
 #include "core/Log.hpp"
 #include "scene/ScenePatch.hpp"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QNetworkDatagram>
+#include <QSaveFile>
 #include "collab/HostIdentity.hpp"
 
 #include <QSslCipher>
@@ -208,6 +211,35 @@ void CollabClient::sendPresence(const glm::vec3& position, const glm::vec3& forw
     }
 }
 
+void CollabClient::sendCodePresence(const CodePresence& presence) {
+    if (state_ != State::Joined) return;
+    json m = {
+        {"t", "codePresence"},
+        {"file", presence.file.toStdString()},
+        {"line", presence.line},
+        {"col", presence.col},
+        {"anchorLine", presence.anchorLine},
+        {"anchorCol", presence.anchorCol},
+        {"hasMouse", presence.hasMouse},
+        {"mouseLine", presence.mouseLine},
+        {"mouseCol", presence.mouseCol},
+        {"typing", presence.typing},
+    };
+    if (udpActive()) {
+        sendDatagram(m);
+    } else {
+        send(m);
+    }
+}
+
+void CollabClient::sendCodeEdit(const QString& relativePath, const QString& content, bool saved) {
+    if (state_ != State::Joined || relativePath.isEmpty()) return;
+    send({{"t", "codeEdit"},
+          {"file", relativePath.toStdString()},
+          {"content", content.toStdString()},
+          {"saved", saved}});
+}
+
 void CollabClient::sendChat(const QString& text) {
     const QString trimmed = text.trimmed().left(kMaxChatLength);
     if (state_ == State::Joined && !trimmed.isEmpty()) send({{"t", "chat"}, {"text", trimmed.toStdString()}});
@@ -268,6 +300,25 @@ void CollabClient::handle(const Frame& frame) {
         emit digestReceived(m.value("seq", quint64{0}), QString::fromStdString(m.value("digest", std::string{})));
     } else if (type == "presence") {
         updatePresence(m);
+    } else if (type == "codePresence") {
+        updateCodePresence(m);
+    } else if (type == "codeEdit") {
+        const int from = m.value("from", 0);
+        if (from != id_) {
+            const QString file = QString::fromStdString(m.value("file", std::string{}));
+            const QString content = QString::fromStdString(m.value("content", std::string{}));
+            const bool saved = m.value("saved", false);
+            if (saved && !root_.isEmpty() && isSafeAssetPath(file)) {
+                const QString abs = QDir(root_).filePath(file);
+                QDir().mkpath(QFileInfo(abs).absolutePath());
+                QSaveFile out(abs);
+                const QByteArray bytes = content.toUtf8();
+                if (out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size()) {
+                    (void)out.commit();
+                }
+            }
+            if (!file.isEmpty()) emit codeEditReceived(from, file, content, saved);
+        }
     } else if (type == "userJoined") {
         const Participant p = participantFrom(m.value("user", json::object()));
         if (p.id != 0) {
@@ -310,6 +361,9 @@ void CollabClient::onWelcome(const json& m) {
     if (const auto presence = m.find("presence"); presence != m.end() && presence->is_array()) {
         for (const json& entry : *presence) updatePresence(entry);
     }
+    if (const auto codePres = m.find("codePresence"); codePres != m.end() && codePres->is_array()) {
+        for (const json& entry : *codePres) updateCodePresence(entry);
+    }
     state_ = State::Joined;
     if (hostUdp_) {
         udp_ = std::make_unique<QUdpSocket>();
@@ -328,6 +382,22 @@ void CollabClient::onWelcome(const json& m) {
               participants_.size());
     emit joined(m.value("scene", json::object()), m.value("seq", quint64{0}));
     emit participantsChanged();
+    if (const auto liveCode = m.find("liveCode"); liveCode != m.end() && liveCode->is_array()) {
+        for (const json& entry : *liveCode) {
+            const QString file = QString::fromStdString(entry.value("file", std::string{}));
+            const QString content = QString::fromStdString(entry.value("content", std::string{}));
+            if (!file.isEmpty()) emit codeEditReceived(0, file, content, false);
+        }
+    }
+    if (const auto scripts = m.find("scripts"); scripts != m.end() && scripts->is_array() && !root_.isEmpty()) {
+        for (const json& entry : *scripts) {
+            if (!entry.is_string()) continue;
+            const QString rel = QString::fromStdString(entry.get<std::string>());
+            if (isSafeAssetPath(rel) && !QFileInfo::exists(QDir(root_).filePath(rel))) {
+                requestAsset(rel);
+            }
+        }
+    }
 }
 
 void CollabClient::updatePresence(const json& m) {
@@ -343,6 +413,22 @@ void CollabClient::updatePresence(const json& m) {
     emit presenceChanged(p.id);
 }
 
+void CollabClient::updateCodePresence(const json& m) {
+    const auto it = participants_.find(m.value("id", 0));
+    if (it == participants_.end() || it->first == id_) return;
+    Participant& p = it->second;
+    p.code.file = QString::fromStdString(m.value("file", std::string{}));
+    p.code.line = std::max(1, m.value("line", 1));
+    p.code.col = std::max(1, m.value("col", 1));
+    p.code.anchorLine = std::max(1, m.value("anchorLine", p.code.line));
+    p.code.anchorCol = std::max(1, m.value("anchorCol", p.code.col));
+    p.code.hasMouse = m.value("hasMouse", false);
+    p.code.mouseLine = std::max(1, m.value("mouseLine", 1));
+    p.code.mouseCol = std::max(1, m.value("mouseCol", 1));
+    p.code.typing = m.value("typing", false);
+    emit codePresenceChanged(p.id);
+}
+
 void CollabClient::onDatagrams() {
     while (udp_ && udp_->hasPendingDatagrams()) {
         const QNetworkDatagram datagram = udp_->receiveDatagram(4096);
@@ -351,7 +437,9 @@ void CollabClient::onDatagrams() {
         const bool wasActive = udpActive();
         sinceUdpAck_.restart();
         if (!wasActive) heartbeat();  // report the switch to UDP right away
-        if (message->value("t", std::string{}) == "presence") updatePresence(*message);
+        const std::string t = message->value("t", std::string{});
+        if (t == "presence") updatePresence(*message);
+        else if (t == "codePresence") updateCodePresence(*message);
     }
 }
 

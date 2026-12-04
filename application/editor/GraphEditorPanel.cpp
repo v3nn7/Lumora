@@ -2266,6 +2266,7 @@ bool GraphEditorPanel::save() {
     f.write(text.data(), static_cast<qint64>(text.size()));
     f.close();
     setDirty(false);
+    emit graphSaved(file_);
     if (kind_ == GraphKind::Material) {
         emit materialSaved(file_);  // first: the scene (and the preview) re-read the file
         materialChanged();

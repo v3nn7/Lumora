@@ -172,7 +172,8 @@ bool jsonNestingWithin(const QByteArray& text, int limit) {
 }
 
 bool isSafeAssetPath(const QString& path) {
-    if (path.isEmpty() || path.size() > 512 || !path.startsWith(QLatin1String("Content/"))) return false;
+    const bool allowedRoot = path.startsWith(QLatin1String("Content/")) || path.startsWith(QLatin1String("Scripts/"));
+    if (path.isEmpty() || path.size() > 512 || !allowedRoot) return false;
     if (path.contains(QLatin1Char('\\')) || path.contains(QLatin1Char(':')) || path.contains(QChar(0))) return false;
     const QStringList parts = path.split(QLatin1Char('/'));
     return std::ranges::none_of(parts, [](const QString& part) {
@@ -189,11 +190,13 @@ std::vector<std::string> referencedAssetFiles(const json& record) {
         const ComponentDesc* desc = ComponentRegistry::builtin().find(componentId);
         if (desc == nullptr || !fields.is_object()) continue;
         for (const FieldDesc& field : desc->fields) {
-            if (field.kind != FieldKind::Asset) continue;
+            const bool isScriptBehaviour = componentId == "Script" && field.id == "behaviour";
+            if (field.kind != FieldKind::Asset && !isScriptBehaviour) continue;
             const auto value = fields.find(field.id);
             if (value == fields.end() || !value->is_string()) continue;
             std::string key = value->get<std::string>();
             if (const auto hash = key.find('#'); hash != std::string::npos) key.resize(hash);
+            if (isScriptBehaviour && !key.starts_with("Scripts/") && !key.starts_with("Content/")) continue;
             if (!key.empty() && std::ranges::find(files, key) == files.end()) files.push_back(std::move(key));
         }
     }

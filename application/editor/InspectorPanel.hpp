@@ -2,12 +2,16 @@
 
 #include "common/ModuleExport.hpp"
 
+#include "core/Uuid.hpp"
 #include "editor/PropertyWidgets.hpp"
 
+#include <QHash>
 #include <QImage>
+#include <QStringList>
 #include <QWidget>
 
 #include <functional>
+#include <string>
 #include <vector>
 
 class QLabel;
@@ -40,6 +44,10 @@ public:
     /// entity goes back to it. Other files clear the asset view.
     void showAsset(const QString& absolutePath);
     [[nodiscard]] const QString& shownAsset() const noexcept { return assetPath_; }
+    /// Updates the subtle live-collab banner ("Also selected by ...") in place without rebuilding.
+    void setRemoteCollaborators(const QStringList& names);
+    /// Number of full widget rebuilds performed (for tests verifying collab stability).
+    [[nodiscard]] int rebuildCount() const noexcept { return rebuildCount_; }
 
 signals:
     /// "Edit Material Graph" on an object using a material graph.
@@ -48,12 +56,27 @@ signals:
     void openScriptRequested(const QString& file);
 
 private:
+    struct LayoutSignature {
+        enum class Mode { Empty, Asset, Environment, Entity };
+        Mode mode = Mode::Empty;
+        QString assetPath;
+        Uuid entity;
+        std::size_t selectionCount = 0;
+        std::vector<std::string> componentIds;
+        std::string meshMaterial;
+        bool operator==(const LayoutSignature&) const = default;
+    };
+
+    [[nodiscard]] LayoutSignature computeSignature() const;
+    void syncStructure();
     void rebuild();
     void buildMaterialAsset();
     [[nodiscard]] QWidget* materialSection(const std::string& key);
     void buildEntity();
     void buildEnvironment();
     void refreshValues();
+    void updateCollabBanner();
+    void registerSection(const QString& key, Section* section);
     void clearContent();
 
     EditorContext& ctx_;
@@ -61,8 +84,15 @@ private:
     QWidget* content_ = nullptr;
     QVBoxLayout* contentLayout_ = nullptr;
     QLineEdit* nameEdit_ = nullptr;
+    QLabel* collabBanner_ = nullptr;
     QTimer* refreshTimer_ = nullptr;
     std::vector<Refresher> refreshers_;
+    std::vector<std::pair<QString, Section*>> sections_;
+    QHash<QString, bool> sectionExpanded_;
+    LayoutSignature lastSignature_;
+    QStringList remoteCollaborators_;
+    bool pendingRebuild_ = false;
+    int rebuildCount_ = 0;
     AssetPicker pickAsset_;
     AssetLibrary* assets_ = nullptr;
     QString projectRoot_;

@@ -9,18 +9,25 @@
 #include "common/VulkanViewport.hpp"
 #include "editor/EditorContext.hpp"
 #include "editor/EditorWindow.hpp"
+#include "editor/InspectorPanel.hpp"
 #include "editor/LandscapeEditorPanel.hpp"
+#include "editor/McpServer.hpp"
 #include "editor/ProfilerPanel.hpp"
 #include "hub/HubWindow.hpp"
 #include "main/Application.hpp"
 #include "project/Project.hpp"
 #include "renderer/Renderer.hpp"
 #include "scene/Scene.hpp"
+#include "scene/ScenePatch.hpp"
 #include "scene/SceneSerializer.hpp"
 #include "runtime/Simulation.hpp"
 
 #include <QApplication>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QHostAddress>
+#include <QPointer>
+#include <QTcpSocket>
 #include <QThread>
 #include <QAction>
 #include <QDockWidget>
@@ -504,7 +511,7 @@ TEST(ContentBrowser, ShowsTheWholeProjectAndOpensFiles) {
     QStringList code;
     QObject::connect(&browser, &editor::ContentBrowserPanel::openCodeRequested, [&](const QString& p) { code << p; });
     browser.navigate(app::toQString(root / "Scripts"));
-    auto* view = browser.findChild<QListView*>();
+    auto* view = browser.findChild<QListView*>(QStringLiteral("contentBrowserFileList"));
     ASSERT_NE(view, nullptr);
     QModelIndex script;
     const bool listed = waitFor([&] {  // the file model fills in on a worker thread
@@ -1740,4 +1747,188 @@ TEST(LandscapeEditor, SculptsPaintsSplatAndFoliageWithUndoRedo) {
     EXPECT_EQ(loadPaintedFoliage(dir.path() / fol.paintedFile).size(), 0u);
     ASSERT_TRUE(panel.undoStroke());
     EXPECT_EQ(loadPaintedFoliage(dir.path() / fol.paintedFile).size(), paintedCount);
+}
+
+TEST(InspectorCollab, RemoteValueAndOtherEntityPatchesDoNotRebuildOrLockWidth) {
+    Scene scene("CollabInspector");
+    const entt::entity a = scene.createEntity("CubeA");
+    scene.registry().emplace<MeshRendererComponent>(a).roughness = 0.25f;
+    const entt::entity b = scene.createEntity("CubeB");
+    scene.registry().emplace<MeshRendererComponent>(b).roughness = 0.8f;
+
+    editor::EditorContext ctx;
+    ctx.setScene(&scene, false);
+    ctx.select(scene.uuidOf(a));
+
+    editor::InspectorPanel inspector(ctx);
+    inspector.resize(260, 600);
+    inspector.show();
+    processEvents();
+
+    // Right dock must stay freely resizable (never locked at 500-600px by wide Vec3 spinboxes).
+    EXPECT_LE(inspector.minimumSizeHint().width(), 320);
+
+    const int initialRebuilds = inspector.rebuildCount();
+    const auto spins = inspector.findChildren<QDoubleSpinBox*>();
+    ASSERT_FALSE(spins.isEmpty());
+    QPointer<QDoubleSpinBox> watchedSpin(spins.front());
+
+    // Simulate User B dragging Transform.position on CubeA (value-only remote patch).
+    {
+        auto remote = std::move(*SceneSerializer::fromJson(SceneSerializer::toJson(scene)));
+        const entt::entity ra = remote->findByUuid(scene.uuidOf(a));
+        remote->registry().get<TransformComponent>(ra).position = {3.5f, 1.0f, -2.0f};
+        remote->registry().get<MeshRendererComponent>(ra).roughness = 0.6f;
+        const ScenePatch patch = ScenePatch::between(SceneIndex::fromScene(scene), SceneIndex::fromScene(*remote));
+        ctx.applyPatch(patch);
+        processEvents();
+    }
+    EXPECT_EQ(inspector.rebuildCount(), initialRebuilds) << "remote value edits must refresh in place";
+    ASSERT_FALSE(watchedSpin.isNull()) << "existing inspector widgets must survive remote value edits";
+    EXPECT_NEAR(scene.registry().get<TransformComponent>(a).position.x, 3.5f, 1e-4f);
+
+    // Simulate User B creating CubeC and adding a Light to CubeB (structural patch on OTHER entities).
+    {
+        auto remote = std::move(*SceneSerializer::fromJson(SceneSerializer::toJson(scene)));
+        (void)remote->createEntity("CubeC");
+        remote->registry().emplace<LightComponent>(remote->findByUuid(scene.uuidOf(b)));
+        const ScenePatch patch = ScenePatch::between(SceneIndex::fromScene(scene), SceneIndex::fromScene(*remote));
+        ctx.applyPatch(patch);
+        processEvents();
+    }
+    EXPECT_EQ(inspector.rebuildCount(), initialRebuilds) << "edits to other entities must not rebuild inspected entity";
+    ASSERT_FALSE(watchedSpin.isNull());
+
+    // Collaborator selection banner updates in place without rebuilding.
+    inspector.setRemoteCollaborators({QStringLiteral("Alice")});
+    processEvents();
+    EXPECT_EQ(inspector.rebuildCount(), initialRebuilds);
+    auto* banner = inspector.findChild<QLabel*>(QStringLiteral("inspectorCollabBanner"));
+    ASSERT_NE(banner, nullptr);
+    EXPECT_TRUE(banner->isVisible());
+    EXPECT_TRUE(banner->text().contains(QStringLiteral("Alice")));
+
+    // Adding a component to the inspected entity itself DOES trigger one rebuild (preserving sections).
+    {
+        auto remote = std::move(*SceneSerializer::fromJson(SceneSerializer::toJson(scene)));
+        remote->registry().emplace<LightComponent>(remote->findByUuid(scene.uuidOf(a)));
+        const ScenePatch patch = ScenePatch::between(SceneIndex::fromScene(scene), SceneIndex::fromScene(*remote));
+        ctx.applyPatch(patch);
+        processEvents();
+    }
+    EXPECT_EQ(inspector.rebuildCount(), initialRebuilds + 1);
+}
+
+TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
+    test::TempDir dir("lumora_mcp_test");
+    Scene scene("McpScene");
+    editor::EditorContext ctx;
+    ctx.setScene(&scene, false);
+
+    editor::McpServer::Callbacks cb;
+    cb.projectName = [] { return QStringLiteral("McpDemo"); };
+    cb.projectRoot = [&] { return dir.path(); };
+    cb.scenePath = [&] { return QString::fromStdString((dir.path() / "Content/Scenes/Main.lscene").string()); };
+    cb.isPlaying = [] { return false; };
+    cb.isPaused = [] { return false; };
+    cb.inCollabSession = [] { return false; };
+
+    editor::McpServer server(ctx, std::move(cb));
+    ASSERT_TRUE(server.start(0, false));
+    ASSERT_GT(server.port(), 0u);
+
+    auto httpRoundTrip = [&](const QByteArray& rawReq) -> QByteArray {
+        QTcpSocket client;
+        client.connectToHost(QHostAddress::LocalHost, server.port());
+        EXPECT_TRUE(waitFor([&] { return client.state() == QAbstractSocket::ConnectedState; }, 2000));
+        client.write(rawReq);
+        client.flush();
+        QByteArray response;
+        EXPECT_TRUE(waitFor([&] {
+            if (client.bytesAvailable() > 0) response.append(client.readAll());
+            return client.state() == QAbstractSocket::UnconnectedState && !response.isEmpty();
+        }, 2000));
+        if (client.bytesAvailable() > 0) response.append(client.readAll());
+        return response;
+    };
+
+    // 1. GET /health
+    {
+        const QByteArray raw = httpRoundTrip("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        ASSERT_TRUE(raw.startsWith("HTTP/1.1 200 OK"));
+        const qsizetype sep = raw.indexOf("\r\n\r\n");
+        ASSERT_GT(sep, 0);
+        const auto health = nlohmann::json::parse(raw.mid(sep + 4).toStdString());
+        EXPECT_EQ(health.value("status", ""), "ok");
+        EXPECT_EQ(health.value("port", 0), static_cast<int>(server.port()));
+    }
+
+    auto postRpc = [&](const nlohmann::json& payload) -> nlohmann::json {
+        const std::string body = payload.dump();
+        QByteArray req = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+                         QByteArray::number(static_cast<qsizetype>(body.size())) + "\r\n\r\n" +
+                         QByteArray::fromStdString(body);
+        const QByteArray raw = httpRoundTrip(req);
+        EXPECT_TRUE(raw.startsWith("HTTP/1.1 200 OK")) << raw.toStdString();
+        const qsizetype sep = raw.indexOf("\r\n\r\n");
+        return nlohmann::json::parse(raw.mid(sep + 4).toStdString());
+    };
+
+    // 2. initialize + tools/list
+    const auto initResp = postRpc({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", nlohmann::json::object()}});
+    EXPECT_EQ(initResp["result"]["serverInfo"]["name"], "lumora-editor");
+
+    const auto listResp = postRpc({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
+    ASSERT_TRUE(listResp["result"]["tools"].is_array());
+    EXPECT_GE(listResp["result"]["tools"].size(), 15u);
+
+    // 3. create_entity -> set_component_field -> undo
+    const auto createdResp = postRpc(
+        {{"jsonrpc", "2.0"},
+         {"id", 3},
+         {"method", "tools/call"},
+         {"params",
+          {{"name", "create_entity"},
+           {"arguments", {{"name", "AiCube"}, {"primitive", "cube"}, {"position", {1.0, 2.0, 3.0}}}}}}});
+    ASSERT_FALSE(createdResp["result"]["isError"].get<bool>());
+    const auto createdData = nlohmann::json::parse(createdResp["result"]["content"][0]["text"].get<std::string>());
+    const std::string uuid = createdData["uuid"].get<std::string>();
+    ASSERT_EQ(scene.entityCount(), 1u);
+
+    const auto fieldResp = postRpc(
+        {{"jsonrpc", "2.0"},
+         {"id", 4},
+         {"method", "tools/call"},
+         {"params",
+          {{"name", "set_component_field"},
+           {"arguments", {{"uuid", uuid}, {"component", "MeshRenderer"}, {"field", "roughness"}, {"value", 0.12}}}}}});
+    ASSERT_FALSE(fieldResp["result"]["isError"].get<bool>());
+    const entt::entity e = scene.findByUuid(*Uuid::parse(uuid));
+    ASSERT_TRUE(e != entt::null);
+    EXPECT_NEAR(scene.registry().get<MeshRendererComponent>(e).roughness, 0.12f, 1e-4f);
+
+    // 4. Project file path-jail security + Luau analyzer tool
+    const auto escapeResp = postRpc(
+        {{"jsonrpc", "2.0"},
+         {"id", 5},
+         {"method", "tools/call"},
+         {"params", {{"name", "write_project_file"}, {"arguments", {{"path", "../escape.txt"}, {"content", "nope"}}}}}});
+    EXPECT_TRUE(escapeResp["result"]["isError"].get<bool>()) << "must block path traversal outside project root";
+
+    const auto luauResp = postRpc(
+        {{"jsonrpc", "2.0"},
+         {"id", 6},
+         {"method", "tools/call"},
+         {"params",
+          {{"name", "analyze_luau"},
+           {"arguments", {{"strict", true}, {"source", "--!strict\nlocal x: number = \"bad\"\nreturn {}\n"}}}}}});
+    ASSERT_FALSE(luauResp["result"]["isError"].get<bool>());
+    const auto luauData = nlohmann::json::parse(luauResp["result"]["content"][0]["text"].get<std::string>());
+    EXPECT_GE(luauData["count"].get<int>(), 1);
+
+    // 5. Undo reverts MCP edits cleanly
+    ctx.undoStack().undo();  // reverts roughness
+    EXPECT_NEAR(scene.registry().get<MeshRendererComponent>(e).roughness, 0.5f, 1e-4f);
+    ctx.undoStack().undo();  // reverts create_entity
+    EXPECT_EQ(scene.entityCount(), 0u);
 }

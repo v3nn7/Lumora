@@ -22,6 +22,7 @@
 #include "editor/EditorViewportClient.hpp"
 #include "editor/EntityFactory.hpp"
 #include "editor/InspectorPanel.hpp"
+#include "editor/McpServer.hpp"
 #include "editor/QuickOpen.hpp"
 #include "editor/Thumbnails.hpp"
 #include "scene/Camera.hpp"
@@ -64,6 +65,7 @@
 
 #include <QActionGroup>
 #include <QApplication>
+#include <QClipboard>
 #include <QProgressDialog>
 #include <QDesktopServices>
 #include <QCloseEvent>
@@ -453,6 +455,8 @@ QDockWidget* makeDock(EditorWindow* window, DockDropOverlay* overlay, const QStr
     dock->setObjectName(objectName);
     dock->setProperty("panelIcon", iconName);  // the tab's icon in the main area
     dock->setWidget(content);
+    dock->setMinimumWidth(180);
+    dock->setMinimumHeight(100);
     dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
                       QDockWidget::DockWidgetClosable);
     dock->setTitleBarWidget(new DockTitleBar(window, dock, overlay, iconName));
@@ -467,8 +471,9 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     client_->assets = &assets_;
     client_->projectRoot = project_.rootDir();
     setWindowIcon(app::theme::icon(QStringLiteral("logo")));
-    setDockOptions(QMainWindow::AllowTabbedDocks | QMainWindow::AllowNestedDocks |
-                   QMainWindow::AnimatedDocks | QMainWindow::GroupedDragging);
+    // Omit AnimatedDocks: animated dock geometry transitions smear native Vulkan/D3D12 child HWNDs
+    // and leave QMainWindow separator trails while dragging dock splitters on Windows.
+    setDockOptions(QMainWindow::AllowTabbedDocks | QMainWindow::AllowNestedDocks | QMainWindow::GroupedDragging);
     setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
@@ -544,6 +549,7 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     restoreLayout();
 
     connect(&ctx_, &EditorContext::dirtyChanged, this, &EditorWindow::updateTitle);
+    connect(&ctx_, &EditorContext::selectionChanged, this, &EditorWindow::updateRemoteMarkers);
 
     // Load the project's default scene (or start a fresh one if it is missing).
     const QString defaultScene = app::toQString(project_.defaultScenePath());
@@ -561,6 +567,7 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
                                                                                         : tr("Making a game");
         discord_->connectNow();
     }
+    initMcpServer();
     updatePlayState();
     updateSessionUi();
     log::info("Editor", "opened project '{}'", project_.name());
@@ -583,6 +590,7 @@ void EditorWindow::updateDiscordActivity() {
 }
 
 EditorWindow::~EditorWindow() {
+    if (mcpServer_) mcpServer_->stop();
     // End any live session first: it references the scene, the context and the panel.
     collabSession_.reset();
     collabClient_.reset();
@@ -722,13 +730,18 @@ void EditorWindow::buildActions() {
 void EditorWindow::buildCentral() {
     viewportFrame_ = new QFrame;
     viewportFrame_->setObjectName(QStringLiteral("viewportFrame"));
+    viewportFrame_->setAutoFillBackground(true);
+    viewportFrame_->setStyleSheet(QStringLiteral("#viewportFrame { background: #121316; }"));
     auto* frameLayout = new QVBoxLayout(viewportFrame_);
     frameLayout->setContentsMargins(2, 2, 2, 2);
     viewportStack_ = new QStackedWidget;
+    viewportStack_->setAutoFillBackground(true);
+    viewportStack_->setStyleSheet(QStringLiteral("background: #121316;"));
     frameLayout->addWidget(viewportStack_);
 
     viewport_ = new app::VulkanViewport(app_, *client_);
     QWidget* container = QWidget::createWindowContainer(viewport_);
+    container->setAutoFillBackground(true);
     container->setFocusPolicy(Qt::StrongFocus);
     container->setMinimumSize(320, 200);
     app::registerViewportContainer(container, viewport_);
@@ -1120,6 +1133,33 @@ void EditorWindow::buildMenus() {
     collaborate->addSeparator();
     collaborate->addAction(collabDock_->toggleViewAction());
 
+    QMenu* aiMenu = menuBar()->addMenu(tr("&AI"));
+    mcpToggle_ = aiMenu->addAction(app::theme::icon(QStringLiteral("sparkle")), tr("Enable MCP Server"));
+    mcpToggle_->setCheckable(true);
+    connect(mcpToggle_, &QAction::triggered, this, [this](bool on) {
+        QSettings s;
+        s.setValue(QStringLiteral("mcp/enabled"), on);
+        if (!mcpServer_) return;
+        if (on) {
+            const auto savedPort = static_cast<std::uint16_t>(
+                std::clamp(s.value(QStringLiteral("mcp/port"), static_cast<int>(McpServer::kDefaultPort)).toInt(), 1024, 65535));
+            if (!mcpServer_->start(savedPort, true)) {
+                statusBar()->showMessage(tr("MCP server failed to start: %1").arg(mcpServer_->lastError()), 6000);
+            } else {
+                statusBar()->showMessage(tr("MCP server listening on %1").arg(mcpServer_->endpointUrl()), 4000);
+            }
+        } else {
+            mcpServer_->stop();
+            statusBar()->showMessage(tr("MCP server stopped"), 3000);
+        }
+        updateMcpUi();
+    });
+    aiMenu->addAction(tr("Configure MCP Port…"), this, &EditorWindow::configureMcpPort);
+    aiMenu->addAction(tr("Copy MCP Client Config JSON"), this, &EditorWindow::copyMcpConfig);
+    aiMenu->addSeparator();
+    mcpEndpointAction_ = aiMenu->addAction(tr("MCP: Stopped"));
+    mcpEndpointAction_->setEnabled(false);
+
     QMenu* help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("Viewport Controls"), this, &EditorWindow::showControls);
     help->addAction(tr("About Lumora"), this, [this] {
@@ -1217,6 +1257,12 @@ void EditorWindow::buildStatusBar() {
                                                 "padding: 1px 8px; color: #7be0a0; margin: 2px 3px; font-weight: 600;"));
     statusCollab_->hide();
     statusBar()->insertPermanentWidget(0, statusCollab_);
+    statusMcp_ = new QLabel;
+    statusMcp_->setObjectName(QStringLiteral("statusMcp"));
+    statusMcp_->setStyleSheet(QStringLiteral("background: #192438; border: 1px solid #2b446c; border-radius: 4px;"
+                                             "padding: 1px 8px; color: #8cb8ff; margin: 2px 3px; font-weight: 600;"));
+    statusMcp_->hide();
+    statusBar()->insertPermanentWidget(1, statusMcp_);
     statusScene_->setContentsMargins(6, 0, 0, 0);
     statusBar()->addWidget(statusScene_);
     if (render::RenderContext* rc = app_.renderContext()) {
@@ -2442,17 +2488,99 @@ void EditorWindow::updateSessionUi() {
 
 void EditorWindow::updateRemoteMarkers() {
     client_->remoteMarkers.clear();
-    if (!collabClient_) return;
-    for (const auto& [id, p] : collabClient_->participants()) {
-        if (id == collabClient_->id()) continue;
-        EditorViewportClient::RemoteMarker marker;
-        marker.position = p.position;
-        marker.forward = p.forward;
-        marker.hasPose = p.hasPose;
-        marker.color = glm::vec4(static_cast<float>(p.color.redF()), static_cast<float>(p.color.greenF()),
-                                 static_cast<float>(p.color.blueF()), 1.0f);
-        if (auto uuid = Uuid::parse(p.selection.toStdString())) marker.selection = *uuid;
-        client_->remoteMarkers.push_back(marker);
+    QStringList onSameSelection;
+    const Uuid localSel = ctx_.selectedUuid();
+    if (collabClient_) {
+        for (const auto& [id, p] : collabClient_->participants()) {
+            if (id == collabClient_->id()) continue;
+            EditorViewportClient::RemoteMarker marker;
+            marker.position = p.position;
+            marker.forward = p.forward;
+            marker.hasPose = p.hasPose;
+            marker.color = glm::vec4(static_cast<float>(p.color.redF()), static_cast<float>(p.color.greenF()),
+                                     static_cast<float>(p.color.blueF()), 1.0f);
+            if (auto uuid = Uuid::parse(p.selection.toStdString())) {
+                marker.selection = *uuid;
+                if (localSel.isValid() && *uuid == localSel) onSameSelection << p.name;
+            }
+            client_->remoteMarkers.push_back(marker);
+        }
+    }
+    if (inspector_ != nullptr) inspector_->setRemoteCollaborators(onSameSelection);
+}
+
+void EditorWindow::initMcpServer() {
+    McpServer::Callbacks cb;
+    cb.projectName = [this] { return QString::fromStdString(project_.name()); };
+    cb.projectRoot = [this] { return project_.rootDir(); };
+    cb.scenePath = [this] { return scenePath_; };
+    cb.isPlaying = [this] { return isPlaying(); };
+    cb.isPaused = [this] { return isPaused(); };
+    cb.inCollabSession = [this] { return inSession(); };
+    cb.saveScene = [this] { return saveScene(); };
+    cb.play = [this] { play(); };
+    cb.togglePause = [this] { togglePause(); };
+    cb.stop = [this] { stop(); };
+    cb.logBridge = &app_.logBridge();
+    mcpServer_ = std::make_unique<McpServer>(ctx_, std::move(cb), this);
+    connect(mcpServer_.get(), &McpServer::stateChanged, this, [this](bool, quint16) { updateMcpUi(); });
+
+    QSettings s;
+    const bool enabled = s.value(QStringLiteral("mcp/enabled"), true).toBool();
+    const auto savedPort = static_cast<std::uint16_t>(
+        std::clamp(s.value(QStringLiteral("mcp/port"), static_cast<int>(McpServer::kDefaultPort)).toInt(), 1024, 65535));
+    if (enabled) mcpServer_->start(savedPort, true);
+    updateMcpUi();
+}
+
+void EditorWindow::configureMcpPort() {
+    if (!mcpServer_) return;
+    QSettings s;
+    const int current = mcpServer_->isRunning()
+                            ? static_cast<int>(mcpServer_->port())
+                            : std::clamp(s.value(QStringLiteral("mcp/port"), static_cast<int>(McpServer::kDefaultPort)).toInt(),
+                                         1024, 65535);
+    bool ok = false;
+    const int chosen = QInputDialog::getInt(this, tr("MCP Server Port"),
+                                            tr("Localhost TCP port for AI agent connections (127.0.0.1):"), current, 1024,
+                                            65535, 1, &ok);
+    if (!ok) return;
+    s.setValue(QStringLiteral("mcp/port"), chosen);
+    s.setValue(QStringLiteral("mcp/enabled"), true);
+    if (mcpServer_->start(static_cast<std::uint16_t>(chosen), false)) {
+        statusBar()->showMessage(tr("MCP server listening on %1").arg(mcpServer_->endpointUrl()), 4000);
+    } else {
+        QMessageBox::warning(this, tr("MCP Server"),
+                             tr("Could not bind 127.0.0.1:%1: %2").arg(chosen).arg(mcpServer_->lastError()));
+    }
+    updateMcpUi();
+}
+
+void EditorWindow::copyMcpConfig() {
+    if (!mcpServer_) return;
+    const QString cfg = mcpServer_->clientConfigJson();
+    if (QClipboard* cb = QApplication::clipboard()) cb->setText(cfg);
+    statusBar()->showMessage(tr("Copied MCP config (%1) to clipboard").arg(mcpServer_->endpointUrl()), 5000);
+}
+
+void EditorWindow::updateMcpUi() {
+    const bool running = mcpServer_ && mcpServer_->isRunning();
+    if (mcpToggle_ != nullptr) {
+        const QSignalBlocker block(mcpToggle_);
+        mcpToggle_->setChecked(running);
+    }
+    if (mcpEndpointAction_ != nullptr) {
+        mcpEndpointAction_->setText(running ? tr("Endpoint: %1").arg(mcpServer_->endpointUrl()) : tr("MCP: Stopped"));
+    }
+    if (statusMcp_ != nullptr) {
+        if (running) {
+            statusMcp_->setText(tr("MCP :%1").arg(mcpServer_->port()));
+            statusMcp_->setToolTip(tr("AI MCP server listening at %1\nUse AI > Copy MCP Client Config JSON to connect")
+                                       .arg(mcpServer_->endpointUrl()));
+            statusMcp_->show();
+        } else {
+            statusMcp_->hide();
+        }
     }
 }
 

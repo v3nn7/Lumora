@@ -28,9 +28,21 @@ docking, Visual Script, Material Graph, and the UI Editor:
 - **Phase 4 (Web & Standalone Player)**: Qt-free standalone player (`player/standalone`), WebGPU
   context & WGSL shaders (`pbr.wgsl`, `sky.wgsl`, `tonemap.wgsl`), Emscripten toolchain support,
   and Web export in `GameExporter`.
-- **Phase 5 (Quality) & Realistic Dirty Reflections**: `AssetSearch`, `MultiScene`, nested `Prefab`
-  overrides, CPU `Profiler`, visual regression `ImageDiff`, and realistic dirty/imperfection
-  reflections in `mesh.hlsl` and `ssr.hlsl`.
+- **Phase 5 (Quality) & Reflection Fixes**: `AssetSearch`, `MultiScene`, nested `Prefab`
+  overrides, CPU `Profiler`, visual regression `ImageDiff`, realistic dirty/imperfection
+  reflections in `mesh.hlsl` and `ssr.hlsl`, plus SSR self-intersection / close-up foreground wall
+  occlusion fixes (`prevInFront` front-to-back crossing check, bounded thickness, strict
+  front-face validation, and camera-facing fade) and safe reflection-probe box projection.
+- **Built-in AI MCP Server (`127.0.0.1:47890`)**: Streamable HTTP JSON-RPC 2.0 MCP server
+  embedded in the Lumora Editor (`AI > Enable MCP Server`, `Configure MCP Port…`, `Copy MCP Client
+  Config JSON`) exposing undoable scene/entity/component/environment tools, path-jailed project file
+  access, `LuauAnalyzer` diagnostics, play mode controls, and console logs to external AI agents.
+- **Multi-User Collab Inspector & Dock Resizing Fixes**: `EditorContext::applyPatch` now emits
+  `structureChanged` only on actual structural changes and `InspectorPanel` diffs its layout
+  signature so remote collaborators' edits never destroy widgets, drop focus, cancel drags/color
+  pickers, or reset scroll/collapse state (plus a live `"Also selected by ..."` banner). Fixed
+  dock splitter resize smearing over the native Vulkan/D3D12 viewport and unlocked right-dock
+  resizing via compact `Vec3` spinboxes and `QSizePolicy::Ignored` inspector layouts.
 
 ## 0.1.1 — 0.1.0 Release 2
 

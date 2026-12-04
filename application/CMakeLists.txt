@@ -115,6 +115,7 @@ lumora_qt_module(editor
         editor/Thumbnails.cpp
         editor/ConsolePanel.cpp
         editor/ProfilerPanel.cpp
+        editor/McpServer.cpp
     DEPS lumora_appcommon lumora_collab lumora_luau_analysis)
 
 lumora_qt_module(player

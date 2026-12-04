@@ -66,7 +66,11 @@ LandscapeEditorPanel::LandscapeEditorPanel(EditorContext& ctx, std::filesystem::
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    scroll->setMinimumWidth(180);
     auto* body = new QWidget;
+    body->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto* layout = new QVBoxLayout(body);
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(8);

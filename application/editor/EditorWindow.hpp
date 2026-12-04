@@ -50,6 +50,7 @@ class QDockWidget;
 namespace lumora::editor {
 
 class EditorViewportClient;
+class McpServer;
 class ProfilerPanel;
 
 /// Lumora Editor main window: Vulkan viewport, dockable panels, play mode, scene I/O.
@@ -132,6 +133,7 @@ public:
     [[nodiscard]] bool inSession() const noexcept { return collabSession_ != nullptr; }
     [[nodiscard]] collab::CollabServer* sessionServer() const noexcept { return collabServer_.get(); }
     [[nodiscard]] collab::CollabClient* sessionClient() const noexcept { return collabClient_.get(); }
+    [[nodiscard]] McpServer* mcpServer() const noexcept { return mcpServer_.get(); }
 
 signals:
     void closeProjectRequested();
@@ -171,6 +173,10 @@ private:
     void retireClient();
     void updateSessionUi();
     void updateRemoteMarkers();
+    void initMcpServer();
+    void configureMcpPort();
+    void copyMcpConfig();
+    void updateMcpUi();
     void showControls();
     void onRenderFailed(const QString& message);
     void newLuaScript();
@@ -285,6 +291,10 @@ private:
     std::unique_ptr<collab::CollabSession> collabSession_;
     collab::CollabPanel* collabPanel_ = nullptr;
     QDockWidget* collabDock_ = nullptr;
+    std::unique_ptr<McpServer> mcpServer_;
+    QAction* mcpToggle_ = nullptr;
+    QAction* mcpEndpointAction_ = nullptr;
+    QLabel* statusMcp_ = nullptr;
 };
 
 } // namespace lumora::editor

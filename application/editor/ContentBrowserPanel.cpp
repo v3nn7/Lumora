@@ -199,6 +199,7 @@ ContentBrowserPanel::ContentBrowserPanel(const QString& projectRoot, QWidget* pa
     model_->setRootPath(root_);
     model_->setFilter(QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot);
     view_ = new QListView;
+    view_->setObjectName(QStringLiteral("contentBrowserFileList"));
     view_->setModel(model_);
     view_->setViewMode(QListView::IconMode);
     view_->setIconSize(QSize(64, 64));

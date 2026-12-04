@@ -51,6 +51,8 @@ QWidget* copyRow(const QString& caption, const QString& value) {
     layout->setContentsMargins(0, 0, 0, 0);
     auto* label = new QLabel(QStringLiteral("<span style='color:#8b93a1'>%1</span>&nbsp; <b>%2</b>")
                                  .arg(caption.toHtmlEscaped(), value.toHtmlEscaped()));
+    label->setWordWrap(true);
+    label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto* copy = new QToolButton;
     copy->setText(QObject::tr("Copy"));

@@ -13,9 +13,11 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace lumora::render {
@@ -132,6 +134,8 @@ private:
     nvrhi::IDevice* gpu_ = nullptr;
     std::unique_ptr<BindlessTable> bindless_;
     std::unique_ptr<ShaderLibrary> shaders_;
+    std::mutex pipelineCacheMutex_;
+    std::unordered_map<std::string, nvrhi::ComputePipelineHandle> computePipelineCache_;
     nvrhi::BindingLayoutHandle frameLayout_;
     nvrhi::BindingLayoutHandle storageLayout_;
     nvrhi::TextureHandle storageFallback_;

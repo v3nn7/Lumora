@@ -651,9 +651,11 @@ void SceneRenderer::addSurfacePasses(SceneFrame& f) {
     RGImage opaqueColor{};  // the shaded opaque scene, before SSR (water reflects it)
     if (reflections) {
         opaqueColor = hdr;
-        // Screen-space reflections: one ray per pixel, then shared between neighbours and put
-        // into a new colour image, which the later passes draw over.
-        const RGImage rays = graph.createImage("ReflectionRays", {kSurfaceFormat, extent.width, extent.height, true});
+        // Half-resolution screen-space reflections: trace 1/4 of the pixels (1/2 x 1/2), then
+        // resolve at full resolution using full-res normals, depth, and specular weights.
+        const std::uint32_t traceW = std::max(1u, extent.width / 2u);
+        const std::uint32_t traceH = std::max(1u, extent.height / 2u);
+        const RGImage rays = graph.createImage("ReflectionRays", {kSurfaceFormat, traceW, traceH, true});
         const RGImage reflected = graph.createImage("SceneColorReflections", {ctx_.hdrFormat(), extent.width, extent.height, true});
         nvrhi::IDescriptorTable* bindlessTable = ctx_.bindless().table();
         PushConstants pc;
@@ -669,14 +671,14 @@ void SceneRenderer::addSurfacePasses(SceneFrame& f) {
                 b.sample(depth);
                 b.sample(surfaceNormal);
             },
-            [this, hdr, depth, surfaceNormal, bindlessTable, extent, pc](PassContext& ctx) mutable {
+            [this, hdr, depth, surfaceNormal, bindlessTable, traceW, traceH, pc](PassContext& ctx) mutable {
                 ctx.cmd->setComputeState(nvrhi::ComputeState().setPipeline(ssrTrace_).addBindingSet(ctx.frameBindings())
                                              .addBindingSet(bindlessTable).addBindingSet(ctx.storageBindings()));
                 pc.index0 = ctx.bindlessIndex(hdr);
                 pc.index1 = ctx.bindlessIndex(depth);
                 pc.index2 = ctx.bindlessIndex(surfaceNormal);
                 push(ctx.cmd, pc);
-                ctx.cmd->dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+                ctx.cmd->dispatch((traceW + 7) / 8, (traceH + 7) / 8, 1);
             });
         graph.addComputePass(
             "SSRResolve",

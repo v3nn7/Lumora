@@ -838,6 +838,15 @@ void EditorWindow::buildDocks() {
         }
         broadcastProjectFile(file);
     });
+    connect(uiEditor_, &UiEditorPanel::localCursorMoved, this, [this](const QString& relPath, int x, int y) {
+        if (!collabClient_) return;
+        collab::CodePresence p;
+        p.file = relPath;
+        p.hasMouse = true;
+        p.mouseLine = x;
+        p.mouseCol = y;
+        collabClient_->sendCodePresence(p);
+    });
     uiEditorDock_ = makeDock(this, overlay, tr("UI Editor"), QStringLiteral("dock.uiEditor"), QStringLiteral("ui"), uiEditor_);
     inspector_ = new InspectorPanel(ctx_, [this](QWidget* parent, const FieldDesc& field) -> std::optional<std::string> {
                      if (field.id == "behaviour") {
@@ -945,9 +954,27 @@ void EditorWindow::buildDocks() {
     graph_ = new GraphEditorPanel(app::toQString(project_.rootDir()));
     graphDock_ = makeDock(this, overlay, tr("Visual Script"), QStringLiteral("dock.graph"), QStringLiteral("hierarchy"), graph_);
     connect(graph_, &GraphEditorPanel::graphSaved, this, [this](const QString& file) { broadcastProjectFile(file); });
+    connect(graph_, &GraphEditorPanel::localCursorMoved, this, [this](const QString& relPath, int x, int y) {
+        if (!collabClient_) return;
+        collab::CodePresence p;
+        p.file = relPath;
+        p.hasMouse = true;
+        p.mouseLine = x;
+        p.mouseCol = y;
+        collabClient_->sendCodePresence(p);
+    });
     materialGraph_ = new GraphEditorPanel(app::toQString(project_.rootDir()), GraphKind::Material);
     materialGraphDock_ = makeDock(this, overlay, tr("Material Graph"), QStringLiteral("dock.materialGraph"), QStringLiteral("sphere"), materialGraph_);
     materialGraph_->setMaterialPreview([this](const QString& file, int size) { return renderPreview(file, size); });
+    connect(materialGraph_, &GraphEditorPanel::localCursorMoved, this, [this](const QString& relPath, int x, int y) {
+        if (!collabClient_) return;
+        collab::CodePresence p;
+        p.file = relPath;
+        p.hasMouse = true;
+        p.mouseLine = x;
+        p.mouseCol = y;
+        collabClient_->sendCodePresence(p);
+    });
     connect(materialGraph_, &GraphEditorPanel::materialSaved, this, [this](const QString& file) {
         // Every object using it picks it up now, not at the next file check.
         assets_.reloadMaterial(project_.relativePath(std::filesystem::absolute(app::toPath(file))));
@@ -980,6 +1007,12 @@ void EditorWindow::buildDocks() {
     connect(collabPanel_, &collab::CollabPanel::joinRequested, joinSession_, &QAction::trigger);
     connect(collabPanel_, &collab::CollabPanel::leaveRequested, leaveSession_, &QAction::trigger);
     connect(collabPanel_, &collab::CollabPanel::followParticipantRequested, this, &EditorWindow::followParticipant);
+    connect(collabPanel_, &collab::CollabPanel::liveFollowToggled, this, [this](int participantId) {
+        followingParticipantId_ = participantId;
+        if (collabPanel_ != nullptr) collabPanel_->setFollowingParticipant(followingParticipantId_);
+        updateFollowCamera();
+    });
+    connect(collabPanel_, &collab::CollabPanel::entityMentionClicked, this, &EditorWindow::mentionEntity);
 
     connect(content, &ContentBrowserPanel::openSceneRequested, this, [this](const QString& path) { openScene(path); });
     connect(content, &ContentBrowserPanel::addModelRequested, this, [this](const QString& path) { addModelToScene(path); });
@@ -2464,8 +2497,10 @@ void EditorWindow::beginSession(bool hosting, const QString& publicAddress, cons
             [this] { statusBar()->showMessage(tr("Re-syncing the scene with the host…"), 3000); });
     connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateRemoteMarkers);
     connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateRemoteCodePresence);
+    connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateFollowCamera);
     connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateSessionUi);
     connect(client, &collab::CollabClient::presenceChanged, this, &EditorWindow::updateRemoteMarkers);
+    connect(client, &collab::CollabClient::presenceChanged, this, &EditorWindow::updateFollowCamera);
     connect(client, &collab::CollabClient::codePresenceChanged, this, &EditorWindow::updateRemoteCodePresence);
     connect(client, &collab::CollabClient::codeEditReceived, this,
             [this](int, const QString& relPath, const QString& content, bool saved) {
@@ -2509,6 +2544,7 @@ void EditorWindow::retireClient() {
 
 void EditorWindow::leaveSession(const QString& note) {
     if (!collabClient_ && !collabServer_) return;
+    followingParticipantId_ = 0;
     collabSession_.reset();
     retireClient();
     collabServer_.reset();
@@ -2516,6 +2552,9 @@ void EditorWindow::leaveSession(const QString& note) {
     if (inspector_ != nullptr) inspector_->setRemoteCollaborators({});
     if (hierarchy_ != nullptr) hierarchy_->setRemoteSelections({});
     if (code_ != nullptr) code_->setRemoteCodePresence({});
+    if (graph_ != nullptr) graph_->setRemoteCursors({});
+    if (materialGraph_ != nullptr) materialGraph_->setRemoteCursors({});
+    if (uiEditor_ != nullptr) uiEditor_->setRemoteCursors({});
     if (collabPanel_) collabPanel_->detach(note);
     if (!note.isEmpty()) statusBar()->showMessage(note, 6000);
     updateSessionUi();
@@ -2567,8 +2606,20 @@ void EditorWindow::updateRemoteMarkers() {
 }
 
 void EditorWindow::updateRemoteCodePresence() {
-    if (code_ == nullptr) return;
     std::vector<RemoteCodeCursor> cursors;
+    std::vector<RemoteGraphCursor> scriptGraphCursors;
+    std::vector<RemoteGraphCursor> matGraphCursors;
+    std::vector<RemoteUiCursor> uiCursors;
+    auto relativeOf = [this](const QString& absPath) -> QString {
+        if (absPath.isEmpty()) return {};
+        QString rel = QDir(app::toQString(project_.rootDir())).relativeFilePath(absPath);
+        rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        return rel;
+    };
+    const QString openGraphRel = graph_ ? relativeOf(graph_->file()) : QString();
+    const QString openMatGraphRel = materialGraph_ ? relativeOf(materialGraph_->file()) : QString();
+    const QString openUiRel = uiEditor_ ? relativeOf(uiEditor_->file()) : QString();
+
     if (collabClient_) {
         for (const auto& [id, p] : collabClient_->participants()) {
             if (id == collabClient_->id() || p.code.file.isEmpty()) continue;
@@ -2586,9 +2637,22 @@ void EditorWindow::updateRemoteCodePresence() {
             rc.mouseCol = p.code.mouseCol;
             rc.typing = p.code.typing;
             cursors.push_back(std::move(rc));
+
+            if (p.code.hasMouse) {
+                if (!openGraphRel.isEmpty() && p.code.file == openGraphRel) {
+                    scriptGraphCursors.push_back({id, p.name, p.color, QPointF(p.code.mouseLine, p.code.mouseCol)});
+                } else if (!openMatGraphRel.isEmpty() && p.code.file == openMatGraphRel) {
+                    matGraphCursors.push_back({id, p.name, p.color, QPointF(p.code.mouseLine, p.code.mouseCol)});
+                } else if (!openUiRel.isEmpty() && p.code.file == openUiRel) {
+                    uiCursors.push_back({id, p.name, p.color, QPointF(p.code.mouseLine, p.code.mouseCol)});
+                }
+            }
         }
     }
-    code_->setRemoteCodePresence(cursors);
+    if (code_ != nullptr) code_->setRemoteCodePresence(cursors);
+    if (graph_ != nullptr) graph_->setRemoteCursors(std::move(scriptGraphCursors));
+    if (materialGraph_ != nullptr) materialGraph_->setRemoteCursors(std::move(matGraphCursors));
+    if (uiEditor_ != nullptr) uiEditor_->setRemoteCursors(std::move(uiCursors));
 }
 
 void EditorWindow::broadcastProjectFile(const QString& file) {
@@ -2626,6 +2690,41 @@ void EditorWindow::followParticipant(int participantId) {
     }
 }
 
+void EditorWindow::updateFollowCamera() {
+    if (followingParticipantId_ == 0 || !collabClient_) return;
+    const auto& people = collabClient_->participants();
+    const auto it = people.find(followingParticipantId_);
+    if (it == people.end()) {
+        followingParticipantId_ = 0;
+        if (collabPanel_ != nullptr) collabPanel_->setFollowingParticipant(0);
+        return;
+    }
+    if (it->second.hasPose) {
+        client_->camera().setPosition(it->second.position);
+        client_->camera().lookAt(it->second.position + it->second.forward);
+    }
+}
+
+void EditorWindow::mentionEntity(const QString& entityName) {
+    if (!editScene_ || entityName.isEmpty()) return;
+    const std::string target = entityName.toStdString();
+    entt::entity exact = entt::null;
+    entt::entity ci = entt::null;
+    editScene_->forEachDepthFirst([&](entt::entity e, int) {
+        const std::string& n = editScene_->nameOf(e);
+        if (exact == entt::null && n == target) exact = e;
+        if (ci == entt::null && QString::fromStdString(n).compare(entityName, Qt::CaseInsensitive) == 0) ci = e;
+    });
+    const entt::entity found = exact != entt::null ? exact : ci;
+    if (found == entt::null) {
+        statusBar()->showMessage(tr("Entity '@%1' not found in active scene").arg(entityName), 2500);
+        return;
+    }
+    ctx_.setSelection({editScene_->uuidOf(found)});
+    client_->frameEntity(found);
+    showScene();
+}
+
 void EditorWindow::initMcpServer() {
     McpServer::Callbacks cb;
     cb.projectName = [this] { return QString::fromStdString(project_.name()); };
@@ -2660,6 +2759,55 @@ void EditorWindow::initMcpServer() {
         QBuffer buf(&bytes);
         if (buf.open(QIODevice::WriteOnly)) qimg.save(&buf, "PNG");
         return bytes;
+    };
+    cb.setCamera = [this](const std::optional<glm::vec3>& position, const std::optional<glm::vec3>& lookAt,
+                          const std::optional<Uuid>& focusEntity, float distance, glm::vec3* outPos,
+                          glm::vec3* outTarget) -> bool {
+        if (!client_) return false;
+        if (focusEntity && editScene_) {
+            const entt::entity e = editScene_->findByUuid(*focusEntity);
+            if (e == entt::null) return false;
+            if (distance > 0.0f) {
+                editScene_->updateWorldTransforms();
+                const glm::vec3 center = glm::vec3(editScene_->worldMatrix(e)[3]);
+                const glm::vec3 camPos = center + glm::normalize(glm::vec3(0.6f, 0.45f, 1.0f)) * distance;
+                client_->camera().setPosition(camPos);
+                client_->camera().lookAt(center);
+                if (outPos) *outPos = camPos;
+                if (outTarget) *outTarget = center;
+            } else {
+                client_->frameEntity(e);
+                const glm::mat4 inv = glm::inverse(client_->camera().view(1.0f).view);
+                if (outPos) *outPos = glm::vec3(inv[3]);
+                if (outTarget && editScene_) {
+                    *outTarget = glm::vec3(editScene_->worldMatrix(e)[3]);
+                }
+            }
+            return true;
+        }
+        if (position) client_->camera().setPosition(*position);
+        if (lookAt) client_->camera().lookAt(*lookAt);
+        const glm::mat4 inv = glm::inverse(client_->camera().view(1.0f).view);
+        if (outPos) *outPos = glm::vec3(inv[3]);
+        if (outTarget) *outTarget = lookAt ? *lookAt : (glm::vec3(inv[3]) - glm::normalize(glm::vec3(inv[2])));
+        return true;
+    };
+    cb.onMaterialWritten = [this](const QString& relPath) {
+        assets_.reloadMaterial(relPath.toStdString());
+        const QString abs = QDir(app::toQString(project_.rootDir())).filePath(relPath);
+        if (thumbnails_ != nullptr) thumbnails_->invalidate(abs);
+        if (inspector_ != nullptr && !inspector_->shownAsset().isEmpty() &&
+            QFileInfo(inspector_->shownAsset()) == QFileInfo(abs)) {
+            inspector_->showAsset(abs);
+        }
+        broadcastProjectFile(relPath);
+    };
+    cb.runLuauConsole = [this](const std::string& code, std::string& error) -> bool {
+        if (!simulation_) {
+            error = "not in play mode — call set_play_mode(mode='play') first";
+            return false;
+        }
+        return simulation_->runLua(code, error);
     };
     cb.logBridge = &app_.logBridge();
     mcpServer_ = std::make_unique<McpServer>(ctx_, std::move(cb), this);

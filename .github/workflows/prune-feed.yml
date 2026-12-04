@@ -1,0 +1,53 @@
+name: Prune Release Feed
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_version:
+        description: Minimum version to keep in the release feed
+        type: string
+        default: "0.1.0"
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    environment: release
+    env:
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      R2: --endpoint-url ${{ vars.R2_ENDPOINT }}
+      BUCKET: s3://${{ vars.R2_BUCKET }}
+    steps:
+      - name: R2 credentials
+        env:
+          KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          SECRET: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          id=$(printf '%s' "$KEY_ID" | tr -d '[:space:]')
+          secret=$(printf '%s' "$SECRET" | tr -d '[:space:]')
+          if [[ -z "$id" || -z "$secret" ]]; then echo "::error::R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY are not set"; exit 1; fi
+          echo "::add-mask::$id"
+          echo "::add-mask::$secret"
+          {
+            echo "AWS_ACCESS_KEY_ID=$id"
+            echo "AWS_SECRET_ACCESS_KEY=$secret"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - name: Install cryptography
+        run: pip install --quiet cryptography
+
+      - name: Prune, sign, and upload manifest.json
+        env:
+          LUMORA_SIGNING_KEY: ${{ secrets.LUMORA_SIGNING_KEY }}
+          PUBLIC_KEY: ${{ vars.LUMORA_RELEASE_PUBLIC_KEY }}
+          MIN_VERSION: ${{ inputs.min_version }}
+        run: |
+          aws s3 cp "$BUCKET/editor/manifest.json" manifest.json $R2
+          python3 scripts/release/manifest.py prune --manifest manifest.json --min-version "$MIN_VERSION"
+          python3 scripts/release/manifest.py sign --manifest manifest.json
+          python3 scripts/release/manifest.py verify --manifest manifest.json --public-key "$PUBLIC_KEY"
+          aws s3 cp manifest.json "$BUCKET/editor/manifest.json" $R2 --content-type application/json --cache-control "no-cache"
+          aws s3 cp manifest.json.sig "$BUCKET/editor/manifest.json.sig" $R2 --content-type text/plain --cache-control "no-cache"

@@ -2,6 +2,9 @@
 
 #include "common/ModuleExport.hpp"
 
+#include "core/Uuid.hpp"
+
+#include <glm/vec3.hpp>
 #include <nlohmann/json_fwd.hpp>
 
 #include <QHash>
@@ -12,6 +15,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QTcpServer;
 class QTcpSocket;
@@ -44,6 +48,12 @@ public:
         std::function<void()> togglePause;
         std::function<void()> stop;
         std::function<QByteArray(int width, int height)> captureViewportPng;
+        std::function<bool(const std::optional<glm::vec3>& position, const std::optional<glm::vec3>& lookAt,
+                           const std::optional<Uuid>& focusEntity, float distance, glm::vec3* outPos,
+                           glm::vec3* outTarget)>
+            setCamera;
+        std::function<void(const QString& relativePath)> onMaterialWritten;
+        std::function<bool(const std::string& code, std::string& error)> runLuauConsole;
         app::LogBridge* logBridge = nullptr;
     };
 

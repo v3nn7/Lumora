@@ -73,9 +73,14 @@ nvrhi::IShader* ShaderLibrary::get(std::string_view name, const char* entry) {
     std::scoped_lock lock(mutex_);
     if (auto it = shaders_.find(key); it != shaders_.end()) return it->second;
     const auto path = directory_ / (std::string(name) + extension_);
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) throw rhi::VulkanError("shader not found: " + path.string(), VK_ERROR_INITIALIZATION_FAILED);
-    const std::vector<char> code((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::streamsize size = in.tellg();
+    in.seekg(0, std::ios::beg);
+    std::vector<char> code(size > 0 ? static_cast<std::size_t>(size) : 0);
+    if (size > 0 && !in.read(code.data(), size)) {
+        throw rhi::VulkanError("failed to read shader: " + path.string(), VK_ERROR_INITIALIZATION_FAILED);
+    }
     nvrhi::ShaderType type = nvrhi::ShaderType::Vertex;
     if (name.ends_with(".frag")) type = nvrhi::ShaderType::Pixel;
     if (name.ends_with(".comp")) type = nvrhi::ShaderType::Compute;

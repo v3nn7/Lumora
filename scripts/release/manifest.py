@@ -118,12 +118,30 @@ def cmd_update(args):
         "packages": packages,
     }
     releases = [r for r in feed["releases"] if r.get("version") != args.version] + [release]
+    if args.min_version:
+        floor = version_key(args.min_version)
+        releases = [r for r in releases if version_key(r["version"]) >= floor]
     releases.sort(key=lambda r: version_key(r["version"]), reverse=True)
     feed["releases"] = releases[: args.keep]
     with open(args.manifest, "w") as f:
         json.dump(feed, f, indent=2)
         f.write("\n")
     print(f"{args.manifest}: {len(feed['releases'])} releases, added {args.version} ({', '.join(sorted(packages))})")
+
+
+def cmd_prune(args):
+    with open(args.manifest) as f:
+        feed = json.load(f)
+    if feed.get("format") != "lumora.releases" or feed.get("version") != 1:
+        sys.exit(f"error: {args.manifest} is not a Lumora release feed")
+    floor = version_key(args.min_version)
+    before = len(feed["releases"])
+    feed["releases"] = [r for r in feed["releases"] if version_key(r["version"]) >= floor]
+    feed["releases"].sort(key=lambda r: version_key(r["version"]), reverse=True)
+    with open(args.manifest, "w") as f:
+        json.dump(feed, f, indent=2)
+        f.write("\n")
+    print(f"{args.manifest}: pruned {before - len(feed['releases'])} release(s) below {args.min_version}, kept {len(feed['releases'])}")
 
 
 def cmd_sign(args):
@@ -164,7 +182,12 @@ def main():
     update.add_argument("--package", nargs="+", default=[], help="package.py *.zip.json fragments")
     update.add_argument("--url-prefix", default="", help="prepended to package file names (relative to the feed)")
     update.add_argument("--keep", type=int, default=50, help="releases kept in the feed")
+    update.add_argument("--min-version", default="0.1.0", help="drop releases older than this version")
     update.set_defaults(run=cmd_update)
+    prune = sub.add_parser("prune")
+    prune.add_argument("--manifest", required=True)
+    prune.add_argument("--min-version", default="0.1.0")
+    prune.set_defaults(run=cmd_prune)
     sign = sub.add_parser("sign")
     sign.add_argument("--manifest", required=True)
     sign.set_defaults(run=cmd_sign)

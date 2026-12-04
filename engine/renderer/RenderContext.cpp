@@ -311,12 +311,18 @@ nvrhi::GraphicsPipelineHandle RenderContext::createPipeline(const PipelineDesc& 
 }
 
 nvrhi::ComputePipelineHandle RenderContext::createComputePipeline(const std::string& shader, const char* entry) {
+    const std::string key = shader + "|" + entry;
+    {
+        std::scoped_lock lock(pipelineCacheMutex_);
+        if (auto it = computePipelineCache_.find(key); it != computePipelineCache_.end()) return it->second;
+    }
     nvrhi::ComputePipelineDesc desc;
     desc.CS = shaders_->get(shader, entry);
     desc.bindingLayouts = {frameLayout_, bindless_->layout(), storageLayout_};
     nvrhi::ComputePipelineHandle pipeline = gpu_->createComputePipeline(desc);
     if (!pipeline) throw rhi::VulkanError("could not create compute pipeline " + shader, VK_ERROR_INITIALIZATION_FAILED);
-    return pipeline;
+    std::scoped_lock lock(pipelineCacheMutex_);
+    return computePipelineCache_.emplace(key, pipeline).first->second;
 }
 
 nvrhi::BufferHandle RenderContext::createBuffer(std::span<const std::byte> bytes, bool vertex, bool index,

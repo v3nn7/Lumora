@@ -54,17 +54,20 @@ float viewDepth(float depth, float near) { return depth > 0.0 ? near / depth : 1
 
 [numthreads(8, 8, 1)]
 void CSTrace(uint3 id : SV_DispatchThreadID) {
-    const int2 size = int2(gFrame.viewportSize.xy);
+    uint2 traceSize;
+    gOut.GetDimensions(traceSize.x, traceSize.y);
     const int2 p = int2(id.xy);
-    if (any(p >= size)) {
+    if (any(p >= int2(traceSize))) {
         return;
     }
+    const int2 size = int2(gFrame.viewportSize.xy);
+    const float2 uv = (float2(p) + 0.5) / float2(traceSize);
+    const int2 fullP = clamp(int2(uv * gFrame.viewportSize.xy), int2(0, 0), size - 1);
     Texture2D colorTex = gTextures[gPush.index0];
     Texture2D depthTex = gTextures[gPush.index1];
     Texture2D normalTex = gTextures[gPush.index2];
-    const float4 color = colorTex.Load(int3(p, 0));
-    const float depth = depthTex.Load(int3(p, 0)).r;
-    const float4 normalRoughness = normalTex.Load(int3(p, 0));
+    const float depth = depthTex.Load(int3(fullP, 0)).r;
+    const float4 normalRoughness = normalTex.Load(int3(fullP, 0));
     const float roughness = normalRoughness.w;
     const float fadeRoughness = gPush.param2;
     if (depth <= 0.0 || roughness >= fadeRoughness || dot(normalRoughness.xyz, normalRoughness.xyz) < 0.25) {
@@ -72,7 +75,6 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         return;
     }
     const float3 N = normalize(normalRoughness.xyz);
-    const float2 uv = (float2(p) + 0.5) * gFrame.viewportSize.zw;
     const float2 ndc = uv * 2.0 - 1.0;  // the projection's y points down, like the image rows
     float4 w = mul(gFrame.inverseViewProjection, float4(ndc, depth, 1.0));
     const float3 position = w.xyz / w.w;
@@ -167,7 +169,7 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         // Bound thickness so rays clipped near the camera do not snap onto foreground walls.
         float thickness = 0.04 + 0.015 * sceneDepth + min(stepDepth, 0.15 + 0.03 * sceneDepth);
         float depthDiff = rayDepth - sceneDepth;
-        bool awayFromOrigin = dot(float2(q - p), float2(q - p)) >= 2.25;
+        bool awayFromOrigin = dot(float2(q - fullP), float2(q - fullP)) >= 2.25;
         if (rawDepth > 0.0 && awayFromOrigin && prevInFront && depthDiff > 0.0 && depthDiff < thickness) {
             hitT = t;
             break;
@@ -202,7 +204,7 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         float finalThickness = 0.06 + 0.02 * hitSceneDepth + min(finalStepDepth, 0.15 + 0.03 * hitSceneDepth);
         float3 hitNormal = normalTex.Load(int3(hitPixel, 0)).xyz;
         float hitNormalLen2 = dot(hitNormal, hitNormal);
-        bool awayFromOrigin = dot(float2(hitPixel - p), float2(hitPixel - p)) >= 2.25;
+        bool awayFromOrigin = dot(float2(hitPixel - fullP), float2(hitPixel - fullP)) >= 2.25;
         // Validate after bisection: must be a real front-facing surface (never a back face,
         // coplanar self-hit, sky pixel, or silhouette snap onto a closer foreground wall).
         bool validDepth = hitRawDepth > 0.0 && abs(hitRayDepth - hitSceneDepth) < finalThickness;
@@ -255,6 +257,8 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     // explode into bright salt-and-pepper pixel sparkles on glossy/dirty surfaces.
     const float radius = lerp(1.25, 7.5, saturate(roughness / 0.5));
     const float angle = (gPush.flags & 1u) != 0u ? interleavedGradientNoise(float2(p) + gPush.param3 * 2.3) * 2.0 * PI : 0.0;
+    uint2 raysSize;
+    rays.GetDimensions(raysSize.x, raysSize.y);
     float3 radiance = 0.0;
     float totalWeight = 0.0;
     float confidence = 0.0;
@@ -278,7 +282,8 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
         if (i == 0) {
             w = 1.0;
         }
-        float4 ray = rays.Load(int3(q, 0));
+        const int2 qRays = clamp(int2((float2(q) + 0.5) * gFrame.viewportSize.zw * float2(raysSize)), int2(0, 0), int2(raysSize) - 1);
+        float4 ray = rays.Load(int3(qRays, 0));
         float3 sampleColor = lerp(environment, ray.rgb, ray.a);
         // Karis-style luminance compression prevents single bright fireflies from dominating.
         float lw = w / (1.0 + luma(sampleColor) * 0.5);

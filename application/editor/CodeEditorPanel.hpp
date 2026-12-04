@@ -4,6 +4,7 @@
 #include "editor/LuauAnalyzer.hpp"
 #include "runtime/LuaScript.hpp"
 
+#include <QColor>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QSyntaxHighlighter>
@@ -46,9 +47,25 @@ private:
     QString blockClose_;
 };
 
+/// Remote collaborator's live caret, selection, and mouse pointer inside a shared script.
+struct RemoteCodeCursor {
+    int id = 0;
+    QString name;
+    QColor color;
+    QString file;  // project-relative path (e.g. "Scripts/Player.luau")
+    int line = 1;
+    int col = 1;
+    int anchorLine = 1;
+    int anchorCol = 1;
+    bool hasMouse = false;
+    int mouseLine = 1;
+    int mouseCol = 1;
+    bool typing = false;
+};
+
 /// One open file: line numbers with clickable breakpoint gutter, paused-line highlight,
-/// 4-space tabs, Lua auto-indent, Ctrl+S, F9 toggle breakpoint, and completion of Lumora's
-/// Lua API (and words of the file) while typing or on Ctrl+Space.
+/// 4-space tabs, Lua auto-indent, Ctrl+S, F9 toggle breakpoint, live collab cursors/mouse,
+/// and completion of Lumora's Lua API (and words of the file) while typing or on Ctrl+Space.
 class LUMORA_EDITOR_API CodeEdit final : public QPlainTextEdit {
     Q_OBJECT
 public:
@@ -68,6 +85,12 @@ public:
     [[nodiscard]] const std::vector<LuauDiagnostic>& diagnostics() const noexcept { return diagnostics_; }
     void jumpToNextDiagnostic();
 
+    // Live Collab 2.0: remote cursors, selections, mouse pointers, and non-destructive buffer sync
+    void setRemoteCursors(std::vector<RemoteCodeCursor> cursors);
+    [[nodiscard]] const std::vector<RemoteCodeCursor>& remoteCursors() const noexcept { return remoteCursors_; }
+    void applyRemoteContent(const QString& content, bool saved);
+    [[nodiscard]] bool isApplyingRemote() const noexcept { return applyingRemote_; }
+
     // Lua Debugger breakpoints & execution line
     void toggleBreakpoint(int line);
     void setBreakpoints(const std::set<int>& lines);
@@ -79,22 +102,32 @@ public:
 signals:
     void saved(const QString& path);
     void breakpointsChanged(const QString& path, const std::set<int>& lines);
+    void localPresenceChanged(int line, int col, int anchorLine, int anchorCol, bool hasMouse, int mouseLine,
+                              int mouseCol);
 
 protected:
     bool event(QEvent* e) override;
     bool viewportEvent(QEvent* e) override;
+    void paintEvent(QPaintEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
 
 private:
     void highlightCurrentLine();
     void insertCompletion(const QModelIndex& index);
+    void emitPresenceNow();
+    [[nodiscard]] QTextCursor cursorAtLineCol(int line, int col) const;
     QString path_;
     QWidget* lineNumbers_ = nullptr;
     QCompleter* completer_ = nullptr;
     QStandardItemModel* completions_ = nullptr;
     LuauAnalyzer* analyzer_ = nullptr;
     std::vector<LuauDiagnostic> diagnostics_;
+    std::vector<RemoteCodeCursor> remoteCursors_;
+    bool applyingRemote_ = false;
+    bool hasLocalMouse_ = false;
+    int localMouseLine_ = 1;
+    int localMouseCol_ = 1;
     int completionStart_ = 0;  // where the word being completed starts (document position)
     std::set<int> breakpoints_;
     int pausedLine_ = 0;
@@ -131,21 +164,40 @@ public:
     /// Shows whether the panel sits in the editor's main area (next to the scene) or in a dock.
     void setInMainArea(bool inMainArea);
 
+    // Live Collab 2.0: shared code buffers + remote carets/selections/mouse
+    void setRemoteCodePresence(const std::vector<RemoteCodeCursor>& cursors);
+    void applyRemoteCodeEdit(const QString& relativePath, const QString& content, bool saved);
+    [[nodiscard]] QString activeRelativeFile() const;
+
 signals:
     /// The "Main Area" / "Dock" button: move the panel to the other place.
     void placementToggled();
     /// User clicked Continue / Step Over / Step Into / Step Out while paused in Lua.
     void debugActionRequested(lumora::lua_debug::Action action);
+    /// Local user moved caret, selection, or mouse inside a project script (debounced).
+    void localCodePresenceChanged(const QString& relativePath, int line, int col, int anchorLine, int anchorCol,
+                                  bool hasMouse, int mouseLine, int mouseCol, bool typing);
+    /// Local user edited or saved a project script (debounced while typing, immediate on save).
+    void localCodeEdited(const QString& relativePath, const QString& content, bool saved);
 
 private:
     [[nodiscard]] CodeEdit* current() const;
+    [[nodiscard]] QString relativePathOf(const QString& absolutePath) const;
     void updateTabTitle(CodeEdit* edit);
     bool closeTab(int index);
     void updateBottomPaneVisibility();
     void updateStrictButton();
+    void applyRemoteCursorsToTabs();
+    void schedulePresenceBroadcast(bool typing);
 
     std::unique_ptr<LuauAnalyzer> analyzer_;
+    QString projectRoot_;
     QTimer* liveCheckTimer_ = nullptr;
+    QTimer* collabEditTimer_ = nullptr;
+    QTimer* collabPresenceTimer_ = nullptr;
+    QTimer* typingDecayTimer_ = nullptr;
+    bool localTyping_ = false;
+    std::vector<RemoteCodeCursor> remoteCursors_;
     QTabWidget* tabs_ = nullptr;
     QTabWidget* bottomTabs_ = nullptr;
     QListWidget* diagnostics_ = nullptr;
@@ -154,6 +206,7 @@ private:
     QWidget* debugBar_ = nullptr;
     QLabel* debugLabel_ = nullptr;
     QLabel* diagBadge_ = nullptr;
+    QLabel* collabBadge_ = nullptr;
     QLabel* status_ = nullptr;
     QPushButton* strictButton_ = nullptr;
     QPushButton* placement_ = nullptr;

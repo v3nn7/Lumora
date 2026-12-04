@@ -1932,3 +1932,53 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
     ctx.undoStack().undo();  // reverts create_entity
     EXPECT_EQ(scene.entityCount(), 0u);
 }
+
+TEST(CodeEditor, LiveCollabCursorsMouseAndNonDestructiveRemoteEdit) {
+    test::TempDir dir("lumora_code_collab");
+    const auto scriptPath = dir.path() / "Scripts" / "Hero.luau";
+    std::filesystem::create_directories(scriptPath.parent_path());
+    std::ofstream(scriptPath) << "--!strict\nlocal Hero = Behaviour:extend()\nfunction Hero:update(dt: number)\nend\nreturn Hero\n";
+
+    editor::CodeEditorPanel panel;
+    panel.setProjectRoot(app::toQString(dir.path()));
+    panel.resize(640, 400);
+    panel.show();
+    editor::CodeEdit* edit = panel.openFile(app::toQString(scriptPath));
+    ASSERT_NE(edit, nullptr);
+    edit->goToLine(4, 1);
+
+    // Apply remote collaborator typing caret, selection, and mouse pointer.
+    editor::RemoteCodeCursor rc;
+    rc.id = 2;
+    rc.name = QStringLiteral("Alice");
+    rc.color = QColor(QStringLiteral("#4fb3ff"));
+    rc.file = QStringLiteral("Scripts/Hero.luau");
+    rc.line = 2;
+    rc.col = 11;
+    rc.anchorLine = 2;
+    rc.anchorCol = 7;
+    rc.hasMouse = true;
+    rc.mouseLine = 3;
+    rc.mouseCol = 10;
+    rc.typing = true;
+    panel.setRemoteCodePresence({rc});
+    processEvents();
+
+    ASSERT_EQ(edit->remoteCursors().size(), 1u);
+    auto* badge = panel.findChild<QLabel*>(QStringLiteral("codeCollabBadge"));
+    ASSERT_NE(badge, nullptr);
+    EXPECT_TRUE(badge->isVisible());
+    EXPECT_TRUE(badge->text().contains(QStringLiteral("Alice")));
+
+    // Force paintEvent with remote caret + selection + mouse arrow (must render cleanly).
+    const QPixmap snap = edit->grab();
+    EXPECT_FALSE(snap.isNull());
+
+    // Remote edit on line 2 updates buffer in place without breaking local cursor on line 4+.
+    const QString updated =
+        QStringLiteral("--!strict\nlocal Hero = Behaviour:extend()\n-- added by Alice\nfunction Hero:update(dt: number)\nend\nreturn Hero\n");
+    panel.applyRemoteCodeEdit(QStringLiteral("Scripts/Hero.luau"), updated, true);
+    processEvents();
+    EXPECT_EQ(edit->toPlainText(), updated);
+    EXPECT_FALSE(edit->document()->isModified());
+}

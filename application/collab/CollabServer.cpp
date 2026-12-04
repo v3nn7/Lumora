@@ -7,10 +7,12 @@
 #include "scene/SceneSerializer.hpp"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QNetworkDatagram>
 #include <QPointer>
 #include <QRandomGenerator>
+#include <QSaveFile>
 #include <QSslConfiguration>
 #include <QSslServer>
 #include <QSslSocket>
@@ -49,6 +51,37 @@ bool validPresence(const json& p) {
     return true;
 }
 
+constexpr std::size_t kMaxLiveCodeBytes = 2u << 20;  // 2 MiB per shared text/script buffer
+
+bool isSafeCodePath(const QString& path) {
+    if (path.isEmpty() || path.size() > 260) return false;
+    if (path.startsWith(QLatin1Char('/')) || path.contains(QLatin1Char('\\')) || path.contains(QLatin1Char(':'))) {
+        return false;
+    }
+    const QStringList parts = path.split(QLatin1Char('/'));
+    for (const QString& seg : parts) {
+        if (seg.isEmpty() || seg == QLatin1String(".") || seg == QLatin1String("..")) return false;
+    }
+    return path.startsWith(QLatin1String("Scripts/")) || path.startsWith(QLatin1String("Content/")) ||
+           path.startsWith(QLatin1String("Config/"));
+}
+
+json codePresenceFields(const json& m) {
+    json out = json::object();
+    const std::string file = m.value("file", std::string{});
+    if (file.empty() || isSafeCodePath(QString::fromStdString(file))) out["file"] = file;
+    else out["file"] = "";
+    out["line"] = std::max(1, m.value("line", 1));
+    out["col"] = std::max(1, m.value("col", 1));
+    out["anchorLine"] = std::max(1, m.value("anchorLine", out["line"].get<int>()));
+    out["anchorCol"] = std::max(1, m.value("anchorCol", out["col"].get<int>()));
+    out["hasMouse"] = m.value("hasMouse", false);
+    out["mouseLine"] = std::max(1, m.value("mouseLine", 1));
+    out["mouseCol"] = std::max(1, m.value("mouseCol", 1));
+    out["typing"] = m.value("typing", false);
+    return out;
+}
+
 } // namespace
 
 struct CollabServer::Peer {
@@ -64,6 +97,7 @@ struct CollabServer::Peer {
     QHostAddress udpHost;
     quint16 udpPort = 0;
     json presence = json::object();
+    json codePresence = json::object();
     bool gone = false;  // removed; only kept alive until the current handler returns
 };
 
@@ -140,6 +174,7 @@ void CollabServer::stop() {
         socket->deleteLater();
     }
     fetching_.clear();
+    liveCodeBuffers_.clear();
     retired_.clear();
     if (tcp_) tcp_->close();
     tcp_.reset();
@@ -270,6 +305,29 @@ void CollabServer::handle(Peer& peer, const Frame& frame) {
         if (!validPresence(m)) return;
         peer.presence = presenceFields(m);
         relayPresence(peer);
+    } else if (type == "codePresence") {
+        peer.codePresence = codePresenceFields(m);
+        relayCodePresence(peer);
+    } else if (type == "codeEdit") {
+        const QString file = QString::fromStdString(m.value("file", std::string{}));
+        const std::string content = m.value("content", std::string{});
+        const bool saved = m.value("saved", false);
+        if (!isSafeCodePath(file) || content.size() > kMaxLiveCodeBytes) return;
+        liveCodeBuffers_[file] = QString::fromStdString(content);
+        if (saved && !options_.projectRoot.isEmpty()) {
+            const QString abs = QDir(options_.projectRoot).filePath(file);
+            QDir().mkpath(QFileInfo(abs).absolutePath());
+            QSaveFile out(abs);
+            if (out.open(QIODevice::WriteOnly) && out.write(content.data(), static_cast<qint64>(content.size())) >= 0) {
+                (void)out.commit();
+            }
+        }
+        broadcast({{"t", "codeEdit"},
+                   {"from", peer.id},
+                   {"file", file.toStdString()},
+                   {"content", content},
+                   {"saved", saved}},
+                  &peer);
     } else if (type == "presenceMode") {
         peer.udp = m.value("udp", false) && peer.udpPort != 0;
     } else if (type == "assetGet") {
@@ -325,6 +383,37 @@ void CollabServer::admit(Peer& peer, const json& hello) {
             presence.push_back(entry);
         }
     }
+    json codePres = json::array();
+    for (const auto& p : peers_) {
+        if (p->id != 0 && p.get() != &peer && !p->codePresence.empty()) {
+            json entry = p->codePresence;
+            entry["id"] = p->id;
+            codePres.push_back(entry);
+        }
+    }
+    json liveCode = json::array();
+    for (const auto& [file, content] : liveCodeBuffers_) {
+        liveCode.push_back({{"file", file.toStdString()}, {"content", content.toStdString()}});
+    }
+    json projectScripts = json::array();
+    if (!options_.projectRoot.isEmpty()) {
+        const QDir rootDir(options_.projectRoot);
+        const QString scriptsDir = rootDir.filePath(QStringLiteral("Scripts"));
+        if (QFileInfo::exists(scriptsDir)) {
+            QDirIterator it(scriptsDir, QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString abs = it.next();
+                if (!abs.endsWith(QLatin1String(".luau"), Qt::CaseInsensitive) &&
+                    !abs.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive) &&
+                    !abs.endsWith(QLatin1String(".lgraph"), Qt::CaseInsensitive)) {
+                    continue;
+                }
+                QString rel = rootDir.relativeFilePath(abs);
+                rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                if (isSafeAssetPath(rel)) projectScripts.push_back(rel.toStdString());
+            }
+        }
+    }
     send(peer, {{"t", "welcome"},
                 {"v", kProtocolVersion},
                 {"id", peer.id},
@@ -335,6 +424,9 @@ void CollabServer::admit(Peer& peer, const json& hello) {
                 {"udp", udp_ != nullptr},
                 {"users", users},
                 {"presence", presence},
+                {"codePresence", codePres},
+                {"liveCode", liveCode},
+                {"scripts", projectScripts},
                 {"seq", seq_},
                 {"scene", SceneSerializer::toJson(*document_)}});
     broadcast({{"t", "userJoined"}, {"user", userJson(peer)}}, &peer);
@@ -389,6 +481,21 @@ void CollabServer::relayPresence(const Peer& from) {
     }
 }
 
+void CollabServer::relayCodePresence(const Peer& from) {
+    json message = from.codePresence;
+    message["t"] = "codePresence";
+    message["id"] = from.id;
+    const QByteArray frame = encodeMessage(message);
+    for (auto& p : peers_) {
+        if (p->id == 0 || p.get() == &from) continue;
+        if (p->udp && udp_) {
+            udp_->writeDatagram(sealDatagram(message, static_cast<quint32>(p->id), p->udpKey), p->udpHost, p->udpPort);
+        } else {
+            p->socket->write(frame);
+        }
+    }
+}
+
 void CollabServer::onDatagrams() {
     while (udp_ && udp_->hasPendingDatagrams()) {
         const QNetworkDatagram datagram = udp_->receiveDatagram(4096);
@@ -406,6 +513,9 @@ void CollabServer::onDatagrams() {
         } else if (type == "presence" && validPresence(*message)) {
             peer->presence = presenceFields(*message);
             relayPresence(*peer);
+        } else if (type == "codePresence") {
+            peer->codePresence = codePresenceFields(*message);
+            relayCodePresence(*peer);
         }
     }
 }

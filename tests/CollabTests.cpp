@@ -390,6 +390,64 @@ TEST_F(CollabTest, AssetsAddedByAGuestReachTheHost) {
     EXPECT_EQ(readFile(QDir(b.root).filePath("Content/Textures/Wood.png")), png);
 }
 
+TEST_F(CollabTest, LuauScriptsSyncOnJoinAndLiveCodeEditingWithMousePresence) {
+    const QByteArray initialScript("--!strict\nlocal M = Behaviour:extend()\nreturn M\n");
+    writeFile(QDir(hostRoot_).filePath(QStringLiteral("Scripts/Player.luau")), initialScript);
+
+    Member a(memberRoot("a"));
+    Member b(memberRoot("b"));
+    ASSERT_TRUE(a.join(server_.port(), QStringLiteral("Ada")));
+    ASSERT_TRUE(b.join(server_.port(), QStringLiteral("Bob")));
+
+    // 1. Both guests automatically download host's Scripts/*.luau on join.
+    const QString aScript = QDir(a.root).filePath(QStringLiteral("Scripts/Player.luau"));
+    const QString bScript = QDir(b.root).filePath(QStringLiteral("Scripts/Player.luau"));
+    ASSERT_TRUE(waitUntil([&] { return QFileInfo::exists(aScript) && QFileInfo::exists(bScript); }));
+    EXPECT_EQ(readFile(aScript), initialScript);
+    EXPECT_EQ(readFile(bScript), initialScript);
+
+    // 2. Ada types live + moves mouse in Scripts/Player.luau -> Bob receives both codeEdit and codePresence.
+    QString bobReceivedFile;
+    QString bobReceivedContent;
+    bool bobReceivedSaved = false;
+    QObject::connect(&b.client, &CollabClient::codeEditReceived,
+                     [&](int, const QString& file, const QString& content, bool saved) {
+                         bobReceivedFile = file;
+                         bobReceivedContent = content;
+                         bobReceivedSaved = saved;
+                     });
+
+    CodePresence pres;
+    pres.file = QStringLiteral("Scripts/Player.luau");
+    pres.line = 2;
+    pres.col = 12;
+    pres.anchorLine = 2;
+    pres.anchorCol = 7;
+    pres.hasMouse = true;
+    pres.mouseLine = 3;
+    pres.mouseCol = 4;
+    pres.typing = true;
+    a.client.sendCodePresence(pres);
+
+    const QString updated = QStringLiteral("--!strict\nlocal Player = Behaviour:extend()\nreturn Player\n");
+    a.client.sendCodeEdit(QStringLiteral("Scripts/Player.luau"), updated, true);
+
+    ASSERT_TRUE(waitUntil([&] { return bobReceivedContent == updated && bobReceivedSaved; }));
+    EXPECT_EQ(bobReceivedFile, QStringLiteral("Scripts/Player.luau"));
+    EXPECT_EQ(readFile(QDir(hostRoot_).filePath(QStringLiteral("Scripts/Player.luau"))), updated.toUtf8());
+
+    ASSERT_TRUE(waitUntil([&] {
+        const auto it = b.client.participants().find(a.client.id());
+        return it != b.client.participants().end() && it->second.code.file == QStringLiteral("Scripts/Player.luau") &&
+               it->second.code.hasMouse && it->second.code.mouseLine == 3 && it->second.code.typing;
+    }));
+    const CodePresence& seen = b.client.participants().at(a.client.id()).code;
+    EXPECT_EQ(seen.line, 2);
+    EXPECT_EQ(seen.col, 12);
+    EXPECT_EQ(seen.anchorCol, 7);
+    EXPECT_EQ(seen.mouseCol, 4);
+}
+
 TEST_F(CollabTest, PathTraversalIsRefused) {
     writeFile(QDir(dir_.path().string().c_str()).filePath(QStringLiteral("secret.txt")), "top secret");
     Member a(memberRoot("a"));

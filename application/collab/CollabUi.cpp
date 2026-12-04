@@ -19,6 +19,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSettings>
+#include <QFileInfo>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTextBrowser>
@@ -323,8 +324,13 @@ CollabPanel::CollabPanel(QWidget* parent) : QWidget(parent) {
     liveLayout->addWidget(share_);
     people_ = new QListWidget;
     people_->setObjectName(QStringLiteral("collabParticipants"));
-    people_->setMaximumHeight(130);
-    people_->setSelectionMode(QAbstractItemView::NoSelection);
+    people_->setMaximumHeight(140);
+    people_->setSelectionMode(QAbstractItemView::SingleSelection);
+    connect(people_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        if (item == nullptr || !client_) return;
+        const int id = item->data(Qt::UserRole).toInt();
+        if (id != 0 && id != client_->id()) emit followParticipantRequested(id);
+    });
     liveLayout->addWidget(people_);
     chat_ = new QTextBrowser;
     chat_->setOpenLinks(false);
@@ -355,6 +361,7 @@ void CollabPanel::attach(CollabClient* client, std::optional<HostInfo> host) {
     connect(client, &CollabClient::participantsChanged, this, &CollabPanel::refreshParticipants);
     connect(client, &CollabClient::participantsChanged, this, &CollabPanel::refreshStatus);
     connect(client, &CollabClient::presenceChanged, this, &CollabPanel::refreshParticipants);
+    connect(client, &CollabClient::codePresenceChanged, this, &CollabPanel::refreshParticipants);
     connect(client, &CollabClient::connectionInfoChanged, this, &CollabPanel::refreshStatus);
     connect(client, &CollabClient::chatReceived, this, [this](int from, const QString& text) {
         const auto& people = client_->participants();
@@ -405,11 +412,20 @@ void CollabPanel::refreshParticipants() {
     for (const auto& [id, p] : client_->participants()) {
         QString text = p.name;
         if (id == client_->id()) text += tr(" (you)");
-        if (!p.selection.isEmpty() && entityName) {
+        if (!p.code.file.isEmpty()) {
+            const QString fname = QFileInfo(p.code.file).fileName();
+            text += QStringLiteral("  ·  ") +
+                    (p.code.typing ? tr("typing %1:%2").arg(fname).arg(p.code.line)
+                                   : tr("coding %1:%2").arg(fname).arg(p.code.line));
+        } else if (!p.selection.isEmpty() && entityName) {
             const QString what = entityName(p.selection);
             if (!what.isEmpty()) text += QStringLiteral("  ·  ") + tr("on %1").arg(what);
         }
         auto* item = new QListWidgetItem(dot(p.color), text);
+        item->setData(Qt::UserRole, id);
+        if (id != client_->id()) {
+            item->setToolTip(tr("Double-click to jump to %1's script or camera").arg(p.name));
+        }
         people_->addItem(item);
     }
 }

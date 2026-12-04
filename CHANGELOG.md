@@ -37,12 +37,21 @@ docking, Visual Script, Material Graph, and the UI Editor:
   embedded in the Lumora Editor (`AI > Enable MCP Server`, `Configure MCP Port…`, `Copy MCP Client
   Config JSON`) exposing undoable scene/entity/component/environment tools, path-jailed project file
   access, `LuauAnalyzer` diagnostics, play mode controls, and console logs to external AI agents.
-- **Multi-User Collab Inspector & Dock Resizing Fixes**: `EditorContext::applyPatch` now emits
-  `structureChanged` only on actual structural changes and `InspectorPanel` diffs its layout
-  signature so remote collaborators' edits never destroy widgets, drop focus, cancel drags/color
-  pickers, or reset scroll/collapse state (plus a live `"Also selected by ..."` banner). Fixed
-  dock splitter resize smearing over the native Vulkan/D3D12 viewport and unlocked right-dock
-  resizing via compact `Vec3` spinboxes and `QSizePolicy::Ignored` inspector layouts.
+- **Live Collab 2.0 (Real-Time Collaborative Coding, Luau Sync & Multi-User Inspector)**:
+  - **Live Code Editor Collaboration**: real-time buffer sync (`codeEdit`) with minimal-span diff
+    patching (preserving local cursor & scroll), live remote typing carets with floating name/typing
+    pills (`Alice ✎`), translucent remote text selection highlights, live remote mouse cursor arrows
+    with name tags inside `CodeEdit`, collaborator tab badges, and automatic sync of `Scripts/*.luau`
+    / `.lua` / `.lgraph` files on join, creation, and save (`isSafeAssetPath` + `Script.behaviour`).
+  - **Scene Hierarchy & Session Panel**: colored collaborator presence dots on entities selected by
+    teammates in `SceneHierarchyPanel`, live script/line status in `Session`, and double-click
+    **Jump / Follow** to jump directly to a teammate's script line or 3D camera.
+  - **Stable Multi-User Inspector & Dock Resizing**: `EditorContext::applyPatch` emits
+    `structureChanged` only on structural edits and `InspectorPanel` diffs its layout signature so
+    remote collaborators' edits never destroy widgets, drop focus, cancel drags/color pickers, or
+    reset scroll/collapse state (plus a live `"Also selected by ..."` banner). Fixed dock splitter
+    resize smearing over the native Vulkan/D3D12 viewport and unlocked right-dock resizing via
+    compact `Vec3` spinboxes and `QSizePolicy::Ignored` inspector layouts.
 
 ## 0.1.1 — 0.1.0 Release 2
 

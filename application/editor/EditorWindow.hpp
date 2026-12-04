@@ -173,6 +173,8 @@ private:
     void retireClient();
     void updateSessionUi();
     void updateRemoteMarkers();
+    void updateRemoteCodePresence();
+    void followParticipant(int participantId);
     void initMcpServer();
     void configureMcpPort();
     void copyMcpConfig();
@@ -269,6 +271,7 @@ private:
     class ContentBrowserPanel* content_ = nullptr;
     class CodeEditorPanel* code_ = nullptr;
     class InspectorPanel* inspector_ = nullptr;
+    class SceneHierarchyPanel* hierarchy_ = nullptr;
     QTabWidget* centerTabs_ = nullptr;
     QAction* codeInMainAreaAction_ = nullptr;
     QHash<QDockWidget*, QWidget*> mainAreaPanels_;    ///< docks whose panel is a centre tab

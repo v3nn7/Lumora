@@ -804,6 +804,7 @@ void EditorWindow::onRenderFailed(const QString& message) {
 void EditorWindow::buildDocks() {
     auto* overlay = static_cast<DockDropOverlay*>(dockOverlay_);
     auto* hierarchyPanel = new SceneHierarchyPanel(ctx_);
+    hierarchy_ = hierarchyPanel;
     auto* hierarchy = makeDock(this, overlay, tr("Hierarchy"), QStringLiteral("dock.hierarchy"), QStringLiteral("hierarchy"), hierarchyPanel);
     hierarchyDock_ = hierarchy;
     connect(hierarchyPanel, &SceneHierarchyPanel::filesDropped, this, [this](Uuid target, const QStringList& files) {
@@ -881,6 +882,26 @@ void EditorWindow::buildDocks() {
     code_->setProjectRoot(app::toQString(project_.rootDir()));
     codeDock_ = makeDock(this, overlay, tr("Code"), QStringLiteral("dock.code"), QStringLiteral("code"), code_);
     connect(code_, &CodeEditorPanel::placementToggled, this, [this] { setCodeInMainArea(!codeInMainArea()); });
+    connect(code_, &CodeEditorPanel::localCodePresenceChanged, this,
+            [this](const QString& relPath, int line, int col, int anchorLine, int anchorCol, bool hasMouse,
+                   int mouseLine, int mouseCol, bool typing) {
+                if (!collabClient_) return;
+                collab::CodePresence p;
+                p.file = relPath;
+                p.line = line;
+                p.col = col;
+                p.anchorLine = anchorLine;
+                p.anchorCol = anchorCol;
+                p.hasMouse = hasMouse;
+                p.mouseLine = mouseLine;
+                p.mouseCol = mouseCol;
+                p.typing = typing;
+                collabClient_->sendCodePresence(p);
+            });
+    connect(code_, &CodeEditorPanel::localCodeEdited, this,
+            [this](const QString& relPath, const QString& content, bool saved) {
+                if (collabClient_) collabClient_->sendCodeEdit(relPath, content, saved);
+            });
     profiler_ = new ProfilerPanel(app_.renderContext(), [this]() -> const render::FrameStats* {
         render::Renderer* r = app_.renderer();
         if (r == nullptr) return nullptr;
@@ -952,6 +973,7 @@ void EditorWindow::buildDocks() {
     connect(collabPanel_, &collab::CollabPanel::hostRequested, this, &EditorWindow::hostSession);
     connect(collabPanel_, &collab::CollabPanel::joinRequested, joinSession_, &QAction::trigger);
     connect(collabPanel_, &collab::CollabPanel::leaveRequested, leaveSession_, &QAction::trigger);
+    connect(collabPanel_, &collab::CollabPanel::followParticipantRequested, this, &EditorWindow::followParticipant);
 
     connect(content, &ContentBrowserPanel::openSceneRequested, this, [this](const QString& path) { openScene(path); });
     connect(content, &ContentBrowserPanel::addModelRequested, this, [this](const QString& path) { addModelToScene(path); });
@@ -2435,8 +2457,14 @@ void EditorWindow::beginSession(bool hosting, const QString& publicAddress, cons
     connect(collabSession_.get(), &collab::CollabSession::resyncing, this,
             [this] { statusBar()->showMessage(tr("Re-syncing the scene with the host…"), 3000); });
     connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateRemoteMarkers);
+    connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateRemoteCodePresence);
     connect(client, &collab::CollabClient::participantsChanged, this, &EditorWindow::updateSessionUi);
     connect(client, &collab::CollabClient::presenceChanged, this, &EditorWindow::updateRemoteMarkers);
+    connect(client, &collab::CollabClient::codePresenceChanged, this, &EditorWindow::updateRemoteCodePresence);
+    connect(client, &collab::CollabClient::codeEditReceived, this,
+            [this](int, const QString& relPath, const QString& content, bool saved) {
+                if (code_ != nullptr) code_->applyRemoteCodeEdit(relPath, content, saved);
+            });
     connect(client, &collab::CollabClient::left, this, [this](const QString& reason) { leaveSession(reason); });
 
     collabSession_->begin(scene, seq);
@@ -2462,6 +2490,9 @@ void EditorWindow::leaveSession(const QString& note) {
     retireClient();
     collabServer_.reset();
     client_->remoteMarkers.clear();
+    if (inspector_ != nullptr) inspector_->setRemoteCollaborators({});
+    if (hierarchy_ != nullptr) hierarchy_->setRemoteSelections({});
+    if (code_ != nullptr) code_->setRemoteCodePresence({});
     if (collabPanel_) collabPanel_->detach(note);
     if (!note.isEmpty()) statusBar()->showMessage(note, 6000);
     updateSessionUi();
@@ -2489,6 +2520,7 @@ void EditorWindow::updateSessionUi() {
 void EditorWindow::updateRemoteMarkers() {
     client_->remoteMarkers.clear();
     QStringList onSameSelection;
+    std::unordered_map<Uuid, std::vector<std::pair<QString, QColor>>> byEntity;
     const Uuid localSel = ctx_.selectedUuid();
     if (collabClient_) {
         for (const auto& [id, p] : collabClient_->participants()) {
@@ -2501,12 +2533,62 @@ void EditorWindow::updateRemoteMarkers() {
                                      static_cast<float>(p.color.blueF()), 1.0f);
             if (auto uuid = Uuid::parse(p.selection.toStdString())) {
                 marker.selection = *uuid;
+                byEntity[*uuid].emplace_back(p.name, p.color);
                 if (localSel.isValid() && *uuid == localSel) onSameSelection << p.name;
             }
             client_->remoteMarkers.push_back(marker);
         }
     }
     if (inspector_ != nullptr) inspector_->setRemoteCollaborators(onSameSelection);
+    if (hierarchy_ != nullptr) hierarchy_->setRemoteSelections(byEntity);
+}
+
+void EditorWindow::updateRemoteCodePresence() {
+    if (code_ == nullptr) return;
+    std::vector<RemoteCodeCursor> cursors;
+    if (collabClient_) {
+        for (const auto& [id, p] : collabClient_->participants()) {
+            if (id == collabClient_->id() || p.code.file.isEmpty()) continue;
+            RemoteCodeCursor rc;
+            rc.id = id;
+            rc.name = p.name;
+            rc.color = p.color;
+            rc.file = p.code.file;
+            rc.line = p.code.line;
+            rc.col = p.code.col;
+            rc.anchorLine = p.code.anchorLine;
+            rc.anchorCol = p.code.anchorCol;
+            rc.hasMouse = p.code.hasMouse;
+            rc.mouseLine = p.code.mouseLine;
+            rc.mouseCol = p.code.mouseCol;
+            rc.typing = p.code.typing;
+            cursors.push_back(std::move(rc));
+        }
+    }
+    code_->setRemoteCodePresence(cursors);
+}
+
+void EditorWindow::followParticipant(int participantId) {
+    if (!collabClient_) return;
+    const auto& people = collabClient_->participants();
+    const auto it = people.find(participantId);
+    if (it == people.end()) return;
+    const collab::Participant& p = it->second;
+    if (!p.code.file.isEmpty()) {
+        const QString abs = QDir(app::toQString(project_.rootDir())).filePath(p.code.file);
+        if (QFileInfo::exists(abs)) {
+            openCode(abs, p.code.line);
+            statusBar()->showMessage(tr("Jumped to %1 in %2:%3").arg(p.name, QFileInfo(abs).fileName()).arg(p.code.line),
+                                     3500);
+            return;
+        }
+    }
+    if (p.hasPose) {
+        client_->camera().setPosition(p.position);
+        client_->camera().lookAt(p.position + p.forward);
+        showScene();
+        statusBar()->showMessage(tr("Jumped to %1's camera").arg(p.name), 3000);
+    }
 }
 
 void EditorWindow::initMcpServer() {
@@ -2603,6 +2685,13 @@ void EditorWindow::newLuaScript() {
         return;
     }
     log::info("Script", "created {}", file.toStdString());
+    if (collabClient_) {
+        if (auto text = fs::readTextFile(app::toPath(file))) {
+            std::string rel = project_.relativePath(std::filesystem::absolute(app::toPath(file)));
+            std::ranges::replace(rel, '\\', '/');
+            collabClient_->sendCodeEdit(QString::fromStdString(rel), QString::fromStdString(*text), true);
+        }
+    }
     openCode(file);
 }
 

@@ -25,8 +25,8 @@ TEST(LuaScripting, PlatformerTemplateRunsWithLuaScriptsOnly) {
     const auto root = dir.path() / "Jump";
     auto project = Project::create(root, "Jump", ProjectTemplate::Platformer);
     ASSERT_TRUE(project.has_value()) << project.error().message;
-    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "Player.lua"));
-    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "FollowCamera.lua"));
+    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "Player.luau"));
+    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "FollowCamera.luau"));
     EXPECT_FALSE(std::filesystem::exists(root / "Scripts" / "Game.cpp"));
 
     auto scene = SceneSerializer::load(project->defaultScenePath());
@@ -37,7 +37,7 @@ TEST(LuaScripting, PlatformerTemplateRunsWithLuaScriptsOnly) {
     sim.setProjectRoot(root);
     sim.setScripts(&input);
     for (int i = 0; i < 15; ++i) sim.step();
-    EXPECT_EQ(sim.scriptInstances(), 2u) << "Player.lua and FollowCamera.lua both run";
+    EXPECT_EQ(sim.scriptInstances(), 2u) << "Player.luau and FollowCamera.luau both run";
 
     // Moving forward updates the player's position.
     entt::entity player = entt::null;

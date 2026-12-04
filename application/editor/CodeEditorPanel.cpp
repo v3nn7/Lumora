@@ -12,6 +12,7 @@
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
@@ -27,7 +28,9 @@
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTextBlock>
+#include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -47,6 +50,7 @@ QTextCharFormat textFormat(const QColor& color, bool bold = false, bool italic =
 
 constexpr int kMatchRole = Qt::UserRole + 1;   // the word the completer matches against
 constexpr int kInsertRole = Qt::UserRole + 2;  // what goes into the file
+constexpr int kReplaceDotRole = Qt::UserRole + 3;  // rewrite preceding '.' to ':' on insert
 
 const QStringList& luaKeywords() {
     static const QStringList words = {
@@ -277,9 +281,24 @@ void CodeEdit::paintLineNumbers(QPaintEvent* event) {
                 painter.setBrush(QColor(246, 200, 68));
                 painter.drawPath(arrow);
             }
+            bool lineHasError = false;
+            bool lineHasWarning = false;
+            for (const LuauDiagnostic& d : diagnostics_) {
+                if (lineNo >= d.line && lineNo <= d.endLine) {
+                    if (d.isError) lineHasError = true;
+                    else lineHasWarning = true;
+                }
+            }
+            if ((lineHasError || lineHasWarning) && !breakpoints_.contains(lineNo) && pausedLine_ != lineNo) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(lineHasError ? QColor(232, 86, 86) : QColor(229, 192, 123));
+                painter.drawEllipse(QPointF(8.5, cy), 3.0, 3.0);
+            }
             painter.setPen(pausedLine_ == lineNo
                                ? QColor(246, 200, 68)
-                               : (number == current ? palette().color(QPalette::Text) : palette().color(QPalette::PlaceholderText)));
+                               : (lineHasError ? QColor(238, 110, 110)
+                                               : (number == current ? palette().color(QPalette::Text)
+                                                                    : palette().color(QPalette::PlaceholderText))));
             painter.drawText(14, top, lineNumbers_->width() - 20, lineH, Qt::AlignRight, QString::number(lineNo));
         }
         block = block.next();
@@ -293,6 +312,25 @@ void CodeEdit::resizeEvent(QResizeEvent* e) {
     QPlainTextEdit::resizeEvent(e);
     const QRect r = contentsRect();
     lineNumbers_->setGeometry(QRect(r.left(), r.top(), lineNumberAreaWidth(), r.height()));
+}
+
+void CodeEdit::setDiagnostics(std::vector<LuauDiagnostic> diagnostics) {
+    diagnostics_ = std::move(diagnostics);
+    highlightCurrentLine();
+}
+
+void CodeEdit::jumpToNextDiagnostic() {
+    if (diagnostics_.empty()) return;
+    const int curLine = textCursor().blockNumber() + 1;
+    const int curCol = textCursor().positionInBlock() + 1;
+    const LuauDiagnostic* target = &diagnostics_.front();
+    for (const LuauDiagnostic& d : diagnostics_) {
+        if (d.line > curLine || (d.line == curLine && d.column > curCol)) {
+            target = &d;
+            break;
+        }
+    }
+    goToLine(target->line, target->column);
 }
 
 void CodeEdit::highlightCurrentLine() {
@@ -315,6 +353,37 @@ void CodeEdit::highlightCurrentLine() {
             selections.append(paused);
         }
     }
+    for (const LuauDiagnostic& d : diagnostics_) {
+        QTextBlock startBlock = document()->findBlockByNumber(std::max(0, d.line - 1));
+        QTextBlock endBlock = document()->findBlockByNumber(std::max(0, d.endLine - 1));
+        if (!startBlock.isValid()) continue;
+        if (!endBlock.isValid()) endBlock = startBlock;
+        const int startPos = startBlock.position() +
+                             std::clamp(d.column - 1, 0, std::max(0, startBlock.length() - 1));
+        int endPos = endBlock.position() +
+                     std::clamp(d.endColumn - 1, 0, std::max(0, endBlock.length() - 1));
+        if (endPos <= startPos) {
+            endPos = std::min(startBlock.position() + std::max(0, startBlock.length() - 1), startPos + 1);
+        }
+        if (endPos <= startPos && startBlock.length() > 1) {
+            QTextCursor c(startBlock);
+            c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            QTextEdit::ExtraSelection sq;
+            sq.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+            sq.format.setUnderlineColor(d.isError ? QColor(235, 87, 87) : QColor(229, 192, 123));
+            sq.cursor = c;
+            selections.append(sq);
+            continue;
+        }
+        QTextCursor c(document());
+        c.setPosition(startPos);
+        c.setPosition(endPos, QTextCursor::KeepAnchor);
+        QTextEdit::ExtraSelection sq;
+        sq.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+        sq.format.setUnderlineColor(d.isError ? QColor(235, 87, 87) : QColor(229, 192, 123));
+        sq.cursor = c;
+        selections.append(sq);
+    }
     setExtraSelections(selections);
     lineNumbers_->update();
 }
@@ -329,6 +398,35 @@ bool CodeEdit::event(QEvent* e) {
         }
     }
     return QPlainTextEdit::event(e);
+}
+
+bool CodeEdit::viewportEvent(QEvent* e) {
+    if (e->type() == QEvent::ToolTip && isLuauScript(path_)) {
+        auto* help = static_cast<QHelpEvent*>(e);
+        const QTextCursor tc = cursorForPosition(help->pos());
+        const int lineNo = tc.blockNumber() + 1;
+        const int colNo = tc.positionInBlock() + 1;
+        QStringList tips;
+        for (const LuauDiagnostic& d : diagnostics_) {
+            const bool inside = (lineNo > d.line || (lineNo == d.line && colNo >= d.column)) &&
+                                (lineNo < d.endLine || (lineNo == d.endLine && colNo <= std::max(d.endColumn, d.column + 1)));
+            if (inside) {
+                tips << QStringLiteral("[%1] %2")
+                            .arg(QString::fromStdString(d.code), QString::fromStdString(d.message));
+            }
+        }
+        if (tips.isEmpty() && analyzer_ != nullptr) {
+            if (auto ty = analyzer_->hoverType(path_.toStdString(), toPlainText().toStdString(), lineNo, colNo)) {
+                tips << QStringLiteral("Luau type: %1").arg(QString::fromStdString(*ty));
+            }
+        }
+        if (!tips.isEmpty()) {
+            QToolTip::showText(help->globalPos(), tips.join(QLatin1Char('\n')), this);
+            return true;
+        }
+        QToolTip::hideText();
+    }
+    return QPlainTextEdit::viewportEvent(e);
 }
 
 void CodeEdit::showCompletions(bool forced) {
@@ -389,15 +487,34 @@ void CodeEdit::showCompletions(bool forced) {
 
     completions_->clear();
     QSet<QString> seen;
-    auto add = [&](const QString& match, const QString& display, const QString& insert, const QString& doc) {
+    auto add = [&](const QString& match, const QString& display, const QString& insert, const QString& doc,
+                   bool replaceDot = false) {
         if (seen.contains(match)) return;
         seen.insert(match);
         auto* item = new QStandardItem(doc.isEmpty() ? display : display + QStringLiteral("    — ") + doc);
         item->setData(match, kMatchRole);
         item->setData(insert, kInsertRole);
+        item->setData(replaceDot, kReplaceDotRole);
         item->setToolTip(doc);
         completions_->appendRow(item);
     };
+    // Type-aware completions from Luau.Analysis first (real inferred fields, locals, modules & types).
+    if (!insideString && analyzer_ != nullptr && isLuauScript(path_)) {
+        const int lineNo = cursor.blockNumber() + 1;
+        const int colNo = cursor.positionInBlock() + 1;
+        const auto inferred = analyzer_->complete(path_.toStdString(), toPlainText().toStdString(), lineNo, colNo);
+        for (const LuauCompletion& c : inferred) {
+            const QString name = QString::fromStdString(c.label);
+            QString insert = name;
+            if (c.addParens) insert += QStringLiteral("()");
+            QString display = name;
+            if (!c.typeText.empty()) {
+                display += QStringLiteral(": ") + QString::fromStdString(c.typeText);
+            }
+            const QString doc = QString::fromStdString(c.kind);
+            add(name, display, insert, doc, c.replaceDotWithColon);
+        }
+    }
     for (const ScriptApiEntry& entry : scriptApi()) {
         if (std::find(scopes.begin(), scopes.end(), entry.scope) == scopes.end()) continue;
         const QString name = QString::fromLatin1(entry.name);
@@ -439,9 +556,17 @@ void CodeEdit::showCompletions(bool forced) {
 void CodeEdit::insertCompletion(const QModelIndex& index) {
     const QString insert = index.data(kInsertRole).toString();
     if (insert.isEmpty()) return;
+    const bool replaceDot = index.data(kReplaceDotRole).toBool();
     QTextCursor cursor = textCursor();
-    cursor.setPosition(completionStart_, QTextCursor::KeepAnchor);
-    cursor.insertText(insert);
+    int start = completionStart_;
+    if (replaceDot && start > 0 && document()->characterAt(start - 1) == QLatin1Char('.')) {
+        --start;
+        cursor.setPosition(start, QTextCursor::KeepAnchor);
+        cursor.insertText(QLatin1Char(':') + insert);
+    } else {
+        cursor.setPosition(start, QTextCursor::KeepAnchor);
+        cursor.insertText(insert);
+    }
     const QString signature = index.data(Qt::DisplayRole).toString();
     if (insert.endsWith(QStringLiteral("()")) && !signature.contains(QStringLiteral("()"))) {
         cursor.movePosition(QTextCursor::Left);
@@ -465,6 +590,10 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
     }
     if (e->key() == Qt::Key_F9 && isLuauScript(path_)) {
         toggleBreakpoint(textCursor().blockNumber() + 1);
+        return;
+    }
+    if (e->key() == Qt::Key_F8 && isLuauScript(path_)) {
+        jumpToNextDiagnostic();
         return;
     }
     if (e->key() == Qt::Key_Space && (e->modifiers() & Qt::ControlModifier)) {
@@ -518,22 +647,46 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
 
 // ---- CodeEditorPanel -------------------------------------------------------------------------
 
-CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent) {
+CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(std::make_unique<LuauAnalyzer>()) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
     auto* bar = new QHBoxLayout;
     auto* save = new QPushButton(app::theme::icon(QStringLiteral("save")), tr("Save"));
     save->setToolTip(tr("Save the open file (Ctrl+S); saving a Luau script reloads it automatically"));
+    strictButton_ = new QPushButton(QStringLiteral("--!strict"));
+    strictButton_->setCheckable(true);
+    strictButton_->setToolTip(tr("Toggle Luau strict type checking (--!strict) for this script"));
+    strictButton_->setStyleSheet(QStringLiteral(
+        "QPushButton { padding: 4px 8px; font-family: monospace; font-size: 9pt; }"
+        "QPushButton:checked { background: #26416b; border-color: #4f8cff; color: #dbe9ff; }"));
+    connect(strictButton_, &QPushButton::clicked, this, &CodeEditorPanel::toggleStrictMode);
+    diagBadge_ = new QLabel(tr("Luau OK"));
+    diagBadge_->setStyleSheet(QStringLiteral(
+        "background: #182b20; border: 1px solid #2b5a3a; border-radius: 4px; "
+        "padding: 2px 8px; color: #7be0a0; font-weight: 600; font-size: 8.5pt;"));
+    diagBadge_->setToolTip(tr("Live Luau type & syntax check status (press F8 to jump to next issue)"));
+    diagBadge_->hide();
     status_ = new QLabel(tr("Open a Luau script (.luau / .lua) from the Content Browser or Scripts > New Luau Script. Click a line number to set a breakpoint."));
     status_->setProperty("muted", true);
     placement_ = new QPushButton;
     connect(placement_, &QPushButton::clicked, this, &CodeEditorPanel::placementToggled);
     setInMainArea(false);
     bar->addWidget(save);
+    bar->addWidget(strictButton_);
+    bar->addWidget(diagBadge_);
     bar->addWidget(status_, 1);
     bar->addWidget(placement_);
     layout->addLayout(bar);
+
+    liveCheckTimer_ = new QTimer(this);
+    liveCheckTimer_->setSingleShot(true);
+    liveCheckTimer_->setInterval(300);
+    connect(liveCheckTimer_, &QTimer::timeout, this, [this] {
+        if (CodeEdit* edit = current(); edit != nullptr && isLuauScript(edit->path())) {
+            checkSyntax(edit);
+        }
+    });
 
     // Lua Debugger bar (visible while paused at a breakpoint / step).
     debugBar_ = new QWidget;
@@ -570,7 +723,7 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent) {
     bottomTabs_->setDocumentMode(true);
     diagnostics_ = new QListWidget;
     diagnostics_->setObjectName(QStringLiteral("luaDiagnostics"));
-    diagnostics_->setToolTip(tr("Double-click a Lua error to go to its line"));
+    diagnostics_->setToolTip(tr("Double-click a Luau error or warning to jump to its line"));
     variables_ = new QTreeWidget;
     variables_->setObjectName(QStringLiteral("luaVariables"));
     variables_->setHeaderLabels({tr("Variable"), tr("Value"), tr("Type")});
@@ -596,11 +749,26 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent) {
         if (CodeEdit* edit = current()) edit->save();
     });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &CodeEditorPanel::closeTab);
+    connect(tabs_, &QTabWidget::currentChanged, this, [this] {
+        updateStrictButton();
+        if (CodeEdit* edit = current(); edit != nullptr && isLuauScript(edit->path())) {
+            checkSyntax(edit);
+        } else {
+            diagnostics_->clear();
+            errorCount_ = 0;
+            warningCount_ = 0;
+            diagBadge_->hide();
+            updateBottomPaneVisibility();
+        }
+    });
     connect(diagnostics_, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) {
         if (item == nullptr) return;
         const QString file = item->data(Qt::UserRole).toString();
         if (file.isEmpty()) return;
-        openFile(file, item->data(Qt::UserRole + 1).toInt());
+        if (CodeEdit* edit = openFile(file, item->data(Qt::UserRole + 1).toInt())) {
+            const int col = item->data(Qt::UserRole + 2).toInt();
+            if (col > 0) edit->goToLine(item->data(Qt::UserRole + 1).toInt(), col);
+        }
     });
     connect(callStack_, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) {
         if (item == nullptr) return;
@@ -608,6 +776,11 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent) {
         if (file.isEmpty() || !QFileInfo::exists(file)) return;
         openFile(file, item->data(Qt::UserRole + 1).toInt());
     });
+    updateStrictButton();
+}
+
+void CodeEditorPanel::setProjectRoot(const QString& root) {
+    analyzer_->setProjectRoot(app::toPath(root));
 }
 
 CodeEdit* CodeEditorPanel::current() const { return qobject_cast<CodeEdit*>(tabs_->currentWidget()); }
@@ -625,6 +798,44 @@ void CodeEditorPanel::updateBottomPaneVisibility() {
     bottomTabs_->setVisible(debugPaused_ || diagnostics_->count() > 0);
 }
 
+void CodeEditorPanel::updateStrictButton() {
+    CodeEdit* edit = current();
+    const bool luau = edit != nullptr && isLuauScript(edit->path());
+    strictButton_->setEnabled(luau);
+    if (!luau) {
+        strictButton_->setChecked(false);
+        return;
+    }
+    const QString firstLine = edit->document()->firstBlock().text().trimmed();
+    strictButton_->setChecked(firstLine == QLatin1String("--!strict"));
+}
+
+void CodeEditorPanel::toggleStrictMode() {
+    CodeEdit* edit = current();
+    if (edit == nullptr || !isLuauScript(edit->path())) return;
+    QTextCursor c(edit->document());
+    c.beginEditBlock();
+    const QTextBlock first = edit->document()->firstBlock();
+    const QString text = first.text().trimmed();
+    if (text == QLatin1String("--!strict") || text == QLatin1String("--!nonstrict") || text == QLatin1String("--!nocheck")) {
+        c.setPosition(first.position());
+        c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        if (text == QLatin1String("--!strict")) {
+            // Remove the line cleanly.
+            if (first.next().isValid()) c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+            c.removeSelectedText();
+        } else {
+            c.insertText(QStringLiteral("--!strict"));
+        }
+    } else {
+        c.setPosition(0);
+        c.insertText(QStringLiteral("--!strict\n"));
+    }
+    c.endEditBlock();
+    updateStrictButton();
+    checkSyntax(edit);
+}
+
 CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
     const QString absolute = QFileInfo(path).absoluteFilePath();
     const std::string targetKey = lua_debug::keyOf(app::toPath(absolute));
@@ -637,23 +848,32 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
         }
     }
     auto* edit = new CodeEdit(absolute);
+    edit->setAnalyzer(analyzer_.get());
     const int index = tabs_->addTab(edit, QFileInfo(absolute).fileName());
     tabs_->setTabToolTip(index, absolute);
     tabs_->setCurrentIndex(index);
     connect(edit->document(), &QTextDocument::modificationChanged, this, [this, edit] { updateTabTitle(edit); });
+    connect(edit, &QPlainTextEdit::textChanged, this, [this, edit] {
+        if (edit == current() && isLuauScript(edit->path())) {
+            updateStrictButton();
+            liveCheckTimer_->start();
+        }
+    });
     connect(edit, &CodeEdit::breakpointsChanged, this, [](const QString& file, const std::set<int>& lines) {
         lua_debug::setBreakpoints(lua_debug::keyOf(app::toPath(file)), lines);
     });
     connect(edit, &CodeEdit::saved, this, [this, edit](const QString& file) {
+        liveCheckTimer_->stop();
         if (isLuauScript(file)) {
             if (checkSyntax(edit)) {
-                status_->setText(tr("Saved %1 — Luau syntax OK (auto-reloads in Play mode)").arg(QFileInfo(file).fileName()));
+                status_->setText(tr("Saved %1 — Luau OK (auto-reloads in Play mode)").arg(QFileInfo(file).fileName()));
             }
         } else {
             status_->setText(tr("Saved %1").arg(QFileInfo(file).fileName()));
         }
     });
     if (line > 0) edit->goToLine(line);
+    updateStrictButton();
     if (isLuauScript(absolute)) checkSyntax(edit);
     return edit;
 }
@@ -661,35 +881,84 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
 bool CodeEditorPanel::checkSyntax(CodeEdit* edit) {
     if (edit == nullptr) edit = current();
     diagnostics_->clear();
+    errorCount_ = 0;
+    warningCount_ = 0;
     if (edit == nullptr || !isLuauScript(edit->path())) {
+        diagBadge_->hide();
         updateBottomPaneVisibility();
         return true;
     }
     const std::string code = edit->toPlainText().toStdString();
-    const std::string name = QFileInfo(edit->path()).fileName().toStdString();
-    std::string error;
-    if (LuaHost::checkSyntax(code, name, error)) {
-        updateBottomPaneVisibility();
-        return true;
+    const std::string fileName = QFileInfo(edit->path()).fileName().toStdString();
+    const std::string fullPath = edit->path().toStdString();
+
+    std::vector<LuauDiagnostic> diags = analyzer_->analyze(fullPath, code);
+
+    // Also run the Luau bytecode compiler check so any compiler-only diagnostic is always surfaced.
+    std::string compileErr;
+    if (!LuaHost::checkSyntax(code, fileName, compileErr)) {
+        const QString msg = QString::fromStdString(compileErr);
+        static const QRegularExpression luaErr(QStringLiteral(R"(^(.+?):(\d+):\s*(.*)$)"));
+        int line = 1;
+        QString detail = msg;
+        if (const auto m = luaErr.match(msg); m.hasMatch()) {
+            line = m.captured(2).toInt();
+            detail = m.captured(3);
+        }
+        const bool alreadyReported = std::any_of(diags.begin(), diags.end(), [&](const LuauDiagnostic& d) {
+            return d.isError && d.line == line;
+        });
+        if (!alreadyReported) {
+            diags.insert(diags.begin(), LuauDiagnostic{line, 1, line, 2, true, "SyntaxError", detail.toStdString()});
+        }
     }
-    const QString msg = QString::fromStdString(error);
-    static const QRegularExpression luaErr(QStringLiteral(R"(^(.+?):(\d+):\s*(.*)$)"));
-    int line = 1;
-    QString detail = msg;
-    if (const auto m = luaErr.match(msg); m.hasMatch()) {
-        line = m.captured(2).toInt();
-        detail = m.captured(3);
+
+    edit->setDiagnostics(diags);
+
+    const QString shortName = QFileInfo(edit->path()).fileName();
+    for (const LuauDiagnostic& d : diags) {
+        if (d.isError) ++errorCount_;
+        else ++warningCount_;
+        auto* item = new QListWidgetItem(
+            app::theme::icon(d.isError ? QStringLiteral("error") : QStringLiteral("warning")),
+            QStringLiteral("%1:%2:%3  [%4] %5")
+                .arg(shortName)
+                .arg(d.line)
+                .arg(d.column)
+                .arg(QString::fromStdString(d.code), QString::fromStdString(d.message)));
+        item->setData(Qt::UserRole, edit->path());
+        item->setData(Qt::UserRole + 1, d.line);
+        item->setData(Qt::UserRole + 2, d.column);
+        diagnostics_->addItem(item);
     }
-    auto* item = new QListWidgetItem(
-        app::theme::icon(QStringLiteral("error")),
-        QStringLiteral("%1:%2  %3").arg(QFileInfo(edit->path()).fileName()).arg(line).arg(detail));
-    item->setData(Qt::UserRole, edit->path());
-    item->setData(Qt::UserRole + 1, line);
-    diagnostics_->addItem(item);
-    bottomTabs_->setCurrentWidget(diagnostics_);
+
+    diagBadge_->show();
+    if (errorCount_ > 0) {
+        diagBadge_->setText(warningCount_ > 0 ? tr("%1 err · %2 warn").arg(errorCount_).arg(warningCount_)
+                                              : tr("%1 error(s)").arg(errorCount_));
+        diagBadge_->setStyleSheet(QStringLiteral(
+            "background: #351b1b; border: 1px solid #753030; border-radius: 4px; "
+            "padding: 2px 8px; color: #f48787; font-weight: 600; font-size: 8.5pt;"));
+        bottomTabs_->setCurrentWidget(diagnostics_);
+        status_->setText(tr("Luau: %1 error(s) in %2 (line %3)")
+                             .arg(errorCount_)
+                             .arg(shortName)
+                             .arg(diags.front().line));
+    } else if (warningCount_ > 0) {
+        diagBadge_->setText(tr("%1 warning(s)").arg(warningCount_));
+        diagBadge_->setStyleSheet(QStringLiteral(
+            "background: #2f2616; border: 1px solid #6b5320; border-radius: 4px; "
+            "padding: 2px 8px; color: #f6d365; font-weight: 600; font-size: 8.5pt;"));
+        status_->setText(tr("Luau: %1 warning(s) in %2").arg(warningCount_).arg(shortName));
+    } else {
+        diagBadge_->setText(tr("Luau OK"));
+        diagBadge_->setStyleSheet(QStringLiteral(
+            "background: #182b20; border: 1px solid #2b5a3a; border-radius: 4px; "
+            "padding: 2px 8px; color: #7be0a0; font-weight: 600; font-size: 8.5pt;"));
+    }
+
     updateBottomPaneVisibility();
-    status_->setText(tr("Luau syntax error in %1 (line %2)").arg(QFileInfo(edit->path()).fileName()).arg(line));
-    return false;
+    return errorCount_ == 0;
 }
 
 void CodeEditorPanel::setDebugPaused(const lua_debug::PauseState& state) {

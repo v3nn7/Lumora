@@ -562,10 +562,11 @@ TEST(CodeEditor, EditsSavesChecksLuaSyntaxAndHasNoBuildButton) {
         EXPECT_NE(text.find("-- changed"), std::string::npos) << "Ctrl+S wrote the file";
     }
 
-    // A Lua syntax error shows up in diagnostics on save and clicking it jumps to the line.
+    // A Luau syntax error shows up in diagnostics on save and clicking it jumps to the line.
     edit->setPlainText(QStringLiteral("local G = Behaviour:extend()\nlocal broken = (\nreturn G\n"));
     QCoreApplication::sendEvent(edit, &save);
-    EXPECT_EQ(panel.diagnosticCount(), 1);
+    EXPECT_GE(panel.diagnosticCount(), 1);
+    EXPECT_GE(panel.errorCount(), 1);
     auto* list = panel.findChild<QListWidget*>(QStringLiteral("luaDiagnostics"));
     ASSERT_NE(list, nullptr);
     ASSERT_NE(list->item(0), nullptr);
@@ -589,6 +590,56 @@ TEST(CodeEditor, EditsSavesChecksLuaSyntaxAndHasNoBuildButton) {
     EXPECT_FALSE(panel.isDebugPaused());
     EXPECT_EQ(edit->pausedLine(), 0);
     lua_debug::clearBreakpoints();
+}
+
+TEST(CodeEditor, LuauTypeCheckerSquigglesAutocompleteAndStrictToggle) {
+    test::TempDir dir;
+    std::filesystem::create_directories(dir.path() / "Scripts");
+    std::ofstream(dir.path() / "Scripts" / "helpers.luau")
+        << "--!strict\nlocal M = {}\nfunction M.double(x: number): number\n    return x * 2\nend\nreturn M\n";
+    const auto file = dir.path() / "Scripts" / "Player.luau";
+    std::ofstream(file) << "--!strict\n"
+                           "local helpers = require(\"helpers\")\n"
+                           "local Player = Behaviour:extend()\n"
+                           "function Player:update(dt: number)\n"
+                           "    local v = vec3(1, 2, 3)\n"
+                           "    local d: number = helpers.double(v:length() + dt)\n"
+                           "    self:moveBy(vec3(d, 0, 0))\n"
+                           "end\n"
+                           "return Player\n";
+
+    editor::CodeEditorPanel panel;
+    panel.setProjectRoot(app::toQString(dir.path()));
+    editor::CodeEdit* edit = panel.openFile(app::toQString(file));
+    ASSERT_NE(edit, nullptr);
+    EXPECT_EQ(panel.errorCount(), 0) << "valid strict Lumora script with require() passes type checking";
+
+    // Type error in strict mode produces inline diagnostic squiggle + errorCount >= 1.
+    edit->setPlainText(QStringLiteral("--!strict\nlocal x: number = \"not a number\"\nreturn x\n"));
+    EXPECT_FALSE(panel.checkSyntax(edit));
+    EXPECT_GE(panel.errorCount(), 1);
+    ASSERT_FALSE(edit->diagnostics().empty());
+    EXPECT_EQ(edit->diagnostics().front().line, 2);
+
+    // Toggling --!strict off removes the directive header cleanly.
+    panel.toggleStrictMode();
+    EXPECT_FALSE(edit->toPlainText().startsWith(QStringLiteral("--!strict")));
+    panel.toggleStrictMode();
+    EXPECT_TRUE(edit->toPlainText().startsWith(QStringLiteral("--!strict\n")));
+
+    // Type-aware autocomplete & hover type query via LuauAnalyzer.
+    const std::string src = "--!strict\nlocal p = vec3(1, 2, 3)\nlocal n = p.\n";
+    const auto completions = panel.analyzer().complete(file.string(), src, 3, 13);
+    bool sawNormalized = false;
+    for (const auto& c : completions) {
+        if (c.label == "normalized") sawNormalized = true;
+    }
+    EXPECT_TRUE(sawNormalized) << "Luau.Analysis autocomplete should infer Vec3 methods on p.";
+
+    const std::string hoverSrc = "--!strict\nlocal count: number = 42\nreturn count\n";
+    const auto ty = panel.analyzer().hoverType(file.string(), hoverSrc, 3, 9);
+    ASSERT_TRUE(ty.has_value());
+    EXPECT_EQ(*ty, "number");
 }
 
 #include "editor/ScriptApiCatalog.hpp"
@@ -984,6 +1035,33 @@ TEST_F(EditorUiTest, PreviewsRenderAndChangedModelsReload) {
 
 #include <QSettings>
 #include <QTabWidget>
+
+TEST_F(EditorUiTest, DockLayoutPresetsAndInteractiveTitleBars) {
+    editor::EditorWindow* editor = openEditor();
+    ASSERT_NE(editor, nullptr);
+    EXPECT_TRUE(editor->dockOptions().testFlag(QMainWindow::GroupedDragging));
+    EXPECT_EQ(editor->tabPosition(Qt::BottomDockWidgetArea), QTabWidget::North);
+    EXPECT_EQ(editor->tabPosition(Qt::RightDockWidgetArea), QTabWidget::North);
+
+    const auto docks = editor->findChildren<QDockWidget*>();
+    ASSERT_FALSE(docks.isEmpty());
+    for (QDockWidget* dock : docks) {
+        ASSERT_NE(dock->titleBarWidget(), nullptr) << dock->objectName().toStdString();
+        EXPECT_EQ(dock->titleBarWidget()->objectName(), QStringLiteral("dockTitle"));
+    }
+
+    editor->applyLayoutPreset(editor::EditorWindow::LayoutPreset::Scripting);
+    processEvents();
+    EXPECT_TRUE(editor->codeInMainArea()) << "Scripting preset moves Code into Main Area";
+
+    editor->applyLayoutPreset(editor::EditorWindow::LayoutPreset::LevelDesign);
+    processEvents();
+    EXPECT_FALSE(editor->codeInMainArea()) << "Level Design preset restores Code to dock";
+
+    editor->applyLayoutPreset(editor::EditorWindow::LayoutPreset::Default);
+    processEvents();
+    EXPECT_FALSE(editor->codeInMainArea());
+}
 
 TEST_F(EditorUiTest, CodeEditorMovesIntoTheMainArea) {
     editor::EditorWindow* editor = openEditor();

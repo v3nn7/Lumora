@@ -376,6 +376,11 @@ SceneRenderer::SceneRenderer(RenderContext& context) : ctx_(context) {
     post.pixelEntry = "PSShaftsAdd";
     post.blend = BlendMode::Additive;
     shaftsAdd_ = make(post);
+    try {
+        casSharpen_ = ctx_.createComputePipeline("sharpen.comp", "CSMain");
+    } catch (const std::exception& e) {
+        log::warn("Renderer", "CAS sharpening disabled: {}", e.what());
+    }
 }
 
 SceneRenderer::~SceneRenderer() {

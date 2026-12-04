@@ -263,6 +263,7 @@ private:
     // Temporal anti-aliasing: the jitter sequence, last frame's matrices (camera and per object,
     // by entity) and two history images that swap every frame.
     nvrhi::ComputePipelineHandle taa_;
+    nvrhi::ComputePipelineHandle casSharpen_;
     nvrhi::ComputePipelineHandle motionBlur_;
     nvrhi::ComputePipelineHandle contactShadows_;
     nvrhi::ComputePipelineHandle exposureHistogram_;

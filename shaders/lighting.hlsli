@@ -22,6 +22,9 @@ struct Surface {
     float3 sheenColor;       // velvet / cloth retro-reflection
     float sheenRoughness;
     float transmission;      // share of the dielectric diffuse light that passes through instead (glass)
+    float anisotropy;        // [-1..1] brushed metal / silk / hair anisotropic GGX strength (0 = isotropic)
+    float3 tangent;          // world-space tangent for anisotropic specular
+    float3 bitangent;        // world-space bitangent for anisotropic specular
 };
 
 void surfaceDefaults(inout Surface s) {
@@ -32,6 +35,98 @@ void surfaceDefaults(inout Surface s) {
     s.sheenColor = 0.0.xxx;
     s.sheenRoughness = 0.0;
     s.transmission = 0.0;
+    s.anisotropy = 0.0;
+    float3 up = abs(s.normal.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    s.tangent = normalize(cross(up, s.normal));
+    s.bitangent = cross(s.normal, s.tangent);
+}
+
+/// Anisotropic GGX NDF (Burley / Disney 2012, Filament).
+float distributionGGXAnisotropic(float NdotH, float TdotH, float BdotH, float at, float ab) {
+    float a2 = at * ab;
+    float3 f = float3(ab * TdotH, at * BdotH, a2 * NdotH);
+    float w2 = a2 / max(dot(f, f), 1e-7);
+    return a2 * w2 * w2 / PI;
+}
+
+/// Anisotropic height-correlated Smith visibility (Heitz 2014).
+float visibilitySmithGGXAnisotropic(float NdotV, float NdotL, float TdotV, float BdotV,
+                                    float TdotL, float BdotL, float at, float ab) {
+    float lambdaV = NdotL * length(float3(at * TdotV, ab * BdotV, NdotV));
+    float lambdaL = NdotV * length(float3(at * TdotL, ab * BdotL, NdotL));
+    return 0.5 / max(lambdaV + lambdaL, 1e-5);
+}
+
+#if defined(LUMORA_STAGE_FRAG) || defined(LUMORA_COMPUTE)
+/// Parallax Occlusion Mapping (POM) with binary refinement: computes displaced UV for a height map
+/// (white = raised, black = recessed) without extra geometry.
+float2 parallaxOcclusionUv(uint heightTexIdx, uint samplerIdx, float2 uv, float3 viewDirTS, float heightScale) {
+    if (heightScale <= 1e-4 || viewDirTS.z <= 0.05) {
+        return uv;
+    }
+    const float minLayers = 8.0;
+    const float maxLayers = 24.0;
+    float numLayers = lerp(maxLayers, minLayers, abs(viewDirTS.z));
+    float layerDepth = 1.0 / numLayers;
+    float2 deltaUv = (viewDirTS.xy / max(viewDirTS.z, 0.15)) * (heightScale / numLayers);
+
+    float2 currUv = uv;
+    float currLayer = 0.0;
+    float currHeight = 1.0 - gTextures[heightTexIdx].SampleLevel(gSamplers[samplerIdx], currUv, 0.0).r;
+
+    [loop] for (int i = 0; i < 24 && currLayer < currHeight; ++i) {
+        currUv -= deltaUv;
+        currHeight = 1.0 - gTextures[heightTexIdx].SampleLevel(gSamplers[samplerIdx], currUv, 0.0).r;
+        currLayer += layerDepth;
+    }
+
+    float2 prevUv = currUv + deltaUv;
+    float afterDepth = currHeight - currLayer;
+    float beforeDepth = (1.0 - gTextures[heightTexIdx].SampleLevel(gSamplers[samplerIdx], prevUv, 0.0).r) - (currLayer - layerDepth);
+    float weight = saturate(afterDepth / max(afterDepth - beforeDepth, 1e-5));
+    return lerp(currUv, prevUv, weight);
+}
+#endif
+
+/// Dynamic Rain / Wetness & Puddles: darkens porous surfaces, forms smooth reflective puddles on
+/// upward-facing geometry, and adds expanding raindrop ripple normals.
+void applyWetnessAndPuddles(inout Surface s, float wetness, float time) {
+    if (wetness <= 1e-4) {
+        return;
+    }
+    float upMask = saturate((s.geometricNormal.y - 0.65) / 0.25);
+    // Low-frequency world-space puddle mask.
+    float2 p = s.position.xz * 0.35;
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n00 = frac(sin(dot(i, float2(127.1, 311.7))) * 43758.5453);
+    float n10 = frac(sin(dot(i + float2(1, 0), float2(127.1, 311.7))) * 43758.5453);
+    float n01 = frac(sin(dot(i + float2(0, 1), float2(127.1, 311.7))) * 43758.5453);
+    float n11 = frac(sin(dot(i + float2(1, 1), float2(127.1, 311.7))) * 43758.5453);
+    float puddleNoise = lerp(lerp(n00, n10, f.x), lerp(n01, n11, f.x), f.y);
+    float puddle = saturate((puddleNoise - (1.0 - wetness * 0.75)) * 4.0) * upMask;
+
+    // Porous darkening on wet non-metals.
+    float porosity = (1.0 - s.metallic) * saturate(s.roughness * 1.4 - 0.15);
+    s.albedo = lerp(s.albedo, s.albedo * s.albedo * 0.68, porosity * wetness);
+    s.roughness = lerp(s.roughness, min(s.roughness, 0.22), wetness * 0.7);
+
+    if (puddle > 0.01) {
+        // Animated raindrop ripple rings inside puddles.
+        float2 cell = floor(s.position.xz * 3.5);
+        float2 local = frac(s.position.xz * 3.5) - 0.5;
+        float seed = frac(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);
+        float t = frac(time * 0.9 + seed);
+        float dist = length(local);
+        float ring = sin((dist - t * 0.45) * 42.0) * exp(-dist * 7.0) * (1.0 - t) * step(dist, t * 0.48 + 0.05);
+        float2 rippleGrad = dist > 1e-4 ? (local / dist) * ring * 0.18 : 0.0.xx;
+        float3 puddleNormal = normalize(float3(rippleGrad.x, 1.0, rippleGrad.y));
+        s.normal = normalize(lerp(s.normal, puddleNormal, puddle));
+        s.roughness = lerp(s.roughness, 0.035, puddle);
+        s.clearcoat = max(s.clearcoat, puddle * 0.85);
+        s.clearcoatRoughness = lerp(s.clearcoatRoughness, 0.03, puddle);
+    }
 }
 
 float maxComponent(float3 v) {
@@ -130,7 +225,21 @@ float3 evaluateLight(Surface s, float3 L, float3 radiance) {
     float alpha = s.roughness * s.roughness;
     float3 F0 = lerp(s.specularF0, s.albedo, s.metallic);
     float3 F = fresnelSchlick(LdotH, F0);
-    float3 specular = distributionGGX(NdotH, alpha) * visibilitySmithGGXCorrelated(NdotV, NdotL, alpha) * F;
+    float3 specular;
+    if (abs(s.anisotropy) > 1e-3) {
+        float at = max(alpha * (1.0 + s.anisotropy), 0.002);
+        float ab = max(alpha * (1.0 - s.anisotropy), 0.002);
+        float TdotH = dot(s.tangent, H);
+        float BdotH = dot(s.bitangent, H);
+        float TdotV = dot(s.tangent, s.view);
+        float BdotV = dot(s.bitangent, s.view);
+        float TdotL = dot(s.tangent, L);
+        float BdotL = dot(s.bitangent, L);
+        specular = distributionGGXAnisotropic(NdotH, TdotH, BdotH, at, ab) *
+                   visibilitySmithGGXAnisotropic(NdotV, NdotL, TdotV, BdotV, TdotL, BdotL, at, ab) * F;
+    } else {
+        specular = distributionGGX(NdotH, alpha) * visibilitySmithGGXCorrelated(NdotV, NdotL, alpha) * F;
+    }
     specular *= energyCompensation(environmentBrdf(NdotV, s.roughness), F0);
     float3 diffuse = (1.0 - F) * (1.0 - s.metallic) * (1.0 - s.transmission) * s.albedo *
                      diffuseBurley(NdotV, NdotL, LdotH, s.roughness);

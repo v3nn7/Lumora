@@ -97,6 +97,11 @@ ComponentRegistry makeBuiltin() {
             ranged(R::field(&MeshRendererComponent::alphaCutoff, "alphaCutoff", "Alpha Cutoff (-1 = model)", FieldKind::Float), -1.0f, 1.0f, 0.01f),
             R::field(&MeshRendererComponent::doubleSided, "doubleSided", "Two-Sided", FieldKind::Bool),
             ranged(R::field(&MeshRendererComponent::opacity, "opacity", "Opacity", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            ranged(R::field(&MeshRendererComponent::dirtAmount, "dirtAmount", "Dirt Level", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            ranged(R::field(&MeshRendererComponent::dirtRoughness, "dirtRoughness", "Dirt Roughness", FieldKind::Float), 0.02f, 1.0f, 0.01f),
+            R::field(&MeshRendererComponent::dirtColor, "dirtColor", "Dirt Color", FieldKind::Color),
+            R::field(&MeshRendererComponent::dirtTexture, "dirtTexture", "Dirt Texture", FieldKind::Asset),
+            ranged(R::field(&MeshRendererComponent::dirtTiling, "dirtTiling", "Dirt Tiling", FieldKind::Float), 0.05f, 50.0f, 0.1f),
         };
         reg.add(std::move(d));
     }
@@ -450,6 +455,14 @@ ComponentRegistry makeBuiltin() {
         d.fields = {
             R::field(&RotatorComponent::axis, "axis", "Axis", FieldKind::Vec3),
             ranged(R::field(&RotatorComponent::speedDeg, "speed", "Speed (deg/s)", FieldKind::Float), -3600.0f, 3600.0f, 1.0f),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto d = R::describe<PrefabInstanceComponent>("PrefabInstance", "Prefab Instance");
+        d.fields = {
+            R::field(&PrefabInstanceComponent::sourcePath, "sourcePath", "Prefab Asset", FieldKind::Asset),
+            R::field(&PrefabInstanceComponent::unpack, "unpack", "Unpack", FieldKind::Bool),
         };
         reg.add(std::move(d));
     }

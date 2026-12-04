@@ -286,6 +286,16 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
                                       textures.index(*settings.assets, mrMap, TextureKind::Data, block, wanted),
                                       textures.index(*settings.assets, emissiveMap, TextureKind::Color, block, wanted),
                                       textures.index(*settings.assets, normalMap, TextureKind::Normal, block, wanted));
+            const float dirtAmt = std::clamp(m != nullptr ? m->dirtAmount : mesh.dirtAmount, 0.0f, 1.0f);
+            const float dirtRough = std::clamp(m != nullptr ? m->dirtRoughness : mesh.dirtRoughness, 0.02f, 1.0f);
+            const float dirtTile = std::max(m != nullptr ? m->dirtTiling : mesh.dirtTiling, 0.01f);
+            const std::string& dirtMap = m != nullptr ? m->dirtTexture : mesh.dirtTexture;
+            const std::uint32_t dirtIdx =
+                (dirtAmt > 0.0f && !dirtMap.empty())
+                    ? textures.index(*settings.assets, dirtMap, TextureKind::Color, block, wanted)
+                    : kNoTexture;
+            obj.dirtParams = glm::vec4(dirtAmt, dirtRough, dirtTile, std::bit_cast<float>(dirtIdx));
+            obj.dirtColor = glm::vec4(m != nullptr ? m->dirtColor : mesh.dirtColor, 0.0f);
         } else if (settings.assets != nullptr) {
             // Off screen, only its shadow: the base colour's alpha still cuts out leaves (a small
             // copy is enough; without it a tree out of view would cast solid cards).
@@ -293,6 +303,14 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
             const std::string& baseMap = m != nullptr ? m->baseColorTexture : candidates[i].mesh->baseColorTexture;
             constexpr float kShadowTexels = 256.0f;
             obj.textures.x = ctx_.textures().index(*settings.assets, baseMap, TextureKind::Color, settings.blockOnAssets, kShadowTexels);
+        } else if (p.visible) {
+            const MeshRendererComponent& mesh = *candidates[i].mesh;
+            const MaterialAsset* m = candidates[i].material.get();
+            const float dirtAmt = std::clamp(m != nullptr ? m->dirtAmount : mesh.dirtAmount, 0.0f, 1.0f);
+            const float dirtRough = std::clamp(m != nullptr ? m->dirtRoughness : mesh.dirtRoughness, 0.02f, 1.0f);
+            const float dirtTile = std::max(m != nullptr ? m->dirtTiling : mesh.dirtTiling, 0.01f);
+            obj.dirtParams = glm::vec4(dirtAmt, dirtRough, dirtTile, std::bit_cast<float>(kNoTexture));
+            obj.dirtColor = glm::vec4(m != nullptr ? m->dirtColor : mesh.dirtColor, 0.0f);
         }
         {
             // Last frame's transform of this object (by entity, mesh and copy) for motion vectors.

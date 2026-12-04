@@ -5,11 +5,17 @@ find_program(LUMORA_GLSLC glslc
     HINTS $ENV{VULKAN_SDK}/bin $ENV{VULKAN_SDK}/Bin
     REQUIRED)
 option(LUMORA_BUILD_DXIL "Compile the shaders to DXIL too (needs DXC)" ${LUMORA_WITH_D3D12})
+option(LUMORA_BUILD_WGSL "Translate compiled SPIR-V shaders to WGSL via Tint (for WebGPU)" ${LUMORA_WITH_WEBGPU})
 if(LUMORA_BUILD_DXIL)
     find_program(LUMORA_DXC dxc
         HINTS $ENV{VULKAN_SDK}/bin $ENV{VULKAN_SDK}/Bin "$ENV{WindowsSdkVerBinPath}/x64"
         REQUIRED)
     file(GLOB LUMORA_SHADER_HEADERS ${CMAKE_SOURCE_DIR}/shaders/*.hlsli)
+endif()
+if(LUMORA_BUILD_WGSL)
+    find_program(LUMORA_TINT tint
+        HINTS $ENV{DAWN_DIR}/bin $ENV{VULKAN_SDK}/bin $ENV{VULKAN_SDK}/Bin
+        REQUIRED)
 endif()
 
 # lumora_add_shader(<out_list_var> SOURCE <file.hlsl> STAGE <vert|frag|comp> ENTRY <fn> OUTPUT <name.spv>)
@@ -58,6 +64,16 @@ function(lumora_add_shader out_list)
             COMMENT "Compiling shader ${SH_OUTPUT} to DXIL"
             VERBATIM)
         list(APPEND ${out_list} ${dxil})
+    endif()
+    if(LUMORA_BUILD_WGSL)
+        string(REGEX REPLACE "\\.spv$" ".wgsl" wgsl ${out})
+        add_custom_command(
+            OUTPUT ${wgsl}
+            COMMAND ${LUMORA_TINT} --format wgsl -o ${wgsl} ${out}
+            DEPENDS ${out}
+            COMMENT "Translating shader ${SH_OUTPUT} to WGSL"
+            VERBATIM)
+        list(APPEND ${out_list} ${wgsl})
     endif()
     set(${out_list} ${${out_list}} PARENT_SCOPE)
 endfunction()

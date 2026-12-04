@@ -7,6 +7,7 @@
 #include "runtime/RvoCrowd.hpp"
 #include "scene/DebugDraw.hpp"
 #include "scene/Hud.hpp"
+#include "scene/MultiScene.hpp"
 #include "scene/WorldStreaming.hpp"
 #include <cstdint>
 #include <memory>
@@ -72,6 +73,13 @@ public:
     /// behaviours, physics, animation and sound are recreated and time() restarts at 0. Scripts
     /// ask for it with loadScene(); the switch happens at the end of their step.
     Result<> loadScene(const std::filesystem::path& relativePath);
+    /// Loads a sub-scene additively into the current scene without clearing existing entities.
+    [[nodiscard]] Result<SubSceneId> loadSceneAdditive(const std::filesystem::path& relativePath,
+                                                       std::string nameOverride = {});
+    /// Unloads an additively loaded sub-scene by id.
+    [[nodiscard]] Result<> unloadSubScene(SubSceneId id);
+    [[nodiscard]] MultiSceneManager& multiScene() noexcept { return multiScene_; }
+    [[nodiscard]] const MultiSceneManager& multiScene() const noexcept { return multiScene_; }
     /// Counts scene switches, so hosts can notice one (and refresh what shows the scene).
     [[nodiscard]] std::uint64_t sceneLoads() const noexcept { return sceneLoads_; }
     /// The scene file last loaded with loadScene() (project-relative), empty before any.
@@ -126,6 +134,7 @@ private:
     std::unique_ptr<AudioWorld> audio_;
     std::unique_ptr<AnimationSystem> animation_;
     std::filesystem::path projectRoot_;
+    MultiSceneManager multiScene_;
     HudCanvas hud_;
     DebugDraw debug_;
     std::unique_ptr<net::NetSession> net_;    // before the behaviours: it calls them, never the other way at teardown

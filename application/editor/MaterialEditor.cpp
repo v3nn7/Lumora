@@ -104,6 +104,13 @@ const std::vector<MaterialField>& materialFields() {
         add(describe("attenuationColor", "Absorption Color", FieldKind::Color), color(&MaterialAsset::attenuationColor));
         add(describe("attenuationDistance", "Absorption Distance", FieldKind::Float, 0.0f, 1000.0f, 0.05f),
             number(&MaterialAsset::attenuationDistance));
+        group = "Dirt / Weathering";
+        add(describe("dirtAmount", "Dirt Level", FieldKind::Float, 0.0f, 1.0f, 0.01f), number(&MaterialAsset::dirtAmount));
+        add(describe("dirtRoughness", "Dirt Roughness", FieldKind::Float, 0.02f, 1.0f, 0.01f),
+            number(&MaterialAsset::dirtRoughness));
+        add(describe("dirtColor", "Dirt Color", FieldKind::Color), color(&MaterialAsset::dirtColor));
+        add(describe("dirtTexture", "Dirt Texture", FieldKind::Asset), text(&MaterialAsset::dirtTexture));
+        add(describe("dirtTiling", "Dirt Tiling", FieldKind::Float, 0.05f, 50.0f, 0.1f), number(&MaterialAsset::dirtTiling));
         return f;
     }();
     return fields;

@@ -85,13 +85,21 @@ nvrhi::SamplerHandle makeSampler(nvrhi::IDevice* gpu, const nvrhi::SamplerDesc& 
 
 } // namespace
 
-const char* backendName(GraphicsBackend backend) noexcept { return backend == GraphicsBackend::D3D12 ? "Direct3D 12" : "Vulkan"; }
+const char* backendName(GraphicsBackend backend) noexcept {
+    switch (backend) {
+        case GraphicsBackend::D3D12: return "Direct3D 12";
+        case GraphicsBackend::WebGPU: return "WebGPU";
+        case GraphicsBackend::Vulkan:
+        default: return "Vulkan";
+    }
+}
 
 std::optional<GraphicsBackend> parseBackend(std::string_view name) noexcept {
     std::string lower(name);
     for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (lower == "vulkan" || lower == "vk") return GraphicsBackend::Vulkan;
     if (lower == "d3d12" || lower == "dx12" || lower == "direct3d12") return GraphicsBackend::D3D12;
+    if (lower == "webgpu" || lower == "wgpu") return GraphicsBackend::WebGPU;
     return std::nullopt;
 }
 

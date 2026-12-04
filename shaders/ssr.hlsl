@@ -27,10 +27,27 @@
 
 [[vk::binding(0, 1)]] [[spv::format_rgba16f]] RWTexture2D<float4> gOut DX_REGISTER_SPACE(u0, space1);
 
-static const int kSteps = 40;
-static const int kRefine = 6;
+static const int kSteps = 64;
+static const int kRefine = 8;
 
 float interleavedGradientNoise(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
+
+/// Heitz (2018) GGX Visible Normal Distribution Function (VNDF) importance sampling.
+/// Produces physically accurate, low-variance glossy reflections without grazing-angle dark halos.
+float3 sampleGGXVNDF(float3 Ve, float alpha, float2 u) {
+    float3 Vh = normalize(float3(alpha * Ve.x, alpha * Ve.y, max(Ve.z, 1e-4)));
+    float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+    float3 T1 = lensq > 0.0 ? float3(-Vh.y, Vh.x, 0.0) * rsqrt(lensq) : float3(1.0, 0.0, 0.0);
+    float3 T2 = cross(Vh, T1);
+    float r = sqrt(saturate(u.x));
+    float phi = 2.0 * PI * u.y;
+    float t1 = r * cos(phi);
+    float t2 = r * sin(phi);
+    float s = 0.5 * (1.0 + Vh.z);
+    t2 = (1.0 - s) * sqrt(saturate(1.0 - t1 * t1)) + s * t2;
+    float3 Nh = t1 * T1 + t2 * T2 + sqrt(saturate(1.0 - t1 * t1 - t2 * t2)) * Vh;
+    return normalize(float3(alpha * Nh.x, alpha * Nh.y, max(0.0, Nh.z)));
+}
 
 /// Reverse-Z infinite projection: depth = near / view depth.
 float viewDepth(float depth, float near) { return depth > 0.0 ? near / depth : 1e9; }
@@ -67,22 +84,23 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     const float frame = gPush.param3;
     float3 R = reflect(-V, N);
     float startOffset = 0.5;
-    if (jitter) {
+    if (jitter && roughness > 0.03) {
         float2 xi = float2(interleavedGradientNoise(float2(p) + frame * 5.588238),
                            interleavedGradientNoise(float2(p.yx) + frame * 7.137921 + 13.0));
-        xi.y *= 0.75;
+        xi.x *= 0.85;  // trim extreme tail fireflies while preserving glossy lobe spread
         float alpha = roughness * roughness;
-        float phi = 2.0 * PI * xi.x;
-        float cosTheta = sqrt((1.0 - xi.y) / (1.0 + (alpha * alpha - 1.0) * xi.y));
-        float sinTheta = sqrt(saturate(1.0 - cosTheta * cosTheta));
         float3 up = abs(N.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
         float3 t = normalize(cross(up, N));
         float3 b = cross(N, t);
-        float3 H = normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + N * cosTheta);
+        float3 Ve = float3(dot(V, t), dot(V, b), max(dot(V, N), 1e-4));
+        float3 Hlocal = sampleGGXVNDF(Ve, alpha, xi);
+        float3 H = normalize(t * Hlocal.x + b * Hlocal.y + N * Hlocal.z);
         float3 sampled = reflect(-V, H);
         if (dot(sampled, N) > 0.0) {
             R = sampled;
         }
+        startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
+    } else if (jitter) {
         startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
     }
 
@@ -184,24 +202,27 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     const float near = mul(gFrame.viewProjection, float4(gFrame.cameraPositionTime.xyz + float3(0.0, 0.0, 1.0), 1.0)).z;
     const float centreDepth = viewDepth(depth, near);
 
-    // Neighbours' rays (a rotated ring, wider for rougher surfaces) on the same surface; each is
-    // weighted by 1 / (1 + luminance) so a single bright hit does not become a speck.
-    const float radius = 3.0 * saturate(roughness / 0.4);
+    // Neighbours' rays (roughness-scaled bilateral ring): mirror-smooth surfaces stay crisp while
+    // rough / dirty spots (mud, grime, smeared blood) gather a wide, blurry, imprecise reflection.
+    // Roughness edge-stopping prevents dirty patches from bleeding blur onto adjacent clean glass/metal.
+    const float radius = 6.0 * saturate(roughness / 0.55);
     const float angle = (gPush.flags & 1u) != 0u ? interleavedGradientNoise(float2(p) + gPush.param3 * 2.3) * 2.0 * PI : 0.0;
     float3 radiance = 0.0;
     float radianceWeight = 0.0;
     float confidence = 0.0;
     float total = 0.0;
-    [unroll] for (int i = 0; i < 9; ++i) {
+    [unroll] for (int i = 0; i < 13; ++i) {
         int2 q = p;
         if (i > 0) {
-            float a = angle + float(i) * (2.0 * PI / 8.0);
-            float r = radius * (i % 2 == 0 ? 1.0 : 0.5);
+            float a = angle + float(i) * (2.0 * PI / 12.0);
+            float r = radius * ((i % 3 == 0) ? 1.0 : ((i % 3 == 1) ? 0.65 : 0.35));
             q = clamp(p + int2(round(float2(cos(a), sin(a)) * r)), int2(0, 0), size - 1);
         }
         float4 nr = normalTex.Load(int3(q, 0));
         float d = viewDepth(depthTex.Load(int3(q, 0)).r, near);
-        float w = pow(saturate(dot(N, nr.xyz)), 8.0) * saturate(1.0 - abs(d - centreDepth) / (0.05 * centreDepth + 0.05));
+        float roughWeight = exp(-abs(nr.w - roughness) * 10.0);
+        float w = pow(saturate(dot(N, nr.xyz)), 10.0) *
+                  saturate(1.0 - abs(d - centreDepth) / (0.04 * centreDepth + 0.04)) * roughWeight;
         if (i == 0) {
             w = 1.0;
         }

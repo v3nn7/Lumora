@@ -77,6 +77,12 @@ struct MeshRendererComponent {
     /// behind it, sorted back to front, casting no shadow. The base colour map's alpha
     /// multiplies it. Imported see-through materials (glTF BLEND) are drawn so at any value.
     float opacity = 1.0f;
+    // Surface dirt / grime / blood / mud overlay (blurs & distorts reflections where dirty).
+    float dirtAmount = 0.0f;
+    float dirtRoughness = 0.85f;
+    glm::vec3 dirtColor{0.25f, 0.20f, 0.14f};
+    std::string dirtTexture;
+    float dirtTiling = 1.0f;
 };
 
 enum class LightType : std::int32_t { Directional = 0, Point = 1, Spot = 2 };
@@ -378,6 +384,12 @@ struct ModelNodeComponent {
 struct RotatorComponent {
     glm::vec3 axis{0.0f, 1.0f, 0.0f};
     float speedDeg = 45.0f;
+};
+
+/// Marks an entity as an instance of a `.lprefab` asset, enabling nested prefabs and overrides.
+struct PrefabInstanceComponent {
+    std::string sourcePath;  // project-relative path to the source .lprefab
+    bool unpack = false;     // if true, save inline instead of as a nested prefabRef
 };
 
 enum class BodyMotion : std::int32_t { Static = 0, Kinematic = 1, Dynamic = 2 };

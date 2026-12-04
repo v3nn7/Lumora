@@ -2,6 +2,7 @@
 
 #include "core/JobSystem.hpp"
 #include "core/Log.hpp"
+#include "core/Profiler.hpp"
 #include "core/Timer.hpp"
 #include "renderer/GpuTypes.hpp"
 #include "renderer/RenderContext.hpp"
@@ -256,8 +257,13 @@ FrameResult Renderer::renderD3D12(PresentTarget& target, const Scene& scene, con
 
 FrameResult Renderer::render(PresentTarget& target, const Scene& scene, const CameraView& camera,
                              const RenderSettings& settings) {
+    LUMORA_PROFILE_ZONE_NAMED("Renderer::render");
     const auto held = lock();
-    if (target.d3d12Swapchain_) return renderD3D12(target, scene, camera, settings);
+    if (target.d3d12Swapchain_) {
+        const FrameResult r = renderD3D12(target, scene, camera, settings);
+        LUMORA_PROFILE_FRAME();
+        return r;
+    }
     rhi::Swapchain& swapchain = *target.swapchain_;
     if (target.dirty_ || !swapchain.valid()) {
         waitIdle();

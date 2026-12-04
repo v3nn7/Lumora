@@ -7,7 +7,9 @@
 #include <lua.h>
 #include <luacode.h>
 #include <lualib.h>
+#if !defined(__EMSCRIPTEN__)
 #include <Luau/CodeGen.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -552,7 +554,11 @@ bool compileAndLoad(lua_State* L, std::string_view code, const std::string& chun
         return false;
     }
     if (compileNative) {
+#if !defined(__EMSCRIPTEN__)
         Luau::CodeGen::compile(L, -1, 0);
+#else
+        (void)compileNative;
+#endif
     }
     return true;
 }
@@ -887,10 +893,12 @@ LuaHost::LuaHost(const script::EngineApi* api, std::filesystem::path projectRoot
     cb->interrupt = watchdogInterrupt;
     cb->debugstep = debugStepCallback;
 
+#if !defined(__EMSCRIPTEN__)
     if (Luau::CodeGen::isSupported()) {
         Luau::CodeGen::create(L_);
         codeGenReady_ = true;
     }
+#endif
 
     // Luau's standard library is sandboxed by design (no io, package, dofile, loadfile, os.execute, string.dump).
     luaL_openlibs(L_);
@@ -935,7 +943,9 @@ LuaHost::~LuaHost() {
 
 bool LuaHost::protectedCall(int args, int results, std::string& error) {
     const bool debugging = debuggerActive();
+#if !defined(__EMSCRIPTEN__)
     if (codeGenReady_) Luau::CodeGen::setNativeExecutionEnabled(L_, !debugging);
+#endif
     if (debugging) {
         auto& d = debugState();
         std::scoped_lock lock(d.mutex);

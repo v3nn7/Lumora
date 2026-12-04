@@ -92,6 +92,18 @@ float terrainNoise(float2 p) {
                 lerp(terrainHash(i + float2(0, 1)), terrainHash(i + float2(1, 1)), f.x), f.y);
 }
 
+/// Multi-octave organic FBM used for procedural surface grime/smudges when no custom dirt texture is set.
+float dirtFbm(float2 p) {
+    float v = 0.0;
+    float amp = 0.5;
+    [unroll] for (int i = 0; i < 3; ++i) {
+        v += amp * terrainNoise(p);
+        p = p * 2.07 + float2(17.3, 9.2);
+        amp *= 0.5;
+    }
+    return v;
+}
+
 /// Terrain: grass on flat ground, rock (packed in flags.z as sqrt-encoded RGB8) on slopes, or
 /// 4-layer splatmap (R=grass, G=rock, B=sand in emissiveRoughness.rgb, A=snow in sheen.rgb) when
 /// a splatmap texture is bound in textures.z.
@@ -264,13 +276,46 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
         s.roughness *= mr.g;
         s.metallic *= mr.b;
     }
+    // Surface dirt / grime / blood / mud overlay: raises roughness, suppresses metallic sheen, and
+    // subtly warps normals at stain edges so reflections become blurry and imprecise where dirty.
+    float dirtMask = 0.0;
+    const float dirtAmount = saturate(object.dirtParams.x);
+    if (dirtAmount > 0.001) {
+        const float dirtRoughness = clamp(object.dirtParams.y, 0.02, 1.0);
+        const float dirtTiling = max(object.dirtParams.z, 0.01);
+        const uint dirtTex = asuint(object.dirtParams.w);
+        const float2 dirtUv = baseUv * dirtTiling;
+        float3 dirtAlbedo = object.dirtColor.rgb;
+        float rawMask = 0.0;
+        if (dirtTex != NO_TEXTURE) {
+            float4 dt = sampleMaterial(dirtTex, dirtUv);
+            dirtAlbedo *= dt.rgb;
+            // Use alpha if the texture has transparency (e.g. blood/mud decals); otherwise luminance contrast.
+            float texMask = dt.a < 0.99 ? dt.a : saturate(1.0 - dot(dt.rgb, float3(0.299, 0.587, 0.114)) + 0.35);
+            rawMask = smoothstep(1.0 - dirtAmount * 1.15, 1.0 - dirtAmount * 0.25 + 0.05, texMask) * dirtAmount;
+        } else {
+            float noiseVal = dirtFbm(dirtUv * 4.5 + input.worldPosition.xz * 0.35);
+            rawMask = smoothstep(1.0 - dirtAmount * 1.15, 1.0 - dirtAmount * 0.35 + 0.08, noiseVal) * dirtAmount;
+        }
+        dirtMask = saturate(rawMask);
+        s.albedo = lerp(s.albedo, dirtAlbedo, dirtMask);
+        s.metallic = lerp(s.metallic, 0.0, dirtMask);
+        s.roughness = lerp(s.roughness, max(s.roughness, dirtRoughness), dirtMask);
+    }
+    // Micro-normal perturbation along stain edges (taken in uniform control flow for derivatives).
+    const float dMaskDx = ddx(dirtMask);
+    const float dMaskDy = ddy(dirtMask);
+    if (dirtMask > 0.001) {
+        float3 edgeBump = normalize(s.normal - (dpdx * dMaskDx + dpdy * dMaskDy) * 1.25);
+        s.normal = normalize(lerp(s.normal, edgeBump, dirtMask * 0.65));
+    }
     // Derivatives in uniform control flow: the normal-map branch above depends only on the draw.
     s.roughness = antialiasedRoughness(clamp(s.roughness, 0.02, 1.0), ddx(s.normal), ddy(s.normal));
     // Material extensions: index of refraction and specular tint (F0), clear coat, sheen, transmission.
     surfaceDefaults(s);
     float iorRatio = (object.uvTransformU.w - 1.0) / max(object.uvTransformU.w + 1.0, 1e-4);
     s.specularF0 = min(iorRatio * iorRatio * object.specularClearcoat.rgb, 1.0.xxx) * object.uvTransformV.w;
-    s.clearcoat = saturate(object.specularClearcoat.w);
+    s.clearcoat = saturate(object.specularClearcoat.w) * (1.0 - dirtMask * 0.9);
     s.clearcoatRoughness = saturate(object.transmission.y);
     s.sheenColor = isTerrain ? 0.0.xxx : max(object.sheen.rgb, 0.0.xxx);
     s.sheenRoughness = saturate(object.sheen.w);

@@ -101,6 +101,8 @@ struct GpuObject {
     uint4 graphTextures0;      // the graph's texture slots 0-3 (bindless)
     uint4 graphTextures1;      // ... 4-7
     float4 lod;                // LOD blending: x the finer level's share of the pixels (0 = none), y 1 on the finer level's copy
+    float4 dirtParams;         // x dirtAmount (0..1), y dirtRoughness, z dirtTiling, w asuint(dirtTexture bindless index)
+    float4 dirtColor;          // rgb linear dirt tint (e.g. mud, blood, grime)
 };
 
 /// The material's texture coordinates (KHR_texture_transform).

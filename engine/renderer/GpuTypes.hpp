@@ -126,9 +126,13 @@ struct GpuObject {
     // Material graph (MaterialGraph.hpp): bindless program textures and their instruction counts.
     glm::uvec4 graph{kNoTexture, 0u, kNoTexture, 0u};  // x fragment program, y its length, z vertex program, w its length
     glm::uvec4 graphTextures[2]{glm::uvec4(kNoTexture), glm::uvec4(kNoTexture)};  // the graph's texture slots (bindless)
-    // LOD blending: x the finer level's share of the pixels (0 = no cross-fade), y 1 on the
+    // LOD blending: x the finer level's share of the pixels (0 = none), y 1 on the
     // finer level's copy (it keeps the pixels the coarser one gives up).
     glm::vec4 lod{0.0f};
+    // Surface dirt / grime / blood / mud overlay:
+    // dirtParams: x = dirtAmount (0..1), y = dirtRoughness (0.02..1), z = dirtTiling, w = asfloat(dirtTexture bindless index)
+    glm::vec4 dirtParams{0.0f, 0.85f, 1.0f, std::bit_cast<float>(kNoTexture)};
+    glm::vec4 dirtColor{0.25f, 0.20f, 0.14f, 0.0f};
 };
 
 struct PushConstants {

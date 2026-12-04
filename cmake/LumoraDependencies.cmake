@@ -166,6 +166,19 @@ target_include_directories(lumora_webp SYSTEM INTERFACE ${libwebp_SOURCE_DIR}/sr
 target_link_libraries(lumora_webp INTERFACE webpdecoder)
 set_target_properties(webpdecoder PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+if(LUMORA_ENABLE_TRACY)
+    FetchContent_Declare(tracy
+        URL https://github.com/wolfpld/tracy/archive/refs/tags/v0.11.1.tar.gz
+        URL_HASH SHA256=2c119f56d9022473b829c765a84b7c27820122246046158b1f4c762535c69072
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SYSTEM)
+    set(TRACY_ENABLE ON CACHE BOOL "" FORCE)
+    set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
+    set(TRACY_STATIC ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(tracy)
+    set_target_properties(TracyClient PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+
 if(LUMORA_BUILD_TESTS)
     FetchContent_Declare(googletest
         URL https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz

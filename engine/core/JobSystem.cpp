@@ -1,4 +1,5 @@
 #include "core/JobSystem.hpp"
+#include "core/Profiler.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -8,6 +9,10 @@
 namespace lumora {
 
 JobSystem::JobSystem(unsigned workers) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // Single-threaded WebAssembly runs jobs inline without spawning background threads.
+    (void)workers;
+#else
     if (workers == 0) {
         const unsigned hw = std::thread::hardware_concurrency();
         workers = hw > 1 ? hw - 1 : 1;
@@ -16,6 +21,7 @@ JobSystem::JobSystem(unsigned workers) {
     for (unsigned i = 0; i < workers; ++i) {
         workers_.emplace_back([this](std::stop_token stop) { workerLoop(stop); });
     }
+#endif
 }
 
 JobSystem::~JobSystem() {
@@ -30,6 +36,10 @@ JobSystem& JobSystem::global() {
 }
 
 void JobSystem::enqueue(std::move_only_function<void()> job) {
+    if (workers_.empty()) {
+        if (job) job();
+        return;
+    }
     {
         std::scoped_lock lock(mutex_);
         queue_.push_back(std::move(job));
@@ -55,6 +65,7 @@ bool JobSystem::runOne() {
 }
 
 void JobSystem::workerLoop(std::stop_token stop) {
+    LUMORA_PROFILE_THREAD("LumoraWorker");
     while (!stop.stop_requested()) {
         std::move_only_function<void()> job;
         {

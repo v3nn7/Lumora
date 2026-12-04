@@ -33,6 +33,9 @@ endif()
 
 option(LUMORA_BUILD_TESTS "Build Lumora unit tests" ON)
 option(LUMORA_BUILD_APP "Build Qt 6 applications (Hub, Editor, Player)" ON)
+option(LUMORA_BUILD_STANDALONE_PLAYER "Build Qt-free standalone player (SDL3 / Emscripten)" OFF)
+option(LUMORA_ENABLE_TRACY "Enable Tracy CPU profiler instrumentation" OFF)
+option(LUMORA_WITH_WEBGPU "Build the WebGPU back end (Dawn / Emscripten)" OFF)
 option(LUMORA_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(LUMORA_ENABLE_SANITIZERS "Enable ASan/UBSan (Debug, GCC/Clang)" OFF)
 
@@ -55,6 +58,9 @@ else()
 endif()
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake)
+if(EMSCRIPTEN)
+    include(LumoraEmscripten)
+endif()
 include(LumoraCompilerOptions)
 include(LumoraModules)
 include(LumoraDependencies)
@@ -63,6 +69,7 @@ include(LumoraShaders)
 
 add_subdirectory(engine)
 add_subdirectory(runtime)
+add_subdirectory(player/standalone)
 add_subdirectory(shaders)
 add_subdirectory(application)
 

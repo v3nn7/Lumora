@@ -11,6 +11,7 @@
 #include "common/ProjectUi.hpp"
 #include "editor/Thumbnails.hpp"
 
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -24,13 +25,16 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QRegularExpression>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QToolButton>
 #include <QTreeView>
 #include <QUrl>
@@ -151,6 +155,26 @@ ContentBrowserPanel::ContentBrowserPanel(const QString& projectRoot, QWidget* pa
     reveal->setToolTip(tr("Show in file manager"));
     bar->addWidget(up_);
     bar->addLayout(crumbs_, 1);
+    searchEdit_ = new QLineEdit;
+    searchEdit_->setPlaceholderText(tr("Search project assets..."));
+    searchEdit_->setClearButtonEnabled(true);
+    searchEdit_->setMaximumWidth(240);
+    typeFilter_ = new QComboBox;
+    typeFilter_->addItem(tr("All Types"), static_cast<int>(assets::AssetKind::Any));
+    typeFilter_->addItem(tr("Scenes"), static_cast<int>(assets::AssetKind::Scene));
+    typeFilter_->addItem(tr("Models"), static_cast<int>(assets::AssetKind::Model));
+    typeFilter_->addItem(tr("Textures"), static_cast<int>(assets::AssetKind::Texture));
+    typeFilter_->addItem(tr("Materials"), static_cast<int>(assets::AssetKind::Material));
+    typeFilter_->addItem(tr("Material Graphs"), static_cast<int>(assets::AssetKind::MaterialGraph));
+    typeFilter_->addItem(tr("Prefabs"), static_cast<int>(assets::AssetKind::Prefab));
+    typeFilter_->addItem(tr("Scripts"), static_cast<int>(assets::AssetKind::Script));
+    typeFilter_->addItem(tr("Visual Scripts"), static_cast<int>(assets::AssetKind::VisualScript));
+    typeFilter_->addItem(tr("Audio"), static_cast<int>(assets::AssetKind::Audio));
+    typeFilter_->addItem(tr("UI Documents"), static_cast<int>(assets::AssetKind::UiDocument));
+    typeFilter_->addItem(tr("Animators"), static_cast<int>(assets::AssetKind::Animator));
+    typeFilter_->addItem(tr("Timelines"), static_cast<int>(assets::AssetKind::Timeline));
+    bar->addWidget(searchEdit_);
+    bar->addWidget(typeFilter_);
     bar->addWidget(newButton);
     bar->addWidget(import);
     bar->addWidget(reveal);
@@ -186,12 +210,30 @@ ContentBrowserPanel::ContentBrowserPanel(const QString& projectRoot, QWidget* pa
     view_->setEditTriggers(QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
     view_->setContextMenuPolicy(Qt::CustomContextMenu);
 
+    searchList_ = new QListWidget;
+    searchList_->setIconSize(QSize(32, 32));
+    searchList_->setSelectionMode(QAbstractItemView::SingleSelection);
+    searchList_->setAlternatingRowColors(true);
+
+    viewStack_ = new QStackedWidget;
+    viewStack_->addWidget(view_);
+    viewStack_->addWidget(searchList_);
+
     auto* split = new QSplitter;
     split->addWidget(tree_);
-    split->addWidget(view_);
+    split->addWidget(viewStack_);
     split->setStretchFactor(1, 1);
     split->setSizes({170, 500});
     layout->addWidget(split, 1);
+
+    connect(searchEdit_, &QLineEdit::textChanged, this, [this] { updateSearchResults(); });
+    connect(typeFilter_, &QComboBox::currentIndexChanged, this, [this] { updateSearchResults(); });
+    connect(searchList_, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) {
+        if (item != nullptr) activate(item->data(Qt::UserRole).toString());
+    });
+    connect(searchList_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* current, QListWidgetItem*) {
+        if (current != nullptr) emit assetSelected(current->data(Qt::UserRole).toString());
+    });
 
     connect(view_, &QListView::activated, this,
             [this](const QModelIndex& index) { activate(model_->fileInfo(index).absoluteFilePath()); });
@@ -239,6 +281,29 @@ void ContentBrowserPanel::navigate(const QString& dir) {
     tree_->setCurrentIndex(treeIndex);
     tree_->expand(treeIndex);
     rebuildBreadcrumbs();
+}
+
+void ContentBrowserPanel::updateSearchResults() {
+    const QString query = searchEdit_->text().trimmed();
+    const auto kind = static_cast<assets::AssetKind>(typeFilter_->currentData().toInt());
+    if (query.isEmpty() && kind == assets::AssetKind::Any) {
+        viewStack_->setCurrentWidget(view_);
+        return;
+    }
+    searchIndex_.rebuild(std::filesystem::path(root_.toStdString()));
+    const auto matches = searchIndex_.search(query.toStdString(), kind, 256);
+    searchList_->clear();
+    for (const auto& m : matches) {
+        const QString absPath = QString::fromStdString(m.entry.absolutePath.string());
+        const QString label = QStringLiteral("%1  (%2)")
+                                  .arg(QString::fromStdString(m.entry.filename),
+                                       QString::fromStdString(m.entry.relativePath));
+        auto* item = new QListWidgetItem(iconOf(absPath), label);
+        item->setData(Qt::UserRole, absPath);
+        item->setToolTip(QString::fromStdString(m.entry.relativePath));
+        searchList_->addItem(item);
+    }
+    viewStack_->setCurrentWidget(searchList_);
 }
 
 void ContentBrowserPanel::rebuildBreadcrumbs() {

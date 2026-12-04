@@ -69,6 +69,11 @@ nlohmann::json materialToJson(const MaterialAsset& m) {
         {"thickness", m.thickness},
         {"attenuationDistance", m.attenuationDistance},
         {"attenuationColor", vec(m.attenuationColor)},
+        {"dirtAmount", m.dirtAmount},
+        {"dirtRoughness", m.dirtRoughness},
+        {"dirtColor", vec(m.dirtColor)},
+        {"dirtTexture", m.dirtTexture},
+        {"dirtTiling", m.dirtTiling},
     };
 }
 
@@ -117,7 +122,9 @@ Result<MaterialAsset> materialFromJson(const nlohmann::json& j) {
                               number("clearcoatRoughness", m.clearcoatRoughness), vector("sheenColor", m.sheenColor),
                               number("sheenRoughness", m.sheenRoughness), number("transmission", m.transmission),
                               number("thickness", m.thickness), number("attenuationDistance", m.attenuationDistance),
-                              vector("attenuationColor", m.attenuationColor)}) {
+                              vector("attenuationColor", m.attenuationColor), number("dirtAmount", m.dirtAmount),
+                              number("dirtRoughness", m.dirtRoughness), vector("dirtColor", m.dirtColor),
+                              text("dirtTexture", m.dirtTexture), number("dirtTiling", m.dirtTiling)}) {
         if (!r) return std::unexpected(r.error());
     }
     if (alphaMode < 0 || alphaMode > 2) return makeError("'alphaMode' must be 0 (opaque), 1 (cut out) or 2 (transparent)");

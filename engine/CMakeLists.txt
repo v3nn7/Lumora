@@ -20,11 +20,16 @@ lumora_engine_module(core
         core/Uuid.cpp
         core/FileSystem.cpp
         core/JobSystem.cpp
+        core/Profiler.cpp
         core/MemoryAllocators.cpp
         core/ArchetypeStore.cpp
         core/FiberJobSystem.cpp
         platform/Paths.cpp
     DEPS Threads::Threads)
+if(LUMORA_ENABLE_TRACY)
+    target_link_libraries(lumora_core PUBLIC Tracy::TracyClient)
+    target_compile_definitions(lumora_core PUBLIC LUMORA_TRACY_ENABLED=1)
+endif()
 
 lumora_engine_module(input
     SOURCES input/InputState.cpp
@@ -43,6 +48,7 @@ lumora_engine_module(assets
         assets/CgltfImpl.cpp
         assets/AssetLibrary.cpp
         assets/AssetImport.cpp
+        assets/AssetSearch.cpp
         assets/Image.cpp
         assets/StbImpl.cpp
         assets/ExrImpl.cpp
@@ -59,6 +65,7 @@ lumora_engine_module(scene
         scene/ComponentRegistry.cpp
         scene/SceneSerializer.cpp
         scene/Prefab.cpp
+        scene/MultiScene.cpp
         scene/ScenePatch.cpp
         scene/Camera.cpp
         scene/Picking.cpp
@@ -103,6 +110,7 @@ lumora_engine_module(renderer
         ${CMAKE_CURRENT_BINARY_DIR}/generated/HudFont.cpp
         renderer/RenderContext.cpp
         renderer/d3d12/D3D12Context.cpp
+        renderer/webgpu/WebGpuContext.cpp
         renderer/Renderer.cpp
         renderer/RenderThread.cpp
         renderer/SceneRenderer.cpp
@@ -119,6 +127,7 @@ lumora_engine_module(renderer
         renderer/GpuParticles.cpp
         renderer/SdfGi.cpp
         renderer/RestirLighting.cpp
+        renderer/ImageDiff.cpp
     DEPS lumora_scene Vulkan::Vulkan nvrhi_vk nvrhi)
 
 # The HUD font (DejaVu Sans, Latin subset) compiled into the renderer as a byte array.
@@ -142,4 +151,9 @@ target_link_libraries(lumora_renderer PRIVATE stb lumora_bc7enc)
 if(LUMORA_WITH_D3D12)
     target_compile_definitions(lumora_renderer PRIVATE LUMORA_WITH_D3D12=1)
     target_link_libraries(lumora_renderer PRIVATE nvrhi_d3d12 d3d12 dxgi dxguid)
+endif()
+
+# WebGPU back end (Dawn or Emscripten emdawnwebgpu).
+if(LUMORA_WITH_WEBGPU OR EMSCRIPTEN)
+    target_compile_definitions(lumora_renderer PRIVATE LUMORA_WITH_WEBGPU=1)
 endif()

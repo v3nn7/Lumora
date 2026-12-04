@@ -9,6 +9,8 @@
 #include <cstdlib>
 
 int main(int argc, char** argv) {
+    ::testing::InitGoogleTest(&argc, argv);
+    if (::testing::GTEST_FLAG(list_tests)) return RUN_ALL_TESTS();
     // Never touch the user's real configuration (recent projects, editor layout).
     QTemporaryDir configDir;
     qputenv("XDG_CONFIG_HOME", configDir.path().toUtf8());
@@ -17,7 +19,6 @@ int main(int argc, char** argv) {
     QApplication::setOrganizationName(QStringLiteral("LumoraTests"));
     QApplication::setApplicationName(QStringLiteral("LumoraUiTests"));
     QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
     lumora::Logger::instance().setMinLevel(lumora::LogLevel::Warn);
     return RUN_ALL_TESTS();
 }

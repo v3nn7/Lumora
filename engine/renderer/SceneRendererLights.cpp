@@ -380,6 +380,108 @@ void SceneRenderer::prepareFrame(SceneFrame& f) {
     {
         const LightGrid grid = buildLightGrid(pointLights, camera.view, camera.projection, extent.width, extent.height);
         fc.lightGrid = glm::uvec4(grid.tilesX, grid.tilesY, grid.tileSize, static_cast<std::uint32_t>(pointLights.size()));
+
+        // Pack 2D lights & 2D shadow caster segments right after 3D point lights in frame.pointLights.
+        // Layout starting at base = fc.lightGrid.w:
+        //   [base + 0]                       : Global 2D ambient (colorIntensity.rgb)
+        //   [base + 1 .. base + light2dCount]: 2D point/spot lights (max 31)
+        //   [base + 1 + light2dCount ..]     : 2D shadow segments packed 4 per GpuLight (float4(ax, ay, bx, by))
+        auto toLinear2D = [](const glm::vec3& srgb) { return glm::pow(glm::max(srgb, glm::vec3(0.0f)), glm::vec3(2.2f)); };
+        bool hasLights2D = false;
+        glm::vec3 ambient2D(0.14f, 0.16f, 0.20f);
+        bool explicitAmbient2D = false;
+        std::vector<GpuLight> lights2D;
+        for (auto [e, l2d, world] : reg.view<Light2DComponent, WorldTransformComponent>().each()) {
+            hasLights2D = true;
+            const glm::vec3 colLin = toLinear2D(l2d.color);
+            if (l2d.type == Light2DType::Ambient) {
+                if (!explicitAmbient2D) {
+                    ambient2D = glm::vec3(0.0f);
+                    explicitAmbient2D = true;
+                }
+                ambient2D += colLin * std::max(l2d.intensity, 0.0f);
+                continue;
+            }
+            if (lights2D.size() >= 31u) continue;
+            const glm::vec3 pos(world.matrix[3]);
+            glm::vec2 dir(world.matrix[0][0], world.matrix[0][1]);
+            const float dLen = glm::length(dir);
+            dir = dLen > 1e-4f ? dir / dLen : glm::vec2(1.0f, 0.0f);
+            const float outer = glm::radians(std::clamp(l2d.outerAngleDeg, 1.0f, 180.0f));
+            const float inner = glm::radians(std::clamp(l2d.innerAngleDeg, 0.5f, l2d.outerAngleDeg));
+            GpuLight gl{};
+            gl.positionRange = glm::vec4(pos.x, pos.y, std::max(l2d.lightZ, 0.05f), std::max(l2d.radius, 0.1f));
+            gl.colorIntensity = glm::vec4(colLin, std::max(l2d.intensity, 0.0f));
+            gl.directionType = glm::vec4(dir.x, dir.y, std::max(l2d.falloff, 0.2f), static_cast<float>(l2d.type));
+            gl.spot = glm::vec4(std::cos(outer), std::cos(inner), l2d.castShadows ? 1.0f : 0.0f,
+                                std::clamp(l2d.shadowSoftness, 0.0f, 2.0f));
+            lights2D.push_back(gl);
+        }
+
+        std::vector<glm::vec4> shadowSegs2D;
+        if (hasLights2D) {
+            constexpr std::size_t kMaxSegs2D = 124;  // fits in 7-bit push flag count (<= 127)
+            auto addSeg = [&](glm::vec2 a, glm::vec2 b) {
+                if (shadowSegs2D.size() < kMaxSegs2D) shadowSegs2D.emplace_back(a.x, a.y, b.x, b.y);
+            };
+            for (auto [e, sc, world] : reg.view<ShadowCaster2DComponent, WorldTransformComponent>().each()) {
+                const glm::vec2 half = glm::max(sc.size, glm::vec2(0.05f)) * 0.5f;
+                const glm::vec2 c = sc.offset;
+                auto xf = [&](float lx, float ly) {
+                    const glm::vec4 p = world.matrix * glm::vec4(lx, ly, 0.0f, 1.0f);
+                    return glm::vec2(p.x, p.y);
+                };
+                const glm::vec2 p0 = xf(c.x - half.x, c.y - half.y);
+                const glm::vec2 p1 = xf(c.x + half.x, c.y - half.y);
+                const glm::vec2 p2 = xf(c.x + half.x, c.y + half.y);
+                const glm::vec2 p3 = xf(c.x - half.x, c.y + half.y);
+                addSeg(p0, p1);
+                addSeg(p1, p2);
+                addSeg(p2, p3);
+                addSeg(p3, p0);
+            }
+            for (auto [e, tm, world] : reg.view<TilemapComponent, WorldTransformComponent>().each()) {
+                if (!tm.castShadows2D || tm.width <= 0 || tm.height <= 0) continue;
+                const auto tiles = tm.decodeTiles();
+                const float cell = std::max(tm.cellSize, 0.05f);
+                auto solid = [&](std::int32_t x, std::int32_t y) {
+                    if (x < 0 || y < 0 || x >= tm.width || y >= tm.height) return false;
+                    return tiles[static_cast<std::size_t>(y) * static_cast<std::size_t>(tm.width) + static_cast<std::size_t>(x)] >= 0;
+                };
+                auto xf = [&](float lx, float ly) {
+                    const glm::vec4 p = world.matrix * glm::vec4(lx, ly, 0.0f, 1.0f);
+                    return glm::vec2(p.x, p.y);
+                };
+                for (std::int32_t y = 0; y < tm.height && shadowSegs2D.size() < kMaxSegs2D; ++y) {
+                    for (std::int32_t x = 0; x < tm.width && shadowSegs2D.size() < kMaxSegs2D; ++x) {
+                        if (!solid(x, y)) continue;
+                        const float x0 = static_cast<float>(x) * cell, y0 = static_cast<float>(y) * cell;
+                        const float x1 = x0 + cell, y1 = y0 + cell;
+                        if (!solid(x, y - 1)) addSeg(xf(x0, y0), xf(x1, y0));
+                        if (!solid(x + 1, y)) addSeg(xf(x1, y0), xf(x1, y1));
+                        if (!solid(x, y + 1)) addSeg(xf(x1, y1), xf(x0, y1));
+                        if (!solid(x - 1, y)) addSeg(xf(x0, y1), xf(x0, y0));
+                    }
+                }
+            }
+
+            GpuLight amb{};
+            amb.colorIntensity = glm::vec4(ambient2D, 1.0f);
+            pointLights.push_back(amb);
+            for (const GpuLight& gl : lights2D) pointLights.push_back(gl);
+            for (std::size_t i = 0; i < shadowSegs2D.size(); i += 4) {
+                GpuLight pack{};
+                pack.positionRange = shadowSegs2D[i];
+                if (i + 1 < shadowSegs2D.size()) pack.colorIntensity = shadowSegs2D[i + 1];
+                if (i + 2 < shadowSegs2D.size()) pack.directionType = shadowSegs2D[i + 2];
+                if (i + 3 < shadowSegs2D.size()) pack.spot = shadowSegs2D[i + 3];
+                pointLights.push_back(pack);
+            }
+            f.hasLights2D = true;
+            f.light2dCount = static_cast<std::uint32_t>(lights2D.size());
+            f.shadow2dSegCount = static_cast<std::uint32_t>(shadowSegs2D.size());
+        }
+
         if (pointLights.empty()) pointLights.push_back(GpuLight{});  // storage buffers may not be empty
         frame.pointLights.write(gpu, std::as_bytes(std::span(pointLights)), DynamicBuffer::Kind::Structured,
                                 sizeof(GpuLight), "FramePointLights");

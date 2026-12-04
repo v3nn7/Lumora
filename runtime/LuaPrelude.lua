@@ -135,6 +135,17 @@ function Behaviour:playSpriteAnim(startFrame, frameCount, fps, loop, e)
     return engine.sprite2d(e or self.entity, 3, startFrame or 0, frameCount or 1, fps or 12, loop == nil and true or loop) ~= 0
 end
 function Behaviour:stopSpriteAnim(e) return engine.sprite2d(e or self.entity, 4, 0, 0, 0, 0) ~= 0 end
+function Behaviour:shakeCamera2D(intensity, duration)
+    return engine.sprite2d(self.entity, 5, math.floor((intensity or 0.3) * 1000), 0, duration or 0.25, 0) ~= 0
+end
+function Behaviour:setCamera2DTarget(target)
+    local ent = type(target) == "string" and self:find(target) or (target or self.entity)
+    if not ent then return false end
+    return engine.sprite2d(ent, 6, 0, 0, 0, 0) ~= 0
+end
+function Behaviour:setLight2D(intensity, radius, e)
+    return engine.sprite2d(e or self.entity, 7, math.floor((intensity or 1.0) * 1000), 0, radius or 0, 0) ~= 0
+end
 function Behaviour:addImpulse(v, e) engine.addForce(e or self.entity, v.x, v.y, v.z, true) end
 --- Returns nil, or { entity, point, normal, distance }.
 function Behaviour:raycast(origin, direction, maxDistance)

@@ -54,45 +54,90 @@ void SceneRenderer::addSprites2D(SceneFrame& f) {
         std::int32_t orderInLayer = 0;
         float worldZ = 0.0f;
         std::uint32_t texture = kNoTexture;
+        std::uint32_t normalTexture = kNoTexture;
+        std::uint32_t flags = 0;
         std::array<ParticleVertex, 6> verts;
     };
 
     auto toLinear = [](const glm::vec3& srgb) { return glm::pow(glm::max(srgb, glm::vec3(0.0f)), glm::vec3(2.2f)); };
-    auto resolveTex = [&](const std::string& key) -> std::uint32_t {
+    auto resolveTex = [&](const std::string& key, TextureKind kind = TextureKind::Color) -> std::uint32_t {
         if (key.empty() || settings.assets == nullptr) return kNoTexture;
-        return ctx_.textures().index(*settings.assets, key, TextureKind::Color, settings.blockOnAssets);
+        return ctx_.textures().index(*settings.assets, key, kind, settings.blockOnAssets);
+    };
+    auto makeFlags = [&](bool receiveLight, float normalStrength) -> std::uint32_t {
+        if (!f.hasLights2D || !receiveLight) return 0u;
+        const std::uint32_t lc = std::min(f.light2dCount, 127u);
+        const std::uint32_t sc = std::min(f.shadow2dSegCount, 255u);
+        const std::uint32_t ns = static_cast<std::uint32_t>(std::clamp(std::lround(normalStrength * 256.0f), 0l, 65535l));
+        return 1u | (lc << 1u) | (sc << 8u) | (ns << 16u);
     };
 
     std::vector<SpriteQuad> quads;
+    const glm::vec2 camXY(f.camera.position.x, f.camera.position.y);
+    const float timeSec = static_cast<float>(f.timeSeconds);
 
-    // 1. SpriteRendererComponent entities
+    // 1. SpriteRendererComponent entities (with optional Parallax2DComponent & 2D Normal Map)
     for (auto [e, sp, wt] : reg.view<SpriteRendererComponent, WorldTransformComponent>().each()) {
         if (!sp.visible || sp.opacity <= 0.001f) continue;
         const float hw = std::max(sp.size.x, 0.001f) * 0.5f;
         const float hh = std::max(sp.size.y, 0.001f) * 0.5f;
-        const glm::mat4& m = wt.matrix;
-        const glm::vec3 p00 = glm::vec3(m * glm::vec4(-hw, -hh, 0.0f, 1.0f));
-        const glm::vec3 p10 = glm::vec3(m * glm::vec4(hw, -hh, 0.0f, 1.0f));
-        const glm::vec3 p11 = glm::vec3(m * glm::vec4(hw, hh, 0.0f, 1.0f));
-        const glm::vec3 p01 = glm::vec3(m * glm::vec4(-hw, hh, 0.0f, 1.0f));
         float u0 = sp.uvRect.x, v0 = sp.uvRect.y, u1 = sp.uvRect.z, v1 = sp.uvRect.w;
         if (sp.flipX) std::swap(u0, u1);
         if (sp.flipY) std::swap(v0, v1);
         const glm::vec4 col(toLinear(sp.color), std::clamp(sp.opacity, 0.0f, 1.0f));
+        const std::uint32_t albedoTex = resolveTex(sp.texture, TextureKind::Color);
+        const std::uint32_t normTex = resolveTex(sp.normalTexture, TextureKind::Normal);
+        const std::uint32_t qFlags = makeFlags(sp.receiveLight2D, sp.normalStrength);
 
-        SpriteQuad q;
-        q.sortingLayer = sp.sortingLayer;
-        q.orderInLayer = sp.orderInLayer;
-        q.worldZ = m[3][2];
-        q.texture = resolveTex(sp.texture);
-        q.verts = {
-            ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p10, {u1, v1}, col}, ParticleVertex{p11, {u1, v0}, col},
-            ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p11, {u1, v0}, col}, ParticleVertex{p01, {u0, v0}, col},
+        auto emitQuad = [&](const glm::mat4& m) {
+            const glm::vec3 p00 = glm::vec3(m * glm::vec4(-hw, -hh, 0.0f, 1.0f));
+            const glm::vec3 p10 = glm::vec3(m * glm::vec4(hw, -hh, 0.0f, 1.0f));
+            const glm::vec3 p11 = glm::vec3(m * glm::vec4(hw, hh, 0.0f, 1.0f));
+            const glm::vec3 p01 = glm::vec3(m * glm::vec4(-hw, hh, 0.0f, 1.0f));
+            SpriteQuad q;
+            q.sortingLayer = sp.sortingLayer;
+            q.orderInLayer = sp.orderInLayer;
+            q.worldZ = m[3][2];
+            q.texture = albedoTex;
+            q.normalTexture = normTex;
+            q.flags = qFlags;
+            q.verts = {
+                ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p10, {u1, v1}, col}, ParticleVertex{p11, {u1, v0}, col},
+                ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p11, {u1, v0}, col}, ParticleVertex{p01, {u0, v0}, col},
+            };
+            quads.push_back(q);
         };
-        quads.push_back(q);
+
+        if (const auto* px = reg.try_get<Parallax2DComponent>(e)) {
+            glm::mat4 baseM = wt.matrix;
+            glm::vec2 shift = camXY * (glm::vec2(1.0f) - px->factor) + px->scrollSpeed * timeSec;
+            const float tw = std::max(px->tileWidth, 0.1f);
+            const float th = std::max(px->tileHeight, 0.1f);
+            if (px->repeatX) {
+                const float relX = (baseM[3][0] + shift.x) - camXY.x;
+                shift.x -= std::floor(relX / tw + 0.5f) * tw;
+            }
+            if (px->repeatY) {
+                const float relY = (baseM[3][1] + shift.y) - camXY.y;
+                shift.y -= std::floor(relY / th + 0.5f) * th;
+            }
+            const int rxMin = px->repeatX ? -1 : 0, rxMax = px->repeatX ? 1 : 0;
+            const int ryMin = px->repeatY ? -1 : 0, ryMax = px->repeatY ? 1 : 0;
+            for (int iy = ryMin; iy <= ryMax; ++iy) {
+                for (int ix = rxMin; ix <= rxMax; ++ix) {
+                    glm::mat4 tm = baseM;
+                    tm[3][0] += shift.x + static_cast<float>(ix) * tw;
+                    tm[3][1] += shift.y + static_cast<float>(iy) * th;
+                    emitQuad(tm);
+                }
+            }
+        } else {
+            emitQuad(wt.matrix);
+        }
     }
 
     // 2. TilemapComponent grids
+    const std::uint32_t tileFlags = makeFlags(true, 1.0f);
     for (auto [e, tm, wt] : reg.view<TilemapComponent, WorldTransformComponent>().each()) {
         if (tm.width <= 0 || tm.height <= 0) continue;
         const auto tiles = tm.decodeTiles();
@@ -133,6 +178,8 @@ void SceneRenderer::addSprites2D(SceneFrame& f) {
                 q.orderInLayer = tm.orderInLayer;
                 q.worldZ = m[3][2];
                 q.texture = tex;
+                q.normalTexture = kNoTexture;
+                q.flags = tileFlags;
                 q.verts = {
                     ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p10, {u1, v1}, col}, ParticleVertex{p11, {u1, v0}, col},
                     ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p11, {u1, v0}, col}, ParticleVertex{p01, {u0, v0}, col},
@@ -144,16 +191,20 @@ void SceneRenderer::addSprites2D(SceneFrame& f) {
 
     if (quads.empty() || !sprite2d_) return;
 
-    // Sort back-to-front by (sortingLayer, orderInLayer, worldZ, texture for batching).
+    // Sort back-to-front by (sortingLayer, orderInLayer, worldZ, texture/normal/flags for batching).
     std::ranges::stable_sort(quads, [](const SpriteQuad& a, const SpriteQuad& b) {
         if (a.sortingLayer != b.sortingLayer) return a.sortingLayer < b.sortingLayer;
         if (a.orderInLayer != b.orderInLayer) return a.orderInLayer < b.orderInLayer;
         if (std::abs(a.worldZ - b.worldZ) > 1e-4f) return a.worldZ < b.worldZ;
-        return a.texture < b.texture;
+        if (a.texture != b.texture) return a.texture < b.texture;
+        if (a.normalTexture != b.normalTexture) return a.normalTexture < b.normalTexture;
+        return a.flags < b.flags;
     });
 
     struct Batch {
         std::uint32_t texture = kNoTexture;
+        std::uint32_t normalTexture = kNoTexture;
+        std::uint32_t flags = 0;
         std::uint32_t startVertex = 0;
         std::uint32_t vertexCount = 0;
     };
@@ -161,8 +212,9 @@ void SceneRenderer::addSprites2D(SceneFrame& f) {
     vertices.reserve(quads.size() * 6);
     std::vector<Batch> batches;
     for (const SpriteQuad& q : quads) {
-        if (batches.empty() || batches.back().texture != q.texture) {
-            batches.push_back({q.texture, static_cast<std::uint32_t>(vertices.size()), 0u});
+        if (batches.empty() || batches.back().texture != q.texture ||
+            batches.back().normalTexture != q.normalTexture || batches.back().flags != q.flags) {
+            batches.push_back({q.texture, q.normalTexture, q.flags, static_cast<std::uint32_t>(vertices.size()), 0u});
         }
         vertices.insert(vertices.end(), q.verts.begin(), q.verts.end());
         batches.back().vertexCount += 6u;
@@ -189,6 +241,8 @@ void SceneRenderer::addSprites2D(SceneFrame& f) {
                 PushConstants pc;
                 pc.index0 = batch.texture;
                 pc.index1 = samplerIdx;
+                pc.index2 = batch.normalTexture;
+                pc.flags = batch.flags;
                 push(ctx.cmd, pc);
                 ctx.cmd->draw(nvrhi::DrawArguments().setVertexCount(batch.vertexCount).setStartVertexLocation(batch.startVertex));
             }

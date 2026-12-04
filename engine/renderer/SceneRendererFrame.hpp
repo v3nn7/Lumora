@@ -173,6 +173,11 @@ struct SceneFrame {
     bool gpuOcclusionCulling = false;
     bool sdfGlobalIllumination = false;
     bool restirDirectLighting = false;
+
+    // ---- 2D Lighting & Soft Shadows (packed at the tail of frame.pointLights)
+    bool hasLights2D = false;
+    std::uint32_t light2dCount = 0;
+    std::uint32_t shadow2dSegCount = 0;
     RGImage sdfGi{};
     RGImage restirHdr{};
 };

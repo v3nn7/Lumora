@@ -153,6 +153,9 @@ ComponentRegistry makeBuiltin() {
         d.category = "2D";
         d.fields = {
             R::field(&SpriteRendererComponent::texture, "texture", "Sprite Texture", FieldKind::Asset),
+            R::field(&SpriteRendererComponent::normalTexture, "normalTexture", "Normal Map (2D)", FieldKind::Asset),
+            ranged(R::field(&SpriteRendererComponent::normalStrength, "normalStrength", "Normal Strength", FieldKind::Float), 0.0f, 4.0f, 0.05f),
+            R::field(&SpriteRendererComponent::receiveLight2D, "receiveLight2D", "Receive 2D Light", FieldKind::Bool),
             R::field(&SpriteRendererComponent::color, "color", "Color", FieldKind::Color),
             ranged(R::field(&SpriteRendererComponent::opacity, "opacity", "Opacity", FieldKind::Float), 0.0f, 1.0f, 0.01f),
             R::field(&SpriteRendererComponent::flipX, "flipX", "Flip X", FieldKind::Bool),
@@ -200,6 +203,124 @@ ComponentRegistry makeBuiltin() {
             R::field(&TilemapComponent::tint, "tint", "Tint", FieldKind::Color),
             R::field(&TilemapComponent::tilesCsv, "tilesCsv", "Tiles CSV", FieldKind::String),
             R::field(&TilemapComponent::generateColliders, "generateColliders", "Generate Colliders", FieldKind::Bool),
+            R::field(&TilemapComponent::autoTile, "autoTile", "Auto-Tile (Rule Tiles)", FieldKind::Bool),
+            R::field(&TilemapComponent::castShadows2D, "castShadows2D", "Cast 2D Shadows", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto d = R::describe<Light2DComponent>("Light2D", "Light 2D");
+        d.category = "2D";
+        using L = Light2DComponent;
+        d.fields = {
+            enumerated(R::field(&L::type, "type", "Type", FieldKind::Enum), {"Point", "Spot", "Ambient"}),
+            R::field(&L::color, "color", "Color", FieldKind::Color),
+            ranged(R::field(&L::intensity, "intensity", "Intensity", FieldKind::Float), 0.0f, 50.0f, 0.1f),
+            ranged(R::field(&L::radius, "radius", "Radius", FieldKind::Float), 0.1f, 200.0f, 0.25f),
+            ranged(R::field(&L::falloff, "falloff", "Falloff", FieldKind::Float), 0.2f, 8.0f, 0.1f),
+            ranged(R::field(&L::innerAngleDeg, "innerAngleDeg", "Inner Angle", FieldKind::Float), 1.0f, 179.0f, 1.0f),
+            ranged(R::field(&L::outerAngleDeg, "outerAngleDeg", "Outer Angle", FieldKind::Float), 1.0f, 180.0f, 1.0f),
+            R::field(&L::castShadows, "castShadows", "Cast Shadows", FieldKind::Bool),
+            ranged(R::field(&L::shadowSoftness, "shadowSoftness", "Shadow Softness", FieldKind::Float), 0.0f, 2.0f, 0.02f),
+            ranged(R::field(&L::lightZ, "lightZ", "Normal Z Height", FieldKind::Float), 0.05f, 20.0f, 0.1f),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto scField = [](glm::vec2 ShadowCaster2DComponent::*member, int axis, std::string id, std::string label, float mn, float mx) {
+            FieldDesc f;
+            f.id = std::move(id);
+            f.label = std::move(label);
+            f.kind = FieldKind::Float;
+            f.min = mn;
+            f.max = mx;
+            f.step = 0.05f;
+            f.get = [member, axis](const entt::registry& r, entt::entity e) -> FieldValue {
+                return (r.get<ShadowCaster2DComponent>(e).*member)[axis];
+            };
+            f.set = [member, axis](entt::registry& r, entt::entity e, const FieldValue& v) {
+                if (const float* fv = std::get_if<float>(&v)) (r.get<ShadowCaster2DComponent>(e).*member)[axis] = *fv;
+            };
+            return f;
+        };
+        auto d = R::describe<ShadowCaster2DComponent>("ShadowCaster2D", "Shadow Caster 2D");
+        d.category = "2D";
+        d.fields = {
+            scField(&ShadowCaster2DComponent::size, 0, "sizeX", "Size X", 0.05f, 500.0f),
+            scField(&ShadowCaster2DComponent::size, 1, "sizeY", "Size Y", 0.05f, 500.0f),
+            scField(&ShadowCaster2DComponent::offset, 0, "offsetX", "Offset X", -100.0f, 100.0f),
+            scField(&ShadowCaster2DComponent::offset, 1, "offsetY", "Offset Y", -100.0f, 100.0f),
+            R::field(&ShadowCaster2DComponent::selfShadow, "selfShadow", "Self Shadow", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto cfField = [](glm::vec2 Camera2DFollowComponent::*member, int axis, std::string id, std::string label, float mn, float mx) {
+            FieldDesc f;
+            f.id = std::move(id);
+            f.label = std::move(label);
+            f.kind = FieldKind::Float;
+            f.min = mn;
+            f.max = mx;
+            f.step = 0.1f;
+            f.get = [member, axis](const entt::registry& r, entt::entity e) -> FieldValue {
+                return (r.get<Camera2DFollowComponent>(e).*member)[axis];
+            };
+            f.set = [member, axis](entt::registry& r, entt::entity e, const FieldValue& v) {
+                if (const float* fv = std::get_if<float>(&v)) (r.get<Camera2DFollowComponent>(e).*member)[axis] = *fv;
+            };
+            return f;
+        };
+        auto d = R::describe<Camera2DFollowComponent>("Camera2DFollow", "Camera 2D Follow");
+        d.category = "2D";
+        using C = Camera2DFollowComponent;
+        d.fields = {
+            R::field(&C::targetName, "targetName", "Target Entity", FieldKind::String),
+            ranged(R::field(&C::smoothSpeed, "smoothSpeed", "Smooth Speed", FieldKind::Float), 0.1f, 60.0f, 0.5f),
+            cfField(&C::offset, 0, "offsetX", "Offset X", -100.0f, 100.0f),
+            cfField(&C::offset, 1, "offsetY", "Offset Y", -100.0f, 100.0f),
+            cfField(&C::deadzone, 0, "deadzoneX", "Deadzone X", 0.0f, 50.0f),
+            cfField(&C::deadzone, 1, "deadzoneY", "Deadzone Y", 0.0f, 50.0f),
+            R::field(&C::useConfiner, "useConfiner", "Use Confiner", FieldKind::Bool),
+            cfField(&C::boundsMin, 0, "boundsMinX", "Bounds Min X", -10000.0f, 10000.0f),
+            cfField(&C::boundsMin, 1, "boundsMinY", "Bounds Min Y", -10000.0f, 10000.0f),
+            cfField(&C::boundsMax, 0, "boundsMaxX", "Bounds Max X", -10000.0f, 10000.0f),
+            cfField(&C::boundsMax, 1, "boundsMaxY", "Bounds Max Y", -10000.0f, 10000.0f),
+            ranged(R::field(&C::shakeIntensity, "shakeIntensity", "Shake Intensity", FieldKind::Float), 0.0f, 20.0f, 0.05f),
+            ranged(R::field(&C::shakeDuration, "shakeDuration", "Shake Duration", FieldKind::Float), 0.0f, 30.0f, 0.05f),
+            ranged(R::field(&C::shakeFrequency, "shakeFrequency", "Shake Frequency", FieldKind::Float), 1.0f, 120.0f, 1.0f),
+        };
+        reg.add(std::move(d));
+    }
+    {
+        auto pxField = [](glm::vec2 Parallax2DComponent::*member, int axis, std::string id, std::string label, float mn, float mx) {
+            FieldDesc f;
+            f.id = std::move(id);
+            f.label = std::move(label);
+            f.kind = FieldKind::Float;
+            f.min = mn;
+            f.max = mx;
+            f.step = 0.05f;
+            f.get = [member, axis](const entt::registry& r, entt::entity e) -> FieldValue {
+                return (r.get<Parallax2DComponent>(e).*member)[axis];
+            };
+            f.set = [member, axis](entt::registry& r, entt::entity e, const FieldValue& v) {
+                if (const float* fv = std::get_if<float>(&v)) (r.get<Parallax2DComponent>(e).*member)[axis] = *fv;
+            };
+            return f;
+        };
+        auto d = R::describe<Parallax2DComponent>("Parallax2D", "Parallax Background 2D");
+        d.category = "2D";
+        using P = Parallax2DComponent;
+        d.fields = {
+            pxField(&P::factor, 0, "factorX", "Parallax X", -2.0f, 2.0f),
+            pxField(&P::factor, 1, "factorY", "Parallax Y", -2.0f, 2.0f),
+            pxField(&P::scrollSpeed, 0, "scrollX", "Scroll Speed X", -100.0f, 100.0f),
+            pxField(&P::scrollSpeed, 1, "scrollY", "Scroll Speed Y", -100.0f, 100.0f),
+            R::field(&P::repeatX, "repeatX", "Infinite Repeat X", FieldKind::Bool),
+            R::field(&P::repeatY, "repeatY", "Infinite Repeat Y", FieldKind::Bool),
+            ranged(R::field(&P::tileWidth, "tileWidth", "Tile Width", FieldKind::Float), 0.1f, 1000.0f, 0.5f),
+            ranged(R::field(&P::tileHeight, "tileHeight", "Tile Height", FieldKind::Float), 0.1f, 1000.0f, 0.5f),
         };
         reg.add(std::move(d));
     }

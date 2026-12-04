@@ -1095,6 +1095,42 @@ void ScriptRunner::checkScriptFiles(double now) {
     startNewInstances();
 }
 
+bool ScriptRunner::reloadScript(const std::filesystem::path& file) {
+    if (file.empty()) return false;
+    std::error_code ec;
+    std::filesystem::path rel = file;
+    if (file.is_absolute() && !context_.projectRoot.empty()) {
+        const auto r = std::filesystem::relative(file, context_.projectRoot, ec);
+        if (!ec && !r.empty()) rel = r;
+    }
+    const std::string key = rel.generic_string();
+    if (kindOf(key) != Kind::Lua) return false;
+    if (!lua_) lua_ = std::make_unique<LuaHost>(&api_, context_.projectRoot);
+
+    // Check whether any entity in the scene directly references this script.
+    bool directlyUsed = false;
+    for (auto [e, script] : scene_.registry().view<ScriptComponent>().each()) {
+        if (script.behaviour == key) {
+            directlyUsed = true;
+            break;
+        }
+    }
+
+    if (directlyUsed) {
+        lua_->invalidateFile(key);
+        restartBehaviour(key);
+        startNewInstances();
+        return true;
+    }
+
+    // Shared require() module changed: invalidate all cached Luau classes and reload active Lua behaviours.
+    const auto allFiles = lua_->invalidateAll();
+    if (allFiles.empty()) return false;
+    for (const std::string& f : allFiles) restartBehaviour(f);
+    startNewInstances();
+    return true;
+}
+
 void ScriptRunner::update(float dt, double simulatedSeconds) {
     context_.time = simulatedSeconds;
     context_.actions.beginStep(context_.input);

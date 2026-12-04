@@ -134,6 +134,8 @@ public:
 signals:
     /// The "Main Area" / "Dock" button: move the panel to the other place.
     void placementToggled();
+    /// Emitted immediately whenever a file tab is saved (used for instant Luau hot-reload in Play mode).
+    void fileSaved(const QString& path);
     /// User clicked Continue / Step Over / Step Into / Step Out while paused in Lua.
     void debugActionRequested(lumora::lua_debug::Action action);
 

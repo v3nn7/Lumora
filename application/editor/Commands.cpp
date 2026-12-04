@@ -1,6 +1,9 @@
 #include "editor/Commands.hpp"
 
+#include "assets/AssetLibrary.hpp"
+#include "common/ProjectUi.hpp"
 #include "editor/EditorContext.hpp"
+#include "editor/MaterialEditor.hpp"
 #include "scene/Scene.hpp"
 #include "scene/ScenePatch.hpp"
 
@@ -109,6 +112,34 @@ void TransformCommand::redo() {
     if (applied_) return;
     apply(after_);
     applied_ = true;
+}
+
+MaterialCommand::MaterialCommand(QString file, std::string key, AssetLibrary* assets, QString fieldId,
+                                 QString fieldLabel, MaterialAsset before, MaterialAsset after, MaterialEditor* editor)
+    : QUndoCommand(QObject::tr("Edit Material %1").arg(fieldLabel)), file_(std::move(file)), key_(std::move(key)),
+      assets_(assets), fieldId_(std::move(fieldId)), before_(std::move(before)), after_(std::move(after)),
+      editor_(editor) {
+    age_.start();
+}
+
+void MaterialCommand::apply(const MaterialAsset& value) {
+    (void)saveMaterial(value, app::toPath(file_));
+    if (assets_ != nullptr && !key_.empty()) assets_->reloadMaterial(key_);
+    if (editor_ != nullptr) editor_->applyExternal(value);
+}
+
+void MaterialCommand::undo() { apply(before_); }
+
+void MaterialCommand::redo() { apply(after_); }
+
+bool MaterialCommand::mergeWith(const QUndoCommand* other) {
+    if (other->id() != id()) return false;
+    const auto* next = static_cast<const MaterialCommand*>(other);
+    if (next->file_ != file_ || next->fieldId_ != fieldId_ || age_.elapsed() > kMergeWindowMs) return false;
+    after_ = next->after_;
+    if (next->editor_ != nullptr) editor_ = next->editor_;
+    age_.restart();
+    return true;
 }
 
 } // namespace lumora::editor

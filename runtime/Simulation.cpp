@@ -167,6 +167,10 @@ std::size_t Simulation::scriptInstances() const noexcept { return scripts_ ? scr
 
 bool Simulation::reloadUi(const std::filesystem::path& file) { return scripts_ ? scripts_->reloadUi(file) : false; }
 
+bool Simulation::reloadScript(const std::filesystem::path& file) {
+    return scripts_ ? scripts_->reloadScript(file) : false;
+}
+
 void Simulation::step() {
     LUMORA_PROFILE_ZONE_NAMED("Simulation::step");
     const auto dt = static_cast<float>(fixedStep_);

@@ -148,7 +148,7 @@ QWidget* InspectorPanel::materialSection(const std::string& key) {
         layout->addLayout(row);
         return section;
     }
-    layout->addWidget(new MaterialEditor(file, key, assets_, pickAsset_, materialPreview_));
+    layout->addWidget(new MaterialEditor(file, key, assets_, pickAsset_, materialPreview_, &ctx_.undoStack()));
     return section;
 }
 

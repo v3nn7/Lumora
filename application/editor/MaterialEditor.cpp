@@ -2,11 +2,13 @@
 
 #include "assets/AssetLibrary.hpp"
 #include "common/ProjectUi.hpp"
+#include "editor/Commands.hpp"
 
 #include <QFormLayout>
 #include <QLabel>
 #include <QPixmap>
 #include <QTimer>
+#include <QUndoStack>
 #include <QVBoxLayout>
 
 namespace lumora::editor {
@@ -119,8 +121,9 @@ const std::vector<MaterialField>& materialFields() {
 } // namespace
 
 MaterialEditor::MaterialEditor(QString file, std::string key, AssetLibrary* assets, AssetPicker pickAsset, MaterialPreview preview,
-                               QWidget* parent)
-    : QWidget(parent), file_(std::move(file)), key_(std::move(key)), assets_(assets), previewRenderer_(std::move(preview)) {
+                               QUndoStack* undoStack, QWidget* parent)
+    : QWidget(parent), file_(std::move(file)), key_(std::move(key)), assets_(assets), undoStack_(undoStack),
+      previewRenderer_(std::move(preview)) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     if (previewRenderer_) {
@@ -157,6 +160,17 @@ MaterialEditor::MaterialEditor(QString file, std::string key, AssetLibrary* asse
         }
         FieldGetter get = [this, &field] { return field.get(material_); };
         FieldSetter set = [this, &field](const FieldValue& v) {
+            if (!loaded_) return;
+            if (undoStack_ != nullptr) {
+                MaterialAsset before = material_;
+                MaterialAsset after = material_;
+                field.set(after, v);
+                if (after == before) return;
+                undoStack_->push(new MaterialCommand(file_, key_, assets_, QString::fromStdString(field.desc.id),
+                                                     QString::fromStdString(field.desc.label), std::move(before),
+                                                     std::move(after), this));
+                return;
+            }
             field.set(material_, v);
             write();
         };
@@ -181,6 +195,15 @@ void MaterialEditor::reload() {
         error_->show();
     }
     for (const Refresher& r : refreshers_) r();
+}
+
+void MaterialEditor::applyExternal(const MaterialAsset& value) {
+    material_ = value;
+    loaded_ = true;
+    error_->hide();
+    for (const Refresher& r : refreshers_) r();
+    if (previewTimer_ != nullptr) previewTimer_->start();
+    emit changed();
 }
 
 void MaterialEditor::write() {

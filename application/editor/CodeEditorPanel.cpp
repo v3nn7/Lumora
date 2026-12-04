@@ -871,6 +871,7 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
         } else {
             status_->setText(tr("Saved %1").arg(QFileInfo(file).fileName()));
         }
+        emit fileSaved(file);
     });
     if (line > 0) edit->goToLine(line);
     updateStrictButton();

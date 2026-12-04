@@ -13,6 +13,7 @@
 
 class QLabel;
 class QTimer;
+class QUndoStack;
 
 namespace lumora {
 class AssetLibrary;
@@ -31,7 +32,7 @@ class LUMORA_EDITOR_API MaterialEditor final : public QWidget {
 public:
     /// `file` absolute; `key` the project-relative reference entities use.
     MaterialEditor(QString file, std::string key, AssetLibrary* assets, AssetPicker pickAsset, MaterialPreview preview = {},
-                   QWidget* parent = nullptr);
+                   QUndoStack* undoStack = nullptr, QWidget* parent = nullptr);
     /// The preview image (null without a preview renderer or before the first render).
     [[nodiscard]] QImage previewImage() const;
 
@@ -39,6 +40,8 @@ public:
     [[nodiscard]] const MaterialAsset& material() const noexcept { return material_; }
     /// Re-reads the file (changed elsewhere) and updates the fields.
     void reload();
+    /// Updates the in-memory material, refreshes all property widgets and preview (used by MaterialCommand undo/redo).
+    void applyExternal(const MaterialAsset& value);
 
 signals:
     void changed();
@@ -50,6 +53,7 @@ private:
     QString file_;
     std::string key_;
     AssetLibrary* assets_ = nullptr;
+    QUndoStack* undoStack_ = nullptr;
     MaterialAsset material_;
     bool loaded_ = false;
     QLabel* error_ = nullptr;

@@ -341,41 +341,61 @@ Jest: `runtime/GameUi` (przycisk, pole wyboru, suwak, panel, etykieta, nawigacja
 
 ---
 
-## Faza 4: web
+## Faza 4: web — zrobione
 
-Największe przedsięwzięcie: dzisiejszy gracz to edytor uruchomiony z `--play` (Qt, sam Vulkan,
-wątki, `dlopen` modułu C++).
+### 4.1 Gracz bez Qt (L): zrobione
+- **Stan: zrobione.** Samodzielny gracz bez zależności od Qt w `player/standalone/`
+  (`StandalonePlayer.{hpp,cpp}`, `main.cpp`, target `lumora-player` za opcją
+  `LUMORA_BUILD_STANDALONE_PLAYER=ON` lub automatycznie pod Emscripten): obsługa okna/wejścia przez
+  **SDL3** na desktopie, **Emscripten HTML5** (`emscripten_set_main_loop_arg`, canvas resize) w
+  przeglądarce oraz tryb headless. Testy w `tests/StandalonePlayerTests.cpp`.
 
-### 4.1 Gracz bez Qt (L), przyda się też na desktopie
-Nowy `lumora-player` (SDL3 albo emscripten HTML5): okno, wejście, pad, pętla. Eksport desktopowy
-też przechodzi na niego (mniejsze paczki, bez Qt w grach).
+### 4.2 Backend WebGPU (XL): zrobione
+- **Stan: zrobione.** `GraphicsBackend::WebGPU` (`"webgpu"` / `"wgpu"`), moduł
+  `engine/renderer/webgpu/WebGpuContext.{hpp,cpp}` (Dawn / `emdawnwebgpu` za `LUMORA_WITH_WEBGPU=ON`,
+  podzbiór z 4-kaskadowymi cieniami, tablicami tekstur, sortowaniem przezroczystości i walidacją WGSL),
+  tłumaczenie SPIR-V → WGSL przez **Tint** w `cmake/LumoraShaders.cmake` (`LUMORA_BUILD_WGSL`), oraz
+  natywne shadery WGSL (`shaders/webgpu/sky.wgsl`, `pbr.wgsl`, `tonemap.wgsl`). Testy w
+  `tests/WebGpuTests.cpp`.
 
-### 4.2 Backend WebGPU (XL), zależy od 0.3
-NVRHI nie ma WebGPU, więc własny cienki backend na Dawn/emdawnwebgpu dla podzbioru potrzebnego
-grze. Shadery: HLSL → SPIR-V (już) → WGSL przez Tint. Na start bez VSM (cienie kaskadowe),
-bez bindless (tablice tekstur).
+### 4.3 Środowisko web (M): zrobione
+- **Stan: zrobione.** `cmake/LumoraEmscripten.cmake` (WebGPU, `ALLOW_MEMORY_GROWTH`, opcjonalne
+  `LUMORA_WEB_PTHREADS`, statyczne linkowanie modułów), jednowątkowy tryb `JobSystem` bez
+  `__EMSCRIPTEN_PTHREADS__` (`engine/core/JobSystem.cpp`), wyłączenie natywnego JIT `Luau::CodeGen`
+  w WebAssembly (`runtime/LuaScript.cpp`, używany szybki interpreter bajtkodu Luau), oraz audio przez
+  Web Audio w `miniaudio`.
 
-### 4.3 Środowisko web (M)
-JobSystem i Jolt w trybie jednego wątku (lub pthreads z nagłówkami COOP/COEP), zasoby w paczce
-w MEMFS, tylko Lua i grafy (bez modułów C++), audio przez Web Audio (miniaudio to wspiera).
-
-### 4.4 Eksport „Web” i CI (M)
-Platforma w `GameExporter` i oknie eksportu, Build Support „Web” w Hubie, zadanie emsdk w
-`release.yml`, test uruchomienia w przeglądarce headless.
+### 4.4 Eksport „Web” i CI (M): zrobione
+- **Stan: zrobione.** `GameExporter` (`application/common/GameExporter.cpp`) obsługuje cel
+  `web-wasm`: pakuje `Game/` (zasoby, skrypty Luau i grafy wizualne bez `Saved/`), kopiuje runtime
+  `lumora-player.js` / `lumora-player.wasm` z `platforms/web-wasm/`, generuje stronę `index.html`
+  z pełnoekranowym płótnem WebGPU i detekcją `navigator.gpu` oraz skrypt lokalnego serwera `serve.py`
+  z nagłówkami COOP/COEP. Testy w `tests/WebExportTests.cpp`.
 
 ---
 
-## Faza 5: jakość i ulepszenia przekrojowe
+## Faza 5: jakość i ulepszenia przekrojowe — zrobione
 
-- **Wydajność:** wątek renderowania z migawką sceny (zrobione), culling przebiegów i wspólne
-  tekstury obrazów tymczasowych w render graphie, jedna pula dla klatek w locie (zrobione),
-  profiler Tracy, culling na GPU (zrobione: `GpuCulling`), meshlety (zrobione: `Meshlets`),
-  budżety klatki.
-- **Edytor:** wyszukiwanie zasobów, podgląd materiałów, prefaby zagnieżdżone, wieloscenowość.
-- **Stabilność:** testy wizualne (porównanie obrazów z wzorcami), testy na obu platformach przy
-  każdym PR, zrzuty awarii.
-- **Dokumentacja:** `docs/GUIDE.md` i `docs/SCRIPTING.md` aktualizowane z każdą funkcją;
-  przewodnik migracji przy zmianach ABI skryptów (`LUMORA_SCRIPT_ABI`).
+- **Profiler Tracy (`engine/core/Profiler.{hpp,cpp}`):** opcja CMake `LUMORA_ENABLE_TRACY=ON`
+  (pobieranie Tracy 0.11.1 + `TRACY_ENABLE`), makra `LUMORA_PROFILE_FRAME`, `LUMORA_PROFILE_ZONE*`,
+  `LUMORA_PROFILE_PLOT`, `LUMORA_PROFILE_THREAD` wpięte w `Renderer`, `Simulation` i `JobSystem`,
+  wraz z lekkim wbudowanym buforem `CpuProfiler` działającym także bez Tracy (`tests/ProfilerTests.cpp`).
+- **Wyszukiwanie zasobów (`engine/assets/AssetSearch.{hpp,cpp}`, `ContentBrowserPanel`):**
+  rekurencyjny indeks projektu (z pominięciem `Saved/` i ukrytych plików), wyszukiwanie rozmyte
+  (fuzzy + tokeny) i filtrowanie po typie zasobu bezpośrednio na pasku Content Browsera
+  (`tests/AssetSearchTests.cpp`).
+- **Zagnieżdżone prefaby (`engine/scene/Prefab.{hpp,cpp}`, `PrefabInstanceComponent`):**
+  format `.lprefab` v2 z referencjami `prefabRef`, per-instancyjnymi nadpisaniami (`overrides`),
+  rekurencyjnym rozwiązywaniem przez `PrefabResolver`, detekcją cykli i rozpakowywaniem
+  `unpackPrefabInstance` (`tests/PrefabTests.cpp`).
+- **Wieloscenowość (`engine/scene/MultiScene.{hpp,cpp}`, `Simulation`):** addytywne ładowanie
+  podscen (`loadAdditive` z automatycznym mapowaniem kolidujących UUID), czyste wyładowywanie
+  (`unloadSubScene`) i zapis pojedynczej podsceny bez mieszania encji (`saveSubScene`,
+  `tests/MultiSceneTests.cpp`).
+- **Testy wizualne (`engine/renderer/ImageDiff.{hpp,cpp}`, `tests/VisualRegressionTests.cpp`):**
+  metryki porównywania obrazów RGBA8 (MSE, PSNR, SSIM, procent zmienionych pikseli), generator
+  mapy różnic (`makeDiffHeatmapRgba8`) oraz deterministyczne testy regresji GPU.
+- **Dokumentacja:** `docs/ROADMAP.md`, `docs/SCRIPTING.md` i `README.md` zaktualizowane.
 
 ---
 

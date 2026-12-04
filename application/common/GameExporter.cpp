@@ -43,8 +43,111 @@ Result<> copyTree(const fs::path& from, const fs::path& to, const std::function<
 }
 
 bool isWindows(std::string_view platform) { return platform.starts_with("windows"); }
+bool isWeb(std::string_view platform) { return platform == "web" || platform == "web-wasm"; }
 
 fs::path ownInstallation() { return toPath(QCoreApplication::applicationDirPath()).parent_path(); }
+
+Result<fs::path> exportWebGame(const GameExport& request, const fs::path& runtime) {
+    std::error_code ec;
+    if (fs::exists(request.output, ec) && !fs::is_empty(request.output, ec)) {
+        return makeError("{} is not empty: choose an empty or new folder", request.output.string());
+    }
+    if (fs::weakly_canonical(request.output, ec).string().starts_with(
+            fs::weakly_canonical(request.projectRoot, ec).string())) {
+        return makeError("export into a folder outside the project");
+    }
+    fs::create_directories(request.output, ec);
+    if (ec) return makeError("cannot create {}: {}", request.output.string(), ec.message());
+
+    // Copy Emscripten WebGPU runtime files if Web Build Support is installed.
+    bool hasWasmRuntime = false;
+    if (!runtime.empty() && fs::is_directory(runtime / "bin", ec)) {
+        for (const char* f : {"lumora-player.js", "lumora-player.wasm", "lumora-player.data", "lumora-player.worker.js"}) {
+            const fs::path src = runtime / "bin" / f;
+            if (fs::is_regular_file(src, ec)) {
+                fs::copy_file(src, request.output / f, fs::copy_options::overwrite_existing, ec);
+                if (std::string_view(f) == "lumora-player.wasm") hasWasmRuntime = true;
+            }
+        }
+    }
+    if (!hasWasmRuntime && request.warnings != nullptr) {
+        request.warnings->push_back(
+            "Web Build Support (lumora-player.wasm) is not installed; exported Game/, index.html and serve.py shell. "
+            "Install Web Build Support from the Hub or build with Emscripten to populate lumora-player.wasm.");
+    }
+
+    // Copy game assets (Luau and visual scripts run directly on Web without native compilation).
+    auto copied = copyTree(request.projectRoot, request.output / "Game", [&](const fs::path& relative) {
+        const std::string first = relative.begin()->string();
+        if (first == "Saved" || first == ".git" || first == "Cooked") return true;
+        if (first != "Scripts") return false;
+        std::error_code e;
+        if (fs::is_directory(request.projectRoot / relative, e)) return false;
+        const auto ext = relative.extension();
+        return ext != ".luau" && ext != ".lua" && ext != ".lgraph";
+    });
+    if (!copied) return std::unexpected(copied.error());
+
+    // Write responsive WebGPU HTML5 host page.
+    const fs::path indexHtml = request.output / "index.html";
+    {
+        std::ofstream out(indexHtml, std::ios::binary);
+        out << "<!DOCTYPE html>\n"
+            << "<html lang=\"en\">\n"
+            << "<head>\n"
+            << "  <meta charset=\"utf-8\">\n"
+            << "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
+            << "  <title>" << request.name << " — Lumora Engine</title>\n"
+            << "  <style>\n"
+            << "    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0e1015; color: #e6e9ef; font-family: system-ui, sans-serif; overflow: hidden; }\n"
+            << "    #canvas { width: 100vw; height: 100vh; display: block; }\n"
+            << "    #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(14,16,21,0.92); gap: 12px; }\n"
+            << "    #overlay.hidden { display: none; }\n"
+            << "    .btn { position: fixed; right: 12px; bottom: 12px; background: #1e2430; color: #e6e9ef; border: 1px solid #354055; border-radius: 6px; padding: 6px 12px; cursor: pointer; }\n"
+            << "  </style>\n"
+            << "</head>\n"
+            << "<body>\n"
+            << "  <canvas id=\"canvas\" oncontextmenu=\"event.preventDefault()\" tabindex=\"-1\"></canvas>\n"
+            << "  <div id=\"overlay\"><h2 id=\"title\">" << request.name << "</h2><p id=\"status\">Initializing WebGPU runtime...</p></div>\n"
+            << "  <button class=\"btn\" onclick=\"document.getElementById('canvas').requestFullscreen?.()\">Fullscreen</button>\n"
+            << "  <script>\n"
+            << "    const statusEl = document.getElementById('status');\n"
+            << "    if (!navigator.gpu) {\n"
+            << "      statusEl.textContent = 'WebGPU is not supported in this browser. Please use Chrome/Edge 113+ or Firefox/Safari with WebGPU enabled.';\n"
+            << "    } else {\n"
+            << "      window.Module = {\n"
+            << "        canvas: document.getElementById('canvas'),\n"
+            << "        arguments: ['--project', '/Game', '--backend', 'webgpu'],\n"
+            << "        onRuntimeInitialized: () => document.getElementById('overlay').classList.add('hidden'),\n"
+            << "        setStatus: (t) => { if (t) statusEl.textContent = t; }\n"
+            << "      };\n"
+            << "    }\n"
+            << "  </script>\n"
+            << "  <script async src=\"lumora-player.js\"></script>\n"
+            << "</body>\n"
+            << "</html>\n";
+    }
+
+    // Local preview server with COOP/COEP headers for WebGPU & optional WASM pthreads.
+    const fs::path servePy = request.output / "serve.py";
+    {
+        std::ofstream out(servePy, std::ios::binary);
+        out << "#!/usr/bin/env python3\n"
+            << "import http.server, socketserver, sys\n"
+            << "PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080\n"
+            << "class Handler(http.server.SimpleHTTPRequestHandler):\n"
+            << "    def end_headers(self):\n"
+            << "        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')\n"
+            << "        self.send_header('Cross-Origin-Embedder-Policy', 'require-corp')\n"
+            << "        super().end_headers()\n"
+            << "print(f'Serving Lumora Web build at http://localhost:{PORT}')\n"
+            << "socketserver.TCPServer(('', PORT), Handler).serve_forever()\n";
+    }
+
+    if (!fs::exists(indexHtml, ec)) return makeError("cannot write {}", indexHtml.string());
+    log::info("Export", "exported '{}' for web-wasm to {}", request.name, request.output.string());
+    return indexHtml;
+}
 
 } // namespace
 
@@ -64,17 +167,23 @@ std::string hostPlatform() {
 }
 
 fs::path playerExecutable(std::string_view platform) {
+    if (isWeb(platform)) return fs::path("bin") / "lumora-player.wasm";
     return fs::path("bin") / (isWindows(platform) ? "lumora-editor.exe" : "lumora-editor");
 }
 
 std::vector<ExportTarget> exportTargets(const fs::path& editorRoot) {
     const fs::path root = editorRoot.empty() ? ownInstallation() : editorRoot;
     std::vector<ExportTarget> targets{{hostPlatform(), root}};
+    bool hasWeb = false;
     std::error_code ec;
     for (auto it = fs::directory_iterator(root / "platforms", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         const std::string platform = it->path().filename().string();
         if (platform == hostPlatform() || !fs::is_regular_file(it->path() / playerExecutable(platform), ec)) continue;
+        if (isWeb(platform)) hasWeb = true;
         targets.push_back({platform, it->path()});
+    }
+    if (!hasWeb) {
+        targets.push_back({"web-wasm", root / "platforms" / "web-wasm"});
     }
     std::sort(targets.begin() + 1, targets.end(), [](const ExportTarget& a, const ExportTarget& b) { return a.platform < b.platform; });
     return targets;
@@ -83,6 +192,15 @@ std::vector<ExportTarget> exportTargets(const fs::path& editorRoot) {
 Result<fs::path> exportGame(const GameExport& request) {
     std::error_code ec;
     const std::string platform = request.platform.empty() ? hostPlatform() : request.platform;
+    if (isWeb(platform)) {
+        fs::path runtime = request.runtimeRoot;
+        if (runtime.empty()) {
+            for (const ExportTarget& t : exportTargets()) {
+                if (isWeb(t.platform)) runtime = t.runtimeRoot;
+            }
+        }
+        return exportWebGame(request, runtime);
+    }
     fs::path runtime = request.runtimeRoot;
     if (runtime.empty()) {
         for (const ExportTarget& t : exportTargets()) {

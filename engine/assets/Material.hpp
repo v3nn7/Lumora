@@ -58,6 +58,14 @@ struct MaterialAsset {
     float attenuationDistance = 0.0f;  // 0 = clear
     glm::vec3 attenuationColor{1.0f};
 
+    // Surface dirt / grime / blood / mud overlay: raises roughness and perturbs normals so
+    // reflections become blurry/imprecise where dirty while clean areas stay sharp.
+    float dirtAmount = 0.0f;           // 0 = clean, 1 = fully covered
+    float dirtRoughness = 0.85f;       // high (~0.85-0.95) for dry mud/dust, lower (~0.15-0.3) for wet blood
+    glm::vec3 dirtColor{0.25f, 0.20f, 0.14f};
+    std::string dirtTexture;           // optional RGBA texture (RGB = tint, A/luma = mask); empty = procedural grime
+    float dirtTiling = 1.0f;
+
     /// A material graph (.lmgraph) computes the surface instead of the fields above (except
     /// alpha mode, cutoff and two sides, which come from its output node).
     std::shared_ptr<const struct MaterialProgram> program;

@@ -20,10 +20,10 @@
 
 namespace lumora::render {
 
-/// The graphics API under NVRHI. Vulkan everywhere; Direct3D 12 on Windows builds that have it.
-enum class GraphicsBackend { Vulkan, D3D12 };
+/// The graphics API under NVRHI (or WebGPU). Vulkan everywhere; Direct3D 12 on Windows; WebGPU on Web/Dawn.
+enum class GraphicsBackend { Vulkan, D3D12, WebGPU };
 [[nodiscard]] const char* backendName(GraphicsBackend backend) noexcept;
-/// "vulkan" / "d3d12" (case-insensitive) -> backend; anything else -> nullopt.
+/// "vulkan" / "d3d12" / "webgpu" (case-insensitive) -> backend; anything else -> nullopt.
 [[nodiscard]] std::optional<GraphicsBackend> parseBackend(std::string_view name) noexcept;
 
 struct RenderContextConfig {

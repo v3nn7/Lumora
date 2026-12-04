@@ -10,6 +10,7 @@
 #include "runtime/Scripting.hpp"
 #include "runtime/net/NetSession.hpp"
 #include "core/Log.hpp"
+#include "core/Profiler.hpp"
 #include "scene/Scene.hpp"
 #include "scene/Particles.hpp"
 #include "scene/SceneSerializer.hpp"
@@ -167,6 +168,7 @@ std::size_t Simulation::scriptInstances() const noexcept { return scripts_ ? scr
 bool Simulation::reloadUi(const std::filesystem::path& file) { return scripts_ ? scripts_->reloadUi(file) : false; }
 
 void Simulation::step() {
+    LUMORA_PROFILE_ZONE_NAMED("Simulation::step");
     const auto dt = static_cast<float>(fixedStep_);
     // What other players sent (scene changes, spawns, RPCs) before the behaviours run.
     net_->beginStep(fixedStep_, simulatedSeconds());
@@ -277,6 +279,16 @@ Result<> Simulation::loadScene(const std::filesystem::path& relativePath) {
     net_->sceneLoaded(relative.generic_string());  // a host takes its players along
     log::info("Simulation", "loaded scene {}", relative.generic_string());
     return {};
+}
+
+Result<SubSceneId> Simulation::loadSceneAdditive(const std::filesystem::path& relativePath, std::string nameOverride) {
+    std::filesystem::path file = relativePath;
+    if (file.is_relative() && !projectRoot_.empty()) file = projectRoot_ / file;
+    return multiScene_.loadAdditive(scene_, file, std::move(nameOverride));
+}
+
+Result<> Simulation::unloadSubScene(SubSceneId id) {
+    return multiScene_.unloadSubScene(scene_, id);
 }
 
 } // namespace lumora

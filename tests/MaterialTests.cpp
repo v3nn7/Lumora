@@ -107,3 +107,22 @@ TEST(Material, LibrarySharesOneCopyAndPicksUpChanges) {
     ASSERT_NE(third, nullptr);
     EXPECT_FLOAT_EQ(third->roughness, 0.75f);
 }
+
+TEST(Material, DirtAndWeatheringRoundTrip) {
+    MaterialAsset m;
+    m.roughness = 0.05f;
+    m.metallic = 1.0f;
+    m.dirtAmount = 0.65f;
+    m.dirtRoughness = 0.9f;
+    m.dirtColor = {0.45f, 0.03f, 0.02f};
+    m.dirtTexture = "Content/Textures/blood_splatter.png";
+    m.dirtTiling = 2.5f;
+
+    auto loaded = materialFromJson(materialToJson(m));
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    EXPECT_EQ(*loaded, m);
+    EXPECT_FLOAT_EQ(loaded->dirtAmount, 0.65f);
+    EXPECT_FLOAT_EQ(loaded->dirtRoughness, 0.9f);
+    EXPECT_EQ(loaded->dirtTexture, "Content/Textures/blood_splatter.png");
+    EXPECT_FLOAT_EQ(loaded->dirtTiling, 2.5f);
+}

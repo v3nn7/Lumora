@@ -1,14 +1,19 @@
 #pragma once
 
+#include "assets/AssetSearch.hpp"
 #include "common/ModuleExport.hpp"
 
 #include <QWidget>
 
+class QComboBox;
 class QFileSystemModel;
 class QHBoxLayout;
 class QLabel;
+class QLineEdit;
 class QListView;
+class QListWidget;
 class QSortFilterProxyModel;
+class QStackedWidget;
 class QToolButton;
 class QTreeView;
 class QIcon;
@@ -90,6 +95,7 @@ private:
     void duplicate(const QString& path);
     void remove(const QStringList& paths);
     void rebuildBreadcrumbs();
+    void updateSearchResults();
     [[nodiscard]] QStringList selectedPaths() const;
 
     QString root_;
@@ -99,6 +105,11 @@ private:
     QSortFilterProxyModel* folderFilter_ = nullptr;
     QTreeView* tree_ = nullptr;
     QListView* view_ = nullptr;
+    QListWidget* searchList_ = nullptr;
+    QStackedWidget* viewStack_ = nullptr;
+    QLineEdit* searchEdit_ = nullptr;
+    QComboBox* typeFilter_ = nullptr;
+    assets::AssetSearchIndex searchIndex_;
     QHBoxLayout* crumbs_ = nullptr;
     QToolButton* up_ = nullptr;
 };

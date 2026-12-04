@@ -5,7 +5,9 @@
 
 #include <entt/entity/entity.hpp>
 #include <glm/mat4x4.hpp>
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 
 #include <cstdint>
 #include <string>
@@ -104,6 +106,61 @@ struct CameraComponent {
     float fovDeg = 60.0f;
     float nearPlane = 0.05f;
     bool primary = true;
+    bool orthographic = false;
+    float orthoSize = 5.0f;   // half-height in world units when orthographic == true
+    float farPlane = 1000.0f;
+};
+
+/// 2D textured quad sprite rendered in the XY plane (Z controls parallax / depth).
+struct SpriteRendererComponent {
+    std::string texture;          // project-relative image path; empty = solid colour quad
+    glm::vec3 color{1.0f};
+    float opacity = 1.0f;
+    bool flipX = false;
+    bool flipY = false;
+    std::int32_t sortingLayer = 0;
+    std::int32_t orderInLayer = 0;
+    float pixelsPerUnit = 100.0f;
+    glm::vec2 size{1.0f, 1.0f};   // world-unit quad size (before Transform.scale)
+    glm::vec4 uvRect{0.0f, 0.0f, 1.0f, 1.0f};  // (u0, v0, u1, v1) sub-rect for sprite sheets
+    bool visible = true;
+};
+
+/// Frame-based 2D sprite-sheet animation driving SpriteRendererComponent::uvRect.
+struct SpriteAnimatorComponent {
+    std::int32_t columns = 1;
+    std::int32_t rows = 1;
+    std::int32_t startFrame = 0;
+    std::int32_t frameCount = 1;
+    float fps = 12.0f;
+    bool loop = true;
+    bool playing = true;
+    std::int32_t currentFrame = 0;
+    float elapsed = 0.0f;
+
+    /// Computes the normalized UV rectangle (u0, v0, u1, v1) for `frameIndex`.
+    [[nodiscard]] glm::vec4 frameUvRect(std::int32_t frameIndex) const noexcept;
+};
+
+/// 2D grid tilemap rendered as batched quads in the XY plane.
+/// Tile indices are stored in `tilesCsv` (-1 = empty, 0..N-1 = tile index in tileset grid).
+struct TilemapComponent {
+    std::string tilesetTexture;
+    std::int32_t tileColumns = 4;
+    std::int32_t tileRows = 4;
+    float cellSize = 1.0f;
+    std::int32_t width = 16;
+    std::int32_t height = 10;
+    std::int32_t sortingLayer = -1;
+    std::int32_t orderInLayer = 0;
+    glm::vec3 tint{1.0f};
+    std::string tilesCsv;
+    bool generateColliders = true;
+
+    [[nodiscard]] std::vector<std::int32_t> decodeTiles() const;
+    void encodeTiles(const std::vector<std::int32_t>& tiles);
+    [[nodiscard]] std::int32_t tileAt(std::int32_t x, std::int32_t y) const;
+    void setTile(std::int32_t x, std::int32_t y, std::int32_t tileId);
 };
 
 /// A walking character (Jolt CharacterVirtual): an upright capsule standing on the entity's
@@ -416,6 +473,32 @@ struct ColliderComponent {
     float height = 1.0f;     // capsule cylinder part (total = height + 2 * radius)
     glm::vec3 offset{0.0f};  // local-space centre offset
     /// A trigger does not block anything; touching it is reported to scripts (onCollision).
+    bool isTrigger = false;
+};
+
+/// 2D rigid body simulated in the XY plane (Z position and X/Y rotations locked).
+struct RigidBody2DComponent {
+    BodyMotion motion = BodyMotion::Dynamic;
+    float mass = 1.0f;
+    float friction = 0.4f;
+    float restitution = 0.0f;
+    float linearDamping = 0.05f;
+    float angularDamping = 0.1f;
+    float gravityScale = 1.0f;   // 0 for top-down 2D games, 1 for platformers
+    bool fixedRotation = true;   // locks Z rotation (typical for 2D characters)
+};
+
+/// 2D axis-aligned box collider in the entity's local XY plane.
+struct BoxCollider2DComponent {
+    glm::vec2 size{1.0f, 1.0f};
+    glm::vec2 offset{0.0f, 0.0f};
+    bool isTrigger = false;
+};
+
+/// 2D circle collider in the entity's local XY plane.
+struct CircleCollider2DComponent {
+    float radius = 0.5f;
+    glm::vec2 offset{0.0f, 0.0f};
     bool isTrigger = false;
 };
 

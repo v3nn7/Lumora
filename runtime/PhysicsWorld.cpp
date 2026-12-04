@@ -28,6 +28,7 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
@@ -883,17 +884,115 @@ struct PhysicsWorld::Impl {
         bodies.emplace(e, Body{id, motion});
     }
 
+    void createBody2D(entt::entity e) {
+        const auto& reg = scene.registry();
+        const auto* box = reg.try_get<BoxCollider2DComponent>(e);
+        const auto* circle = reg.try_get<CircleCollider2DComponent>(e);
+        if (box == nullptr && circle == nullptr) return;
+
+        const auto* rb = reg.try_get<RigidBody2DComponent>(e);
+        const BodyMotion motion = rb != nullptr ? rb->motion : BodyMotion::Static;
+        const Pose pose = decompose(scene.worldMatrix(e));
+        const glm::vec3 s = glm::abs(pose.scale);
+
+        JPH::RefConst<JPH::Shape> shape;
+        glm::vec2 offset{0.0f};
+        bool isTrigger = false;
+        if (box != nullptr) {
+            const float hx = std::max(box->size.x * s.x * 0.5f, 1e-3f);
+            const float hy = std::max(box->size.y * s.y * 0.5f, 1e-3f);
+            const float convex = std::min(JPH::cDefaultConvexRadius, std::min(hx, hy) * 0.5f);
+            shape = new JPH::BoxShape(JPH::Vec3(hx, hy, 0.25f), convex);
+            offset = box->offset * glm::vec2(s.x, s.y);
+            isTrigger = box->isTrigger;
+        } else {
+            const float r = std::max(circle->radius * std::max(s.x, s.y), 1e-3f);
+            shape = new JPH::SphereShape(r);
+            offset = circle->offset * glm::vec2(s.x, s.y);
+            isTrigger = circle->isTrigger;
+        }
+        if (offset != glm::vec2(0.0f)) {
+            JPH::RotatedTranslatedShapeSettings tr(JPH::Vec3(offset.x, offset.y, 0.0f), JPH::Quat::sIdentity(), shape);
+            auto res = tr.Create();
+            if (res.IsValid()) shape = res.Get();
+        }
+
+        const JPH::EMotionType type = motion == BodyMotion::Dynamic   ? JPH::EMotionType::Dynamic
+                                      : motion == BodyMotion::Kinematic ? JPH::EMotionType::Kinematic
+                                                                        : JPH::EMotionType::Static;
+        JPH::BodyCreationSettings settings(shape, JPH::RVec3(toJolt(pose.position)), toJolt(pose.rotation), type,
+                                           motion == BodyMotion::Static ? Layers::kStatic : Layers::kMoving);
+        settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(e));
+        settings.mIsSensor = isTrigger;
+        settings.mCollideKinematicVsNonDynamic = isTrigger;
+        if (rb != nullptr) {
+            settings.mFriction = rb->friction;
+            settings.mRestitution = rb->restitution;
+            settings.mLinearDamping = rb->linearDamping;
+            settings.mAngularDamping = rb->angularDamping;
+            settings.mGravityFactor = rb->gravityScale;
+            if (motion == BodyMotion::Dynamic) {
+                settings.mAllowedDOFs = rb->fixedRotation
+                                            ? (JPH::EAllowedDOFs::TranslationX | JPH::EAllowedDOFs::TranslationY)
+                                            : JPH::EAllowedDOFs::Plane2D;
+                settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                settings.mMassPropertiesOverride.mMass = std::max(rb->mass, 1e-3f);
+            }
+        }
+        JPH::BodyInterface& bi = system.GetBodyInterface();
+        const JPH::BodyID id = bi.CreateAndAddBody(
+            settings, motion == BodyMotion::Static ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
+        if (!id.IsInvalid()) bodies.emplace(e, Body{id, motion});
+    }
+
+    void createTilemapBody(entt::entity e) {
+        const auto& tm = scene.registry().get<TilemapComponent>(e);
+        if (!tm.generateColliders || tm.width <= 0 || tm.height <= 0) return;
+        const auto tiles = tm.decodeTiles();
+        JPH::StaticCompoundShapeSettings compound;
+        const float cell = std::max(tm.cellSize, 0.05f);
+        const float half = cell * 0.5f;
+        const float convex = std::min(JPH::cDefaultConvexRadius, half * 0.25f);
+        JPH::RefConst<JPH::Shape> cellBox = new JPH::BoxShape(JPH::Vec3(half, half, 0.25f), convex);
+        std::size_t solidCount = 0;
+        for (std::int32_t y = 0; y < tm.height; ++y) {
+            for (std::int32_t x = 0; x < tm.width; ++x) {
+                const std::int32_t id = tiles[static_cast<std::size_t>(y) * static_cast<std::size_t>(tm.width) +
+                                              static_cast<std::size_t>(x)];
+                if (id < 0) continue;
+                compound.AddShape(JPH::Vec3((static_cast<float>(x) + 0.5f) * cell,
+                                            (static_cast<float>(y) + 0.5f) * cell, 0.0f),
+                                  JPH::Quat::sIdentity(), cellBox);
+                ++solidCount;
+            }
+        }
+        if (solidCount == 0) return;
+        auto built = compound.Create();
+        if (!built.IsValid()) return;
+        const Pose pose = decompose(scene.worldMatrix(e));
+        JPH::BodyCreationSettings settings(built.Get(), JPH::RVec3(toJolt(pose.position)), toJolt(pose.rotation),
+                                           JPH::EMotionType::Static, Layers::kStatic);
+        settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(e));
+        const JPH::BodyID bid = system.GetBodyInterface().CreateAndAddBody(settings, JPH::EActivation::DontActivate);
+        if (!bid.IsInvalid()) bodies.emplace(e, Body{bid, BodyMotion::Static});
+    }
+
     void removeBody(const Body& body) {
         JPH::BodyInterface& bi = system.GetBodyInterface();
         bi.RemoveBody(body.id);
         bi.DestroyBody(body.id);
     }
 
-    /// Adds bodies for new colliders and removes bodies whose entity or collider disappeared.
+    /// Adds bodies for new colliders (3D, 2D, and tilemaps) and removes bodies whose entity or collider disappeared.
     void syncBodies() {
         auto& reg = scene.registry();
+        auto hasAnyCollider = [&](entt::entity e) {
+            return reg.all_of<ColliderComponent>(e) || reg.all_of<BoxCollider2DComponent>(e) ||
+                   reg.all_of<CircleCollider2DComponent>(e) ||
+                   (reg.all_of<TilemapComponent>(e) && reg.get<TilemapComponent>(e).generateColliders);
+        };
         for (auto it = bodies.begin(); it != bodies.end();) {
-            if (!reg.valid(it->first) || !reg.all_of<ColliderComponent>(it->first)) {
+            if (!reg.valid(it->first) || !hasAnyCollider(it->first)) {
                 releaseConstraintsOf(it->first);
                 removeBody(it->second);
                 it = bodies.erase(it);
@@ -905,6 +1004,24 @@ struct PhysicsWorld::Impl {
         for (auto e : reg.view<ColliderComponent>()) {
             if (!bodies.contains(e)) {
                 createBody(e);
+                added = true;
+            }
+        }
+        for (auto e : reg.view<BoxCollider2DComponent>()) {
+            if (!bodies.contains(e)) {
+                createBody2D(e);
+                added = true;
+            }
+        }
+        for (auto e : reg.view<CircleCollider2DComponent>()) {
+            if (!bodies.contains(e)) {
+                createBody2D(e);
+                added = true;
+            }
+        }
+        for (auto e : reg.view<TilemapComponent>()) {
+            if (!bodies.contains(e)) {
+                createTilemapBody(e);
                 added = true;
             }
         }
@@ -954,6 +1071,9 @@ PhysicsWorld::~PhysicsWorld() {
 
 bool PhysicsWorld::sceneHasColliders(const Scene& scene) {
     return !scene.registry().view<ColliderComponent>().empty() ||
+           !scene.registry().view<BoxCollider2DComponent>().empty() ||
+           !scene.registry().view<CircleCollider2DComponent>().empty() ||
+           !scene.registry().view<TilemapComponent>().empty() ||
            !scene.registry().view<CharacterControllerComponent>().empty() ||
            !scene.registry().view<TerrainComponent>().empty();
 }

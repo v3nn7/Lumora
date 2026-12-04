@@ -60,6 +60,8 @@ lumora_add_shader(LUMORA_SHADER_FILES SOURCE postfx.hlsl  STAGE frag ENTRY PSSha
 lumora_add_shader(LUMORA_SHADER_FILES SOURCE postfx.hlsl  STAGE frag ENTRY PSShaftsAdd OUTPUT postfx.shaftsadd.frag.spv)
 lumora_add_shader(LUMORA_SHADER_FILES SOURCE particle.hlsl STAGE vert ENTRY VSMain OUTPUT particle.vert.spv)
 lumora_add_shader(LUMORA_SHADER_FILES SOURCE particle.hlsl STAGE frag ENTRY PSMain OUTPUT particle.frag.spv)
+lumora_add_shader(LUMORA_SHADER_FILES SOURCE sprite2d.hlsl STAGE vert ENTRY VSMain OUTPUT sprite2d.vert.spv)
+lumora_add_shader(LUMORA_SHADER_FILES SOURCE sprite2d.hlsl STAGE frag ENTRY PSMain OUTPUT sprite2d.frag.spv)
 lumora_add_shader(LUMORA_SHADER_FILES SOURCE gpu_particles.hlsl STAGE comp ENTRY CSSimulate    OUTPUT gpu.particles.sim.comp.spv)
 lumora_add_shader(LUMORA_SHADER_FILES SOURCE gpu_particles.hlsl STAGE comp ENTRY CSBitonicSort OUTPUT gpu.particles.sort.comp.spv)
 lumora_add_shader(LUMORA_SHADER_FILES SOURCE gpu_particles.hlsl STAGE comp ENTRY CSFinalize    OUTPUT gpu.particles.finalize.comp.spv)

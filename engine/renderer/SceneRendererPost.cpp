@@ -38,6 +38,163 @@
 
 namespace lumora::render {
 
+void SceneRenderer::addSprites2D(SceneFrame& f) {
+    nvrhi::IDevice* gpu = f.gpu;
+    SceneDrawStats& stats = f.stats;
+    const auto& reg = f.reg;
+    const RenderSettings& settings = f.settings;
+    RenderGraph& graph = f.graph;
+    FrameResources& frame = f.frame;
+    const DrawState stateFor = f.stateFor;
+    const RGImage hdr = f.hdr;
+    const RGImage depth = f.depth;
+
+    struct SpriteQuad {
+        std::int32_t sortingLayer = 0;
+        std::int32_t orderInLayer = 0;
+        float worldZ = 0.0f;
+        std::uint32_t texture = kNoTexture;
+        std::array<ParticleVertex, 6> verts;
+    };
+
+    auto toLinear = [](const glm::vec3& srgb) { return glm::pow(glm::max(srgb, glm::vec3(0.0f)), glm::vec3(2.2f)); };
+    auto resolveTex = [&](const std::string& key) -> std::uint32_t {
+        if (key.empty() || settings.assets == nullptr) return kNoTexture;
+        return ctx_.textures().index(*settings.assets, key, TextureKind::Color, settings.blockOnAssets);
+    };
+
+    std::vector<SpriteQuad> quads;
+
+    // 1. SpriteRendererComponent entities
+    for (auto [e, sp, wt] : reg.view<SpriteRendererComponent, WorldTransformComponent>().each()) {
+        if (!sp.visible || sp.opacity <= 0.001f) continue;
+        const float hw = std::max(sp.size.x, 0.001f) * 0.5f;
+        const float hh = std::max(sp.size.y, 0.001f) * 0.5f;
+        const glm::mat4& m = wt.matrix;
+        const glm::vec3 p00 = glm::vec3(m * glm::vec4(-hw, -hh, 0.0f, 1.0f));
+        const glm::vec3 p10 = glm::vec3(m * glm::vec4(hw, -hh, 0.0f, 1.0f));
+        const glm::vec3 p11 = glm::vec3(m * glm::vec4(hw, hh, 0.0f, 1.0f));
+        const glm::vec3 p01 = glm::vec3(m * glm::vec4(-hw, hh, 0.0f, 1.0f));
+        float u0 = sp.uvRect.x, v0 = sp.uvRect.y, u1 = sp.uvRect.z, v1 = sp.uvRect.w;
+        if (sp.flipX) std::swap(u0, u1);
+        if (sp.flipY) std::swap(v0, v1);
+        const glm::vec4 col(toLinear(sp.color), std::clamp(sp.opacity, 0.0f, 1.0f));
+
+        SpriteQuad q;
+        q.sortingLayer = sp.sortingLayer;
+        q.orderInLayer = sp.orderInLayer;
+        q.worldZ = m[3][2];
+        q.texture = resolveTex(sp.texture);
+        q.verts = {
+            ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p10, {u1, v1}, col}, ParticleVertex{p11, {u1, v0}, col},
+            ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p11, {u1, v0}, col}, ParticleVertex{p01, {u0, v0}, col},
+        };
+        quads.push_back(q);
+    }
+
+    // 2. TilemapComponent grids
+    for (auto [e, tm, wt] : reg.view<TilemapComponent, WorldTransformComponent>().each()) {
+        if (tm.width <= 0 || tm.height <= 0) continue;
+        const auto tiles = tm.decodeTiles();
+        const std::uint32_t tex = resolveTex(tm.tilesetTexture);
+        const std::int32_t cols = std::max(tm.tileColumns, 1);
+        const std::int32_t rows = std::max(tm.tileRows, 1);
+        const float du = 1.0f / static_cast<float>(cols);
+        const float dv = 1.0f / static_cast<float>(rows);
+        const float cell = std::max(tm.cellSize, 0.05f);
+        const glm::mat4& m = wt.matrix;
+        const glm::vec4 baseCol(toLinear(tm.tint), 1.0f);
+
+        for (std::int32_t y = 0; y < tm.height; ++y) {
+            for (std::int32_t x = 0; x < tm.width; ++x) {
+                const std::int32_t id = tiles[static_cast<std::size_t>(y) * static_cast<std::size_t>(tm.width) +
+                                              static_cast<std::size_t>(x)];
+                if (id < 0) continue;
+                const float x0 = static_cast<float>(x) * cell;
+                const float y0 = static_cast<float>(y) * cell;
+                const float x1 = x0 + cell;
+                const float y1 = y0 + cell;
+                const glm::vec3 p00 = glm::vec3(m * glm::vec4(x0, y0, 0.0f, 1.0f));
+                const glm::vec3 p10 = glm::vec3(m * glm::vec4(x1, y0, 0.0f, 1.0f));
+                const glm::vec3 p11 = glm::vec3(m * glm::vec4(x1, y1, 0.0f, 1.0f));
+                const glm::vec3 p01 = glm::vec3(m * glm::vec4(x0, y1, 0.0f, 1.0f));
+                const std::int32_t tc = id % cols;
+                const std::int32_t tr = (id / cols) % rows;
+                const float u0 = static_cast<float>(tc) * du;
+                const float v0 = static_cast<float>(tr) * dv;
+                const float u1 = u0 + du;
+                const float v1 = v0 + dv;
+                // Subtle per-tile shade variation when no tileset texture is bound so tiles remain readable.
+                const float shade = tex == kNoTexture ? (0.85f + 0.15f * static_cast<float>((id + x + y) % 2)) : 1.0f;
+                const glm::vec4 col(baseCol.r * shade, baseCol.g * shade, baseCol.b * shade, 1.0f);
+
+                SpriteQuad q;
+                q.sortingLayer = tm.sortingLayer;
+                q.orderInLayer = tm.orderInLayer;
+                q.worldZ = m[3][2];
+                q.texture = tex;
+                q.verts = {
+                    ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p10, {u1, v1}, col}, ParticleVertex{p11, {u1, v0}, col},
+                    ParticleVertex{p00, {u0, v1}, col}, ParticleVertex{p11, {u1, v0}, col}, ParticleVertex{p01, {u0, v0}, col},
+                };
+                quads.push_back(q);
+            }
+        }
+    }
+
+    if (quads.empty() || !sprite2d_) return;
+
+    // Sort back-to-front by (sortingLayer, orderInLayer, worldZ, texture for batching).
+    std::ranges::stable_sort(quads, [](const SpriteQuad& a, const SpriteQuad& b) {
+        if (a.sortingLayer != b.sortingLayer) return a.sortingLayer < b.sortingLayer;
+        if (a.orderInLayer != b.orderInLayer) return a.orderInLayer < b.orderInLayer;
+        if (std::abs(a.worldZ - b.worldZ) > 1e-4f) return a.worldZ < b.worldZ;
+        return a.texture < b.texture;
+    });
+
+    struct Batch {
+        std::uint32_t texture = kNoTexture;
+        std::uint32_t startVertex = 0;
+        std::uint32_t vertexCount = 0;
+    };
+    std::vector<ParticleVertex> vertices;
+    vertices.reserve(quads.size() * 6);
+    std::vector<Batch> batches;
+    for (const SpriteQuad& q : quads) {
+        if (batches.empty() || batches.back().texture != q.texture) {
+            batches.push_back({q.texture, static_cast<std::uint32_t>(vertices.size()), 0u});
+        }
+        vertices.insert(vertices.end(), q.verts.begin(), q.verts.end());
+        batches.back().vertexCount += 6u;
+    }
+
+    nvrhi::IBuffer* vb = frame.sprite2dVertices.write(gpu, std::as_bytes(std::span(vertices)),
+                                                      DynamicBuffer::Kind::Vertex, sizeof(ParticleVertex),
+                                                      "Sprite2DVertices");
+    stats.drawCalls += static_cast<std::uint32_t>(batches.size());
+    stats.triangles += static_cast<std::uint32_t>(quads.size() * 2);
+    const std::uint32_t samplerIdx = ctx_.linearClampSampler();
+
+    graph.addRasterPass(
+        "Sprites2D",
+        [&](PassBuilder& b) {
+            b.writeColor(hdr, LoadOp::Load);
+            b.readDepth(depth);
+        },
+        [this, stateFor, vb, samplerIdx, batches = std::move(batches)](PassContext& ctx) {
+            nvrhi::GraphicsState state = stateFor(sprite2d_, ctx);
+            state.vertexBuffers = {nvrhi::VertexBufferBinding().setBuffer(vb).setSlot(0)};
+            ctx.cmd->setGraphicsState(state);
+            for (const Batch& batch : batches) {
+                PushConstants pc;
+                pc.index0 = batch.texture;
+                pc.index1 = samplerIdx;
+                push(ctx.cmd, pc);
+                ctx.cmd->draw(nvrhi::DrawArguments().setVertexCount(batch.vertexCount).setStartVertexLocation(batch.startVertex));
+            }
+        });
+}
+
 void SceneRenderer::addParticles(SceneFrame& f) {
     nvrhi::IDevice* gpu = f.gpu;
     SceneDrawStats& stats = f.stats;

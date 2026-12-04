@@ -10,13 +10,25 @@
 
 namespace lumora {
 
-enum class ProjectTemplate { Empty, BasicScene, MaterialShowcase, PhysicsPlayground, Platformer };
+enum class ProjectDimension : std::int32_t { Mode3D = 0, Mode2D = 1 };
+
+enum class ProjectTemplate {
+    Empty,
+    BasicScene,
+    MaterialShowcase,
+    PhysicsPlayground,
+    Platformer,
+    Empty2D,
+    Platformer2D,
+    TopDown2D
+};
 
 struct ProjectTemplateInfo {
     ProjectTemplate id;
     const char* key;          // CLI / serialization key
     const char* displayName;
     const char* description;
+    ProjectDimension dimension = ProjectDimension::Mode3D;
 };
 
 [[nodiscard]] std::span<const ProjectTemplateInfo> projectTemplates();
@@ -49,6 +61,9 @@ public:
     void setDescription(std::string d) { description_ = std::move(d); }
     [[nodiscard]] const std::string& engineVersion() const noexcept { return engineVersion_; }
     [[nodiscard]] std::int64_t createdUnix() const noexcept { return createdUnix_; }
+    [[nodiscard]] ProjectDimension dimension() const noexcept { return dimension_; }
+    void setDimension(ProjectDimension d) noexcept { dimension_ = d; }
+    [[nodiscard]] bool is2D() const noexcept { return dimension_ == ProjectDimension::Mode2D; }
 
     /// Default scene, relative to the project root using '/' separators.
     [[nodiscard]] const std::string& defaultScene() const noexcept { return defaultScene_; }
@@ -72,6 +87,7 @@ private:
     std::string engineVersion_;
     std::string defaultScene_ = "Content/Scenes/Main.lscene";
     std::int64_t createdUnix_ = 0;
+    ProjectDimension dimension_ = ProjectDimension::Mode3D;
 };
 
 } // namespace lumora

@@ -225,6 +225,16 @@ SceneRenderer::SceneRenderer(RenderContext& context) : ctx_(context) {
     particles.blend = BlendMode::Additive;
     particlesAdditive_ = make(particles);
 
+    PipelineDesc sp2d = particles;
+    sp2d.name = "Sprites2D";
+    sp2d.vertexShader = "sprite2d.vert";
+    sp2d.pixelShader = "sprite2d.frag";
+    sp2d.blend = BlendMode::Alpha;
+    sp2d.cull = nvrhi::RasterCullMode::None;
+    sp2d.depthTest = true;
+    sp2d.depthWrite = false;
+    sprite2d_ = make(sp2d);
+
     PipelineDesc shadow;
     shadow.name = "SunShadow";
     shadow.vertexShader = "shadow.vert";
@@ -764,6 +774,7 @@ SceneDrawStats SceneRenderer::build(RenderGraph& graph, FrameResources& frame, c
     addShadowPasses(f);    // SceneRendererShadows.cpp
     addDepthPasses(f);     // SceneRendererSurfaces.cpp
     addSurfacePasses(f);   // SceneRendererSurfaces.cpp
+    addSprites2D(f);       // SceneRendererPost.cpp (batched 2D sprites & tilemaps)
     addParticles(f);       // SceneRendererPost.cpp
     addPostProcessing(f);  // SceneRendererPost.cpp
     addOverlays(f);        // SceneRendererOverlays.cpp

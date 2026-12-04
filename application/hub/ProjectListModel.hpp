@@ -20,7 +20,7 @@ class LUMORA_HUB_API ProjectListModel final : public QAbstractListModel {
 public:
     enum Role {
         NameRole = Qt::UserRole + 1, DescriptorRole, RootRole, LastOpenedRole, ExistsRole, ThumbnailRole,
-        DescriptionRole, EngineVersionRole, CreatedRole
+        DescriptionRole, EngineVersionRole, CreatedRole, DimensionRole
     };
     /// Index of the project with this descriptor, or an invalid index.
     [[nodiscard]] QModelIndex indexOf(const QString& descriptor) const;
@@ -45,6 +45,7 @@ private:
         QString description;
         QString engineVersion;
         qint64 created = 0;
+        QString dimension = QStringLiteral("3D");
         mutable QPixmap thumbnail;
     };
     ProjectRegistry& registry_;

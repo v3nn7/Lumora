@@ -27,8 +27,12 @@ public:
 
     /// Descriptor path of the created project (valid after exec() == Accepted).
     [[nodiscard]] const QString& createdDescriptor() const noexcept { return created_; }
+    /// Selects the active template dimension filter (3D or 2D).
+    void setDimensionFilter(ProjectDimension dimension);
+    [[nodiscard]] ProjectDimension dimensionFilter() const noexcept { return dimension_; }
 
 private:
+    void populateTemplates();
     void updateState();
     void create();
     void renderPreviews();
@@ -36,6 +40,9 @@ private:
     [[nodiscard]] QString targetDirectory() const;
 
     AppContext& app_;
+    ProjectDimension dimension_ = ProjectDimension::Mode3D;
+    QPushButton* dim3dButton_ = nullptr;
+    QPushButton* dim2dButton_ = nullptr;
     QListWidget* templates_ = nullptr;
     QLabel* templateDescription_ = nullptr;
     QLineEdit* name_ = nullptr;

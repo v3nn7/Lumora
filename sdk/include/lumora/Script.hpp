@@ -198,6 +198,10 @@ struct EngineApi {
     // 4 exists. Setting needs authority over the entity.
     int (*netValue)(void* context, Entity entity, int command, const char* key, const char* text, double number,
                     char* out, int capacity, double* outNumber);
+    // ABI 7: 2D sprites & sprite-sheet animation.
+    // command: 0 setFrame (a=frame), 1 getFrame, 2 setFlip (a=flipX, b=flipY),
+    //          3 playAnim (a=startFrame, b=frameCount, f=fps, flag=loop), 4 stopAnim
+    int (*sprite2d)(void* context, Entity entity, int command, int a, int b, float f, int flag);
 };
 
 class Behaviour;

@@ -424,3 +424,46 @@ TEST(Physics, JointVehicleRagdollComponentsSerialize) {
     EXPECT_FLOAT_EQ(copy.registry().get<VehicleComponent>(c).engineTorque, 900.0f);
     EXPECT_TRUE(copy.registry().get<RagdollComponent>(c).active);
 }
+
+TEST(Physics2D, RigidBody2DCollidesWithTilemapLocksZAndAnimatesSprite) {
+    Scene scene;
+    auto& reg = scene.registry();
+
+    // Static 2D tilemap floor along row y=0
+    const entt::entity map = scene.createEntity("Tilemap");
+    reg.get<TransformComponent>(map).position = {-5.0f, -1.0f, 0.0f};
+    auto& tm = reg.emplace<TilemapComponent>(map);
+    tm.width = 10;
+    tm.height = 4;
+    tm.cellSize = 1.0f;
+    tm.generateColliders = true;
+    for (int x = 0; x < tm.width; ++x) tm.setTile(x, 0, 1);
+
+    // Dynamic 2D box + sprite animator falling onto the tilemap floor
+    const entt::entity hero = scene.createEntity("Hero2D");
+    reg.get<TransformComponent>(hero).position = {0.0f, 3.0f, 0.0f};
+    auto& rb = reg.emplace<RigidBody2DComponent>(hero);
+    rb.gravityScale = 1.0f;
+    rb.fixedRotation = true;
+    auto& col = reg.emplace<BoxCollider2DComponent>(hero);
+    col.size = {0.9f, 0.9f};
+    auto& sr = reg.emplace<SpriteRendererComponent>(hero);
+    auto& anim = reg.emplace<SpriteAnimatorComponent>(hero);
+    anim.columns = 4;
+    anim.rows = 1;
+    anim.frameCount = 4;
+    anim.fps = 7.0f;
+    anim.loop = true;
+    anim.playing = true;
+
+    Simulation sim(scene);
+    ASSERT_NE(sim.physics(), nullptr);
+    for (int i = 0; i < 120; ++i) sim.step();
+
+    const glm::vec3 pos = reg.get<TransformComponent>(hero).position;
+    EXPECT_NEAR(pos.z, 0.0f, 1e-3f) << "2D body must remain locked to the XY plane";
+    EXPECT_GT(pos.y, -0.5f) << "2D body must rest on top of the solid tilemap floor, not fall through";
+    EXPECT_LT(pos.y, 1.5f) << "2D body must fall under gravity";
+    EXPECT_GT(anim.currentFrame, 0) << "SpriteAnimator should advance frames";
+    EXPECT_GT(sr.uvRect.x, 0.0f) << "SpriteAnimator should update SpriteRenderer uvRect";
+}

@@ -190,7 +190,9 @@ std::vector<nvrhi::CommandListHandle> Renderer::record(FrameResources& frame, co
     // Re-derive the projection from the real target size so resizes never stretch the image.
     CameraView view = camera;
     view.aspect = static_cast<float>(outDesc.width) / static_cast<float>(std::max(outDesc.height, 1u));
-    view.projection = perspectiveReverseZ(view.fovYRadians, view.aspect, view.nearPlane);
+    view.projection = view.orthographic
+                          ? orthographicReverseZ(view.orthoSize, view.aspect, view.nearPlane, view.farPlane)
+                          : perspectiveReverseZ(view.fovYRadians, view.aspect, view.nearPlane);
 
     RenderGraph graph;
     const RGImage out = graph.importImage("Output", output);

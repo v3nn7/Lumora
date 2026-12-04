@@ -46,6 +46,16 @@ constexpr ScriptApiEntry kApi[] = {
     {S::Behaviour, "addForce", "addForce(newtons, e?)", "Push the Rigid Body this step"},
     {S::Behaviour, "addImpulse", "addImpulse(newtonSeconds, e?)", "Kick the Rigid Body"},
     {S::Behaviour, "raycast", "raycast(origin, direction, maxDistance?)", "Closest collider: nil or { entity, point, normal, distance }"},
+    // 2D Physics & Sprites
+    {S::Behaviour, "setVelocity2D", "setVelocity2D(vx, vy, e?)", "Set the 2D Rigid Body velocity (XY plane)"},
+    {S::Behaviour, "addForce2D", "addForce2D(fx, fy, e?)", "Apply a 2D force in the XY plane"},
+    {S::Behaviour, "addImpulse2D", "addImpulse2D(ix, iy, e?)", "Apply an instant 2D impulse in the XY plane"},
+    {S::Behaviour, "raycast2D", "raycast2D(ox, oy, dx, dy, maxDistance?)", "2D XY-plane raycast: nil or { entity, point, normal, distance }"},
+    {S::Behaviour, "setSpriteFrame", "setSpriteFrame(frame, e?)", "Set SpriteAnimator current frame index"},
+    {S::Behaviour, "spriteFrame", "spriteFrame(e?)", "Get SpriteAnimator current frame index"},
+    {S::Behaviour, "setSpriteFlip", "setSpriteFlip(flipX, flipY, e?)", "Flip SpriteRenderer horizontally or vertically"},
+    {S::Behaviour, "playSpriteAnim", "playSpriteAnim(startFrame, frameCount, fps?, loop?, e?)", "Play a 2D sprite-sheet frame range"},
+    {S::Behaviour, "stopSpriteAnim", "stopSpriteAnim(e?)", "Stop 2D sprite animation playback"},
     // Character controller
     {S::Behaviour, "move", "move(velocity)", "Character Controller: walk (vec3 m/s)"},
     {S::Behaviour, "jump", "jump(speed?)", "Character Controller: jump if standing"},

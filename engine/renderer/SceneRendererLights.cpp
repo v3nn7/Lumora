@@ -121,7 +121,8 @@ void SceneRenderer::prepareFrame(SceneFrame& f) {
     fc.skyZenith = glm::vec4(env.skyZenithColor, env.ambientIntensity);
     fc.skyHorizon = glm::vec4(env.skyHorizonColor, env.exposure);
     fc.groundColor = glm::vec4(env.groundColor, 0.0f);
-    fc.gridParams = glm::vec4(settings.showGrid ? 1.0f : 0.0f, settings.gridCellSize, settings.gridFadeDistance, 0.0f);
+    fc.gridParams = glm::vec4(settings.showGrid ? 1.0f : 0.0f, settings.gridCellSize, settings.gridFadeDistance,
+                              settings.grid2D ? 1.0f : 0.0f);
     fc.fogParams = glm::vec4(std::max(env.fogDensity, 0.0f), std::max(env.fogHeightFalloff, 1e-4f), 0.97f, 0.0f);
     // Volumetric fog: froxels of 8 x 8 pixels, 64 slices (see fog.hlsl).
     const bool volumetricFog = env.volumetricFog && env.fogDensity > 0.0f && fogInject_ && fogIntegrate_ &&

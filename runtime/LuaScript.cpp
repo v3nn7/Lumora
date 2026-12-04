@@ -483,6 +483,19 @@ int lNetValue(lua_State* L) {
     }
 }
 
+int lSprite2d(lua_State* L) {
+    if (api(L).sprite2d == nullptr) return 0;
+    const Entity e = checkEntity(L, 1);
+    const int cmd = static_cast<int>(luaL_checkinteger(L, 2));
+    const int a = static_cast<int>(luaL_optinteger(L, 3, 0));
+    const int b = static_cast<int>(luaL_optinteger(L, 4, 0));
+    const float f = optNum(L, 5, 0.0f);
+    const int flag = lua_isboolean(L, 6) ? (lua_toboolean(L, 6) != 0 ? 1 : 0)
+                                         : static_cast<int>(luaL_optinteger(L, 6, 1));
+    lua_pushinteger(L, api(L).sprite2d(ctx(L), e, cmd, a, b, f, flag));
+    return 1;
+}
+
 const luaL_Reg kEngine[] = {
     {"log", lLog}, {"find", lFind}, {"findAll", lFindAll}, {"name", lName},
     {"getTransform", lGetTransform}, {"setTransform", lSetTransform}, {"keyDown", lKeyDown}, {"time", lTime},
@@ -498,7 +511,7 @@ const luaL_Reg kEngine[] = {
     {"loadNumber", lLoadNumber}, {"saveText", lSaveText}, {"loadText", lLoadText}, {"save", lSave},
     {"vehicle", lVehicle}, {"vehicleSpeed", lVehicleSpeed}, {"ragdoll", lRagdoll}, {"localize", lLocalize},
     {"gameMenu", lGameMenu}, {"timeline", lTimeline}, {"names", lNames}, {"network", lNetwork}, {"rpc", lRpc},
-    {"netEntity", lNetEntity}, {"netValue", lNetValue}, {nullptr, nullptr},
+    {"netEntity", lNetEntity}, {"netValue", lNetValue}, {"sprite2d", lSprite2d}, {nullptr, nullptr},
 };
 
 // ---- Sandbox ----------------------------------------------------------------------------------

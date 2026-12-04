@@ -3662,3 +3662,53 @@ TEST_F(RendererTest, TextureCacheReleasesCpuRamAfterIdleAndReloadsOnDemand) {
     context_->gpu()->waitForIdle();
     cache.invalidateFile(std::filesystem::weakly_canonical(texPath).generic_string());
 }
+
+TEST_F(RendererTest, Sprites2DAndOrthographicCameraRenderInSortingOrder) {
+    Scene scene("Sprites2D");
+    scene.environment().fogDensity = 0.0f;
+    auto& reg = scene.registry();
+
+    // Orthographic camera looking along -Z at the XY plane
+    const entt::entity cam = scene.createEntity("Cam2D");
+    reg.get<TransformComponent>(cam).position = {0.0f, 0.0f, 10.0f};
+    auto& cc = reg.emplace<CameraComponent>(cam);
+    cc.primary = true;
+    cc.orthographic = true;
+    cc.orthoSize = 4.0f;
+    cc.nearPlane = 0.05f;
+    cc.farPlane = 100.0f;
+
+    // Back red sprite (orderInLayer = 0)
+    const entt::entity back = scene.createEntity("BackRed");
+    reg.get<TransformComponent>(back).scale = {3.0f, 3.0f, 1.0f};
+    auto& srBack = reg.emplace<SpriteRendererComponent>(back);
+    srBack.color = {1.0f, 0.1f, 0.1f};
+    srBack.sortingLayer = 0;
+    srBack.orderInLayer = 0;
+
+    // Front green sprite (orderInLayer = 5) overlapping the centre
+    const entt::entity front = scene.createEntity("FrontGreen");
+    reg.get<TransformComponent>(front).scale = {1.6f, 1.6f, 1.0f};
+    auto& srFront = reg.emplace<SpriteRendererComponent>(front);
+    srFront.color = {0.1f, 0.95f, 0.2f};
+    srFront.sortingLayer = 0;
+    srFront.orderInLayer = 5;
+
+    scene.updateWorldTransforms();
+    const CameraView view = sceneCameraView(scene, 1.0f);
+    ASSERT_TRUE(view.orthographic);
+
+    RenderSettings settings;
+    settings.bloom = false;
+    settings.temporalAntiAliasing = false;
+    auto image = renderer_->capture(scene, view, {128, 128}, settings);
+    ASSERT_TRUE(image.has_value()) << image.error().message;
+
+    // Centre pixel must show the higher-order green sprite
+    const auto center = pixel(*image, 64, 64);
+    EXPECT_GT(center.g, center.r + 40) << "front green sprite should draw over back red sprite";
+
+    // Outer region of the larger red sprite (still inside [-1.5, 1.5], outside [-0.8, 0.8])
+    const auto rim = pixel(*image, 64 + 18, 64);
+    EXPECT_GT(rim.r, rim.g + 40) << "back red sprite should be visible around the front sprite";
+}

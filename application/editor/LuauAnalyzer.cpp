@@ -91,6 +91,15 @@ export type BehaviourBase = {
     addForce: (self: any, v: Vec3, e: number?) -> (),
     addImpulse: (self: any, v: Vec3, e: number?) -> (),
     raycast: (self: any, origin: Vec3, direction: Vec3, maxDistance: number?) -> RaycastHit?,
+    setVelocity2D: (self: any, vx: number, vy: number, e: number?) -> (),
+    addForce2D: (self: any, fx: number, fy: number, e: number?) -> (),
+    addImpulse2D: (self: any, ix: number, iy: number, e: number?) -> (),
+    raycast2D: (self: any, ox: number, oy: number, dx: number, dy: number, maxDistance: number?) -> RaycastHit?,
+    setSpriteFrame: (self: any, frame: number, e: number?) -> boolean,
+    spriteFrame: (self: any, e: number?) -> number,
+    setSpriteFlip: (self: any, flipX: boolean, flipY: boolean, e: number?) -> boolean,
+    playSpriteAnim: (self: any, startFrame: number, frameCount: number, fps: number?, loop: boolean?, e: number?) -> boolean,
+    stopSpriteAnim: (self: any, e: number?) -> boolean,
 
     -- Character controller
     move: (self: any, velocity: Vec3) -> (),

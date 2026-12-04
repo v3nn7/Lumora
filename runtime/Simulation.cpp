@@ -46,6 +46,34 @@ void runRotatorSystem(Scene& scene, float dt) {
     }
 }
 
+/// Advances frame-based 2D sprite sheet animations (SpriteAnimatorComponent -> SpriteRendererComponent::uvRect).
+void runSpriteAnimatorSystem(Scene& scene, float dt) {
+    auto view = scene.registry().view<SpriteAnimatorComponent, SpriteRendererComponent>();
+    for (auto [e, anim, sprite] : view.each()) {
+        const std::int32_t count = std::max(anim.frameCount, 1);
+        if (anim.playing && anim.fps > 0.0f && count > 1) {
+            anim.elapsed += dt;
+            const float frameDur = 1.0f / anim.fps;
+            while (anim.elapsed >= frameDur) {
+                anim.elapsed -= frameDur;
+                const std::int32_t rel = anim.currentFrame - anim.startFrame + 1;
+                if (rel >= count) {
+                    if (anim.loop) {
+                        anim.currentFrame = anim.startFrame;
+                    } else {
+                        anim.currentFrame = anim.startFrame + count - 1;
+                        anim.playing = false;
+                        break;
+                    }
+                } else {
+                    anim.currentFrame = anim.startFrame + std::max(rel, 0);
+                }
+            }
+        }
+        sprite.uvRect = anim.frameUvRect(anim.currentFrame);
+    }
+}
+
 } // namespace
 
 void Simulation::runOscillators(float dt) {
@@ -185,6 +213,7 @@ void Simulation::step() {
     }
     runRotatorSystem(scene_, dt);
     runOscillators(dt);
+    runSpriteAnimatorSystem(scene_, dt);
     timelines_->update(dt, animation_.get(), audio_.get());
     if (animation_) animation_->update(dt);
     if (rvoCrowd_ && rvoCrowd_->agentCount() > 0) rvoCrowd_->step(dt);

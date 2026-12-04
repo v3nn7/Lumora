@@ -74,6 +74,9 @@ public:
     [[nodiscard]] const QString& scenePath() const noexcept { return scenePath_; }
     [[nodiscard]] AssetLibrary& assets() noexcept { return assets_; }
     [[nodiscard]] EditorViewportClient& viewportClient() noexcept { return *client_; }
+    void setMode2D(bool enabled);
+    [[nodiscard]] bool isMode2D() const noexcept;
+    [[nodiscard]] class TilemapPalettePanel* tilemapPanel() const noexcept { return tilemap_; }
     /// Places a model or prefab of the project (one undo step); at `where`, or where the camera
     /// looks.
     entt::entity addModelToScene(const QString& absolutePath, std::optional<glm::vec3> where = std::nullopt);
@@ -229,6 +232,8 @@ private:
     QDockWidget* uiEditorDock_ = nullptr;
     class LandscapeEditorPanel* landscape_ = nullptr;  // terrain sculpting, splat painting & foliage brush
     QDockWidget* landscapeDock_ = nullptr;
+    class TilemapPalettePanel* tilemap_ = nullptr;     // 2D tilemap painting brush
+    QDockWidget* tilemapDock_ = nullptr;
     QDockWidget* hierarchyDock_ = nullptr;
     QDockWidget* inspectorDock_ = nullptr;
     QDockWidget* contentDock_ = nullptr;
@@ -255,6 +260,7 @@ private:
     QAction* stop_ = nullptr;
     QAction* pilot_ = nullptr;
     QAction* grid_ = nullptr;
+    QAction* mode2D_ = nullptr;
     QAction* icons_ = nullptr;
     QAction* vsync_ = nullptr;
     QAction* resetLayout_ = nullptr;

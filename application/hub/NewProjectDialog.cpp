@@ -44,9 +44,21 @@ NewProjectDialog::NewProjectDialog(AppContext& app, QWidget* parent) : QDialog(p
     subtitle->setProperty("muted", true);
     layout->addWidget(subtitle);
 
+    auto* templateHeader = new QHBoxLayout;
     auto* sectionTemplates = new QLabel(tr("Templates"));
     sectionTemplates->setProperty("section", true);
-    layout->addWidget(sectionTemplates);
+    dim3dButton_ = new QPushButton(tr("3D"));
+    dim3dButton_->setObjectName(QStringLiteral("dim3dButton"));
+    dim3dButton_->setCheckable(true);
+    dim3dButton_->setChecked(true);
+    dim2dButton_ = new QPushButton(tr("2D"));
+    dim2dButton_->setObjectName(QStringLiteral("dim2dButton"));
+    dim2dButton_->setCheckable(true);
+    templateHeader->addWidget(sectionTemplates);
+    templateHeader->addStretch(1);
+    templateHeader->addWidget(dim3dButton_);
+    templateHeader->addWidget(dim2dButton_);
+    layout->addLayout(templateHeader);
 
     templates_ = new QListWidget;
     templates_->setViewMode(QListView::IconMode);
@@ -60,14 +72,7 @@ NewProjectDialog::NewProjectDialog(AppContext& app, QWidget* parent) : QDialog(p
     templates_->setStyleSheet(QStringLiteral("QListWidget { background: transparent; } "
                                              "QListWidget::item { border-radius: 8px; padding: 6px; color: #d7dae0; } "
                                              "QListWidget::item:selected { background: #233a63; border: 1px solid #4f8cff; }"));
-    for (const ProjectTemplateInfo& info : projectTemplates()) {
-        auto* item = new QListWidgetItem(QIcon(placeholderThumbnail(QString::fromLatin1(info.displayName), kPreviewSize)),
-                                         QString::fromLatin1(info.displayName));
-        item->setData(Qt::UserRole, static_cast<int>(info.id));
-        item->setToolTip(QString::fromLatin1(info.description));
-        templates_->addItem(item);
-    }
-    templates_->setCurrentRow(1);
+    populateTemplates();
     layout->addWidget(templates_);
     templateDescription_ = new QLabel;
     templateDescription_->setProperty("muted", true);
@@ -113,6 +118,8 @@ NewProjectDialog::NewProjectDialog(AppContext& app, QWidget* parent) : QDialog(p
 
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(createButton_, &QPushButton::clicked, this, &NewProjectDialog::create);
+    connect(dim3dButton_, &QPushButton::clicked, this, [this] { setDimensionFilter(ProjectDimension::Mode3D); });
+    connect(dim2dButton_, &QPushButton::clicked, this, [this] { setDimensionFilter(ProjectDimension::Mode2D); });
     connect(name_, &QLineEdit::textChanged, this, &NewProjectDialog::updateState);
     connect(location_, &QLineEdit::textChanged, this, &NewProjectDialog::updateState);
     connect(templates_, &QListWidget::currentRowChanged, this, &NewProjectDialog::updateState);
@@ -123,6 +130,33 @@ NewProjectDialog::NewProjectDialog(AppContext& app, QWidget* parent) : QDialog(p
     updateState();
     // Render previews after the dialog is visible so opening it never feels blocked.
     QTimer::singleShot(0, this, &NewProjectDialog::renderPreviews);
+}
+
+void NewProjectDialog::setDimensionFilter(ProjectDimension dimension) {
+    dimension_ = dimension;
+    dim3dButton_->setChecked(dimension == ProjectDimension::Mode3D);
+    dim2dButton_->setChecked(dimension == ProjectDimension::Mode2D);
+    populateTemplates();
+    updateState();
+    QTimer::singleShot(0, this, &NewProjectDialog::renderPreviews);
+}
+
+void NewProjectDialog::populateTemplates() {
+    templates_->clear();
+    for (const ProjectTemplateInfo& info : projectTemplates()) {
+        if (info.dimension != dimension_) continue;
+        const auto prev = previews_.find(static_cast<int>(info.id));
+        const QIcon icon = prev != previews_.end()
+                               ? QIcon(QPixmap::fromImage(prev->second))
+                               : QIcon(placeholderThumbnail(QString::fromLatin1(info.displayName), kPreviewSize));
+        auto* item = new QListWidgetItem(icon, QString::fromLatin1(info.displayName));
+        item->setData(Qt::UserRole, static_cast<int>(info.id));
+        item->setToolTip(QString::fromLatin1(info.description));
+        templates_->addItem(item);
+    }
+    if (templates_->count() > 0) {
+        templates_->setCurrentRow(templates_->count() > 1 ? 1 : 0);
+    }
 }
 
 ProjectTemplate NewProjectDialog::selectedTemplate() const {

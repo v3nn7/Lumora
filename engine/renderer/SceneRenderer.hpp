@@ -36,6 +36,7 @@ struct FrameResources;
 
 struct RenderSettings {
     bool showGrid = false;
+    bool grid2D = false;  // true: XY plane grid (2D mode), false: XZ ground grid (3D mode)
     float gridCellSize = 1.0f;
     float gridFadeDistance = 150.0f;
     bool frustumCulling = true;
@@ -200,6 +201,7 @@ private:
     void addShadowPasses(SceneFrame& f);     // SceneRendererShadows.cpp
     void addDepthPasses(SceneFrame& f);      // SceneRendererSurfaces.cpp
     void addSurfacePasses(SceneFrame& f);    // SceneRendererSurfaces.cpp
+    void addSprites2D(SceneFrame& f);        // SceneRendererPost.cpp
     void addParticles(SceneFrame& f);        // SceneRendererPost.cpp
     void addPostProcessing(SceneFrame& f);   // SceneRendererPost.cpp
     void addOverlays(SceneFrame& f);         // SceneRendererOverlays.cpp
@@ -253,6 +255,7 @@ private:
     nvrhi::GraphicsPipelineHandle grid_;
     nvrhi::GraphicsPipelineHandle particlesAlpha_;
     nvrhi::GraphicsPipelineHandle particlesAdditive_;
+    nvrhi::GraphicsPipelineHandle sprite2d_;
     nvrhi::GraphicsPipelineHandle shadow_;
     nvrhi::GraphicsPipelineHandle shadowSkinned_;
     nvrhi::GraphicsPipelineHandle shadowMasked_;  // alpha-tested casters (no culling, like all shadows)

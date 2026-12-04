@@ -422,9 +422,9 @@ CameraView EditorViewportClient::viewportCamera(float aspect) const {
 
 render::RenderSettings EditorViewportClient::viewportSettings() const {
     render::RenderSettings s;
-    s.temporalAntiAliasing = true;
-    s.renderScale = renderScale;
-    s.screenSpaceReflections = screenSpaceReflections;
+    s.temporalAntiAliasing = !mode2D;
+    s.renderScale = mode2D ? 1.0f : renderScale;
+    s.screenSpaceReflections = screenSpaceReflections && !mode2D;
     s.gpuOcclusionCulling = gpuOcclusionCulling;
     s.sdfGlobalIllumination = sdfGlobalIllumination;
     s.restirDirectLighting = restirDirectLighting;

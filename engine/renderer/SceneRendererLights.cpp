@@ -66,7 +66,8 @@ void SceneRenderer::prepareFrame(SceneFrame& f) {
     // TAA upscaling: everything up to TAA renders smaller (see RenderSettings::renderScale).
     const VkExtent2D outputExtent = f.extent;
     {
-        const bool upscale = settings.temporalAntiAliasing && taa_ && outputExtent.width >= 16 && outputExtent.height >= 16;
+        const bool upscale =
+            settings.temporalAntiAliasing && !camera.orthographic && taa_ && outputExtent.width >= 16 && outputExtent.height >= 16;
         const float scale = upscale ? std::clamp(settings.renderScale, 0.5f, 1.0f) : 1.0f;
         f.renderExtent = outputExtent;
         if (scale < 0.999f) {
@@ -89,7 +90,10 @@ void SceneRenderer::prepareFrame(SceneFrame& f) {
     // Temporal anti-aliasing: a sub-pixel jitter on the projection (Halton 2,3 over 8 frames)
     // and last frame's matrices for the motion vectors. A cut (teleport, sharp turn, resize)
     // starts the history over.
-    const bool temporal = settings.temporalAntiAliasing && taa_ && extent.width >= 8 && extent.height >= 8;
+    // Orthographic (2D) cameras use clip.w == 1 (not -view.z), so perspective projection[2][0..1]
+    // jitter would amplify by view depth and shake the entire 2D view; crisp 2D renders without TAA.
+    const bool temporal =
+        settings.temporalAntiAliasing && !camera.orthographic && taa_ && extent.width >= 8 && extent.height >= 8;
     const glm::mat4 unjittered = fc.viewProjection;
     const glm::vec3 cameraForward = -glm::normalize(glm::vec3(glm::inverse(camera.view)[2]));
     glm::vec2 jitter(0.0f);
@@ -427,7 +431,8 @@ void SceneRenderer::prepareFrame(SceneFrame& f) {
     f.tile = tile;
     f.atlasSize = atlasSize;
     f.cascadeMatrices = cascadeMatrices;
-    f.reflections = settings.screenSpaceReflections && ssrTrace_ && ssrResolve_ && extent.width >= 8 && extent.height >= 8;
+    f.reflections =
+        settings.screenSpaceReflections && !camera.orthographic && ssrTrace_ && ssrResolve_ && extent.width >= 8 && extent.height >= 8;
 }
 
 } // namespace lumora::render

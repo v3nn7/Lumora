@@ -181,9 +181,27 @@ std::uint64_t terrainKey(const TerrainComponent& t, const std::filesystem::path&
                 h = mix(h, it->second.revision ^ 0xA11CE01ull);
             }
         }
-        std::error_code ec;
-        const auto time = std::filesystem::last_write_time(projectRoot / t.heightmap, ec);
-        if (!ec) h = mix(h, static_cast<std::uint64_t>(time.time_since_epoch().count()));
+        std::uint64_t mtime = 0;
+        {
+            struct StatCache {
+                std::chrono::steady_clock::time_point checked{};
+                std::uint64_t mtime = 0;
+            };
+            static std::mutex sStatMutex;
+            static std::unordered_map<std::string, StatCache> sStatCache;
+            const std::string key = liveKey(projectRoot, t.heightmap);
+            const auto now = std::chrono::steady_clock::now();
+            std::scoped_lock lock(sStatMutex);
+            auto& entry = sStatCache[key];
+            if (entry.checked.time_since_epoch().count() == 0 || (now - entry.checked) >= std::chrono::milliseconds(500)) {
+                entry.checked = now;
+                std::error_code ec;
+                const auto time = std::filesystem::last_write_time(projectRoot / t.heightmap, ec);
+                entry.mtime = ec ? 0ull : static_cast<std::uint64_t>(time.time_since_epoch().count());
+            }
+            mtime = entry.mtime;
+        }
+        if (mtime != 0ull) h = mix(h, mtime);
     }
     return h;
 }

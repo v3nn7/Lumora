@@ -37,7 +37,7 @@ class NetSession;
 class Simulation {
 public:
     static constexpr double kDefaultFixedStep = 1.0 / 60.0;
-    static constexpr int kMaxStepsPerFrame = 8;  // avoids the spiral of death after hitches
+    static constexpr int kMaxStepsPerFrame = 4;  // avoids the spiral of death after hitches
 
     explicit Simulation(Scene& scene, double fixedStep = kDefaultFixedStep);
     ~Simulation();

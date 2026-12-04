@@ -1191,6 +1191,13 @@ void ScriptRunner::update(float dt, double simulatedSeconds) {
     context_.ui.beginStep(context_.input, context_.hud,
                           {actions.pressed("Up"), actions.pressed("Down"), actions.pressed("Left"),
                            actions.pressed("Right"), actions.pressed("Submit")});
+    if (!created_) {
+        for (auto [e, ui] : scene_.registry().view<UiScreenComponent>().each()) {
+            if (ui.showOnStart && !ui.document.empty()) {
+                context_.screens.open(context_.projectRoot, ui.document);
+            }
+        }
+    }
     // Open UI documents first: behaviours see their clicks in this step.
     if (context_.hud != nullptr) context_.screens.draw(context_.ui, *context_.hud, context_.input, context_.localization);
     if (!created_) {

@@ -2165,4 +2165,31 @@ TEST_F(EditorUiTest, Mode2DAutoEnableToggleTilemapAndSpriteDrop) {
     ASSERT_NE(created, entt::entity{entt::null});
     ASSERT_TRUE(scene.registry().all_of<SpriteRendererComponent>(created));
     EXPECT_EQ(scene.registry().get<SpriteRendererComponent>(created).texture, "Content/hero.png");
+
+    // Auto-Tiling (Rule Tiles 4-bit) updates painted cells & neighbours with Undo.
+    editor->context().select(scene.uuidOf(tmEntity));
+    processEvents();
+    editor->tilemapPanel()->setAutoTile(true);
+    ASSERT_TRUE(editor->tilemapPanel()->paintAtWorldXY({tmOrigin.x + 2.5f, tmOrigin.y + 4.5f}, false));
+    ASSERT_TRUE(editor->tilemapPanel()->paintAtWorldXY({tmOrigin.x + 3.5f, tmOrigin.y + 4.5f}, false));
+    EXPECT_EQ(scene.registry().get<TilemapComponent>(tmEntity).tileAt(2, 4), 2) << "left tile connects East (bit 2)";
+    EXPECT_EQ(scene.registry().get<TilemapComponent>(tmEntity).tileAt(3, 4), 8) << "right tile connects West (bit 8)";
+    editor->context().undoStack().undo();
+    EXPECT_EQ(scene.registry().get<TilemapComponent>(tmEntity).tileAt(3, 4), -1);
+    EXPECT_EQ(scene.registry().get<TilemapComponent>(tmEntity).tileAt(2, 4), 0) << "undo restored isolated mask";
+
+    // Sprite Sheet Slicer slices a SpriteRendererComponent + SpriteAnimatorComponent with Undo.
+    const Uuid spriteId = scene.uuidOf(created);
+    scene.registry().emplace<SpriteAnimatorComponent>(created);
+    editor->context().select(spriteId);
+    processEvents();
+    ASSERT_TRUE(editor->tilemapPanel()->sliceSelectedSprite(4, 2, 5));
+    const auto& slicedSr = scene.registry().get<SpriteRendererComponent>(created);
+    EXPECT_NEAR(slicedSr.uvRect.x, 0.25f, 1e-4f);
+    EXPECT_NEAR(slicedSr.uvRect.y, 0.5f, 1e-4f);
+    EXPECT_NEAR(slicedSr.uvRect.z, 0.5f, 1e-4f);
+    EXPECT_NEAR(slicedSr.uvRect.w, 1.0f, 1e-4f);
+    EXPECT_EQ(scene.registry().get<SpriteAnimatorComponent>(created).currentFrame, 5);
+    editor->context().undoStack().undo();
+    EXPECT_NEAR(scene.registry().get<SpriteRendererComponent>(created).uvRect.x, 0.0f, 1e-4f);
 }

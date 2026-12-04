@@ -3713,6 +3713,77 @@ TEST_F(RendererTest, Sprites2DAndOrthographicCameraRenderInSortingOrder) {
     EXPECT_GT(rim.r, rim.g + 40) << "back red sprite should be visible around the front sprite";
 }
 
+TEST_F(RendererTest, Light2DCastsSoftShadowsAndParallaxRenders) {
+    Scene scene("Light2DShadows");
+    scene.environment().fogDensity = 0.0f;
+    auto& reg = scene.registry();
+
+    const entt::entity cam = scene.createEntity("Cam2D");
+    reg.get<TransformComponent>(cam).position = {0.0f, 0.0f, 10.0f};
+    auto& cc = reg.emplace<CameraComponent>(cam);
+    cc.primary = true;
+    cc.orthographic = true;
+    cc.orthoSize = 4.0f;
+
+    // Large white floor sprite behind everything receiving 2D lighting
+    const entt::entity bg = scene.createEntity("Bg");
+    reg.get<TransformComponent>(bg).position = {0.0f, 0.0f, -0.5f};
+    auto& sr = reg.emplace<SpriteRendererComponent>(bg);
+    sr.size = {12.0f, 12.0f};
+    sr.color = {1.0f, 1.0f, 1.0f};
+    sr.sortingLayer = -2;
+
+    // Parallax layer with repeatX
+    const entt::entity clouds = scene.createEntity("ParallaxClouds");
+    reg.get<TransformComponent>(clouds).position = {0.0f, 2.5f, -0.4f};
+    auto& csr = reg.emplace<SpriteRendererComponent>(clouds);
+    csr.size = {3.0f, 1.0f};
+    csr.color = {0.8f, 0.9f, 1.0f};
+    csr.sortingLayer = -1;
+    auto& px = reg.emplace<Parallax2DComponent>(clouds);
+    px.factor = {0.3f, 0.0f};
+    px.repeatX = true;
+    px.tileWidth = 4.0f;
+
+    // Very dark 2D ambient so shadows contrast strongly
+    const entt::entity amb = scene.createEntity("Ambient2D");
+    auto& al = reg.emplace<Light2DComponent>(amb);
+    al.type = Light2DType::Ambient;
+    al.color = {0.05f, 0.05f, 0.05f};
+    al.intensity = 1.0f;
+
+    // Bright 2D Point light on the left (-2, 0)
+    const entt::entity light = scene.createEntity("Torch2D");
+    reg.get<TransformComponent>(light).position = {-2.0f, 0.0f, 0.0f};
+    auto& pl = reg.emplace<Light2DComponent>(light);
+    pl.type = Light2DType::Point;
+    pl.color = {1.0f, 0.95f, 0.85f};
+    pl.intensity = 3.0f;
+    pl.radius = 9.0f;
+    pl.castShadows = true;
+    pl.shadowSoftness = 0.08f;
+
+    // Rectangular 2D shadow caster at origin blocking light toward +X
+    const entt::entity wall = scene.createEntity("Wall2D");
+    reg.get<TransformComponent>(wall).position = {0.0f, 0.0f, 0.0f};
+    reg.emplace<ShadowCaster2DComponent>(wall).size = {0.5f, 2.0f};
+
+    scene.updateWorldTransforms();
+    const CameraView view = sceneCameraView(scene, 1.0f);
+
+    RenderSettings settings;
+    settings.bloom = false;
+    settings.temporalAntiAliasing = false;
+    auto image = renderer_->capture(scene, view, {128, 128}, settings);
+    ASSERT_TRUE(image.has_value()) << image.error().message;
+
+    // Left of the wall (-1.5, 0) is directly lit by the torch; right of the wall (+2.0, 0) is in shadow.
+    const auto litPx = pixel(*image, 64 - 24, 64);
+    const auto shadowPx = pixel(*image, 64 + 32, 64);
+    EXPECT_GT(luminance(litPx), luminance(shadowPx) * 2.0f)
+        << "2D light should brighten the left side while ShadowCaster2D casts a shadow on the right";
+}
+
 TEST_F(RendererTest, ProceduralMudRendersDetailedClayWithMicroRelief) {
     Scene scene("MudTest");
     scene.environment().fogDensity = 0.0f;

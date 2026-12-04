@@ -114,6 +114,9 @@ struct CameraComponent {
 /// 2D textured quad sprite rendered in the XY plane (Z controls parallax / depth).
 struct SpriteRendererComponent {
     std::string texture;          // project-relative image path; empty = solid colour quad
+    std::string normalTexture;    // optional 2D tangent-space normal map for 2D lighting
+    float normalStrength = 1.0f;
+    bool receiveLight2D = true;   // lit by Light2DComponent when any 2D lights exist in the scene
     glm::vec3 color{1.0f};
     float opacity = 1.0f;
     bool flipX = false;
@@ -156,11 +159,69 @@ struct TilemapComponent {
     glm::vec3 tint{1.0f};
     std::string tilesCsv;
     bool generateColliders = true;
+    bool autoTile = false;        // Rule Tiles: 4-bit bitmask (N=1, E=2, S=4, W=8 -> tile 0..15)
+    bool castShadows2D = true;    // solid tile outer edges occlude 2D lights
 
     [[nodiscard]] std::vector<std::int32_t> decodeTiles() const;
     void encodeTiles(const std::vector<std::int32_t>& tiles);
     [[nodiscard]] std::int32_t tileAt(std::int32_t x, std::int32_t y) const;
     void setTile(std::int32_t x, std::int32_t y, std::int32_t tileId);
+    /// Computes the 4-bit cardinal neighbour bitmask (N=1, E=2, S=4, W=8) for Rule Tile auto-tiling.
+    [[nodiscard]] std::int32_t autoTileMask(std::int32_t x, std::int32_t y) const;
+    /// Recomputes every non-empty tile index in the grid using 4-bit Rule Tile auto-tiling (0..15).
+    void applyAutoTiling();
+};
+
+enum class Light2DType : std::int32_t { Point = 0, Spot = 1, Ambient = 2 };
+
+/// 2D light source illuminating SpriteRendererComponent & TilemapComponent in the XY plane,
+/// with optional soft 2D shadows cast by ShadowCaster2DComponent and solid Tilemap tiles.
+struct Light2DComponent {
+    Light2DType type = Light2DType::Point;
+    glm::vec3 color{1.0f, 0.95f, 0.85f};
+    float intensity = 1.5f;
+    float radius = 6.0f;
+    float falloff = 1.5f;
+    float innerAngleDeg = 25.0f;
+    float outerAngleDeg = 45.0f;
+    bool castShadows = true;
+    float shadowSoftness = 0.15f;
+    float lightZ = 1.5f;          // virtual Z height above XY plane for 2D normal-map shading
+};
+
+/// Rectangular 2D shadow occluder in the XY plane casting soft shadows from Light2DComponent.
+struct ShadowCaster2DComponent {
+    glm::vec2 size{1.0f, 1.0f};
+    glm::vec2 offset{0.0f, 0.0f};
+    bool selfShadow = false;
+};
+
+/// Smooth 2D camera controller: follows a target entity with deadzone, world-bounds confiner,
+/// and Luau-triggerable screen shake.
+struct Camera2DFollowComponent {
+    std::string targetName;
+    float smoothSpeed = 8.0f;
+    glm::vec2 offset{0.0f, 0.0f};
+    glm::vec2 deadzone{0.5f, 0.35f};
+    bool useConfiner = false;
+    glm::vec2 boundsMin{-20.0f, -10.0f};
+    glm::vec2 boundsMax{20.0f, 10.0f};
+    float shakeIntensity = 0.0f;
+    float shakeDuration = 0.0f;
+    float shakeFrequency = 25.0f;
+    float shakeElapsed = 0.0f;         // runtime state
+    glm::vec2 lastShakeOffset{0.0f};   // runtime state (subtracted before next step so shake never drifts)
+};
+
+/// 2D parallax background layer attached alongside SpriteRendererComponent.
+/// Moves at a fraction of camera XY motion and optionally tiles infinitely around the camera.
+struct Parallax2DComponent {
+    glm::vec2 factor{0.5f, 0.2f};       // 0 = locked to camera, 1 = world-static
+    glm::vec2 scrollSpeed{0.0f, 0.0f};  // constant drift (units/sec), e.g. drifting clouds
+    bool repeatX = false;
+    bool repeatY = false;
+    float tileWidth = 10.0f;
+    float tileHeight = 10.0f;
 };
 
 /// A walking character (Jolt CharacterVirtual): an upright capsule standing on the entity's

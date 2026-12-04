@@ -879,6 +879,42 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
                 }
                 return 0;
             }
+            case 5: {  // shakeCamera2D (a = intensity * 1000, f = duration)
+                entt::entity cam = c->scene->primaryCamera();
+                if (cam == entt::null) {
+                    for (auto [ce, cf] : reg.view<Camera2DFollowComponent>().each()) {
+                        cam = ce;
+                        break;
+                    }
+                }
+                if (cam == entt::null) return 0;
+                auto& follow = reg.get_or_emplace<Camera2DFollowComponent>(cam);
+                follow.shakeIntensity = std::max(static_cast<float>(a) / 1000.0f, 0.0f);
+                follow.shakeDuration = std::max(f, 0.0f);
+                follow.shakeElapsed = 0.0f;
+                return 1;
+            }
+            case 6: {  // setCamera2DTarget (entity = target entity)
+                entt::entity cam = c->scene->primaryCamera();
+                if (cam == entt::null) {
+                    for (auto [ce, cf] : reg.view<Camera2DFollowComponent>().each()) {
+                        cam = ce;
+                        break;
+                    }
+                }
+                if (cam == entt::null) return 0;
+                auto& follow = reg.get_or_emplace<Camera2DFollowComponent>(cam);
+                follow.targetName = c->scene->nameOf(e);
+                return 1;
+            }
+            case 7: {  // setLight2D (a = intensity * 1000, f = radius)
+                if (auto* l2d = reg.try_get<Light2DComponent>(e)) {
+                    l2d->intensity = std::max(static_cast<float>(a) / 1000.0f, 0.0f);
+                    if (f > 0.0f) l2d->radius = f;
+                    return 1;
+                }
+                return 0;
+            }
             default: return 0;
         }
     };

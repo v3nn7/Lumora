@@ -74,6 +74,75 @@ void runSpriteAnimatorSystem(Scene& scene, float dt) {
     }
 }
 
+/// Updates 2D cameras with Camera2DFollowComponent: deadzone tracking, exponential smoothing,
+/// optional world-bounds confiner, and drift-free procedural screen shake.
+bool runCamera2DFollowSystem(Scene& scene, float dt) {
+    auto& reg = scene.registry();
+    auto view = reg.view<Camera2DFollowComponent, TransformComponent>();
+    bool moved = false;
+    for (auto [e, follow, tr] : view.each()) {
+        // Remove previous frame's shake offset so shake never causes camera position drift.
+        tr.position.x -= follow.lastShakeOffset.x;
+        tr.position.y -= follow.lastShakeOffset.y;
+        follow.lastShakeOffset = {0.0f, 0.0f};
+
+        glm::vec2 camXY(tr.position.x, tr.position.y);
+        if (!follow.targetName.empty()) {
+            entt::entity target = entt::null;
+            for (auto [te, name] : reg.view<NameComponent>().each()) {
+                if (name.name == follow.targetName) {
+                    target = te;
+                    break;
+                }
+            }
+            if (target != entt::null && reg.all_of<WorldTransformComponent>(target)) {
+                const glm::mat4& tm = reg.get<WorldTransformComponent>(target).matrix;
+                const glm::vec2 goal(tm[3][0] + follow.offset.x, tm[3][1] + follow.offset.y);
+                glm::vec2 desired = camXY;
+                const glm::vec2 dz = glm::max(follow.deadzone, glm::vec2(0.0f));
+                const glm::vec2 diff = goal - camXY;
+                if (std::abs(diff.x) > dz.x) desired.x = goal.x - std::copysign(dz.x, diff.x);
+                if (std::abs(diff.y) > dz.y) desired.y = goal.y - std::copysign(dz.y, diff.y);
+                const float alpha = 1.0f - std::exp(-std::max(follow.smoothSpeed, 0.1f) * dt);
+                camXY = glm::mix(camXY, desired, alpha);
+            }
+        }
+
+        if (follow.useConfiner) {
+            float halfH = 0.0f;
+            float halfW = 0.0f;
+            if (const auto* cc = reg.try_get<CameraComponent>(e); cc != nullptr && cc->orthographic) {
+                halfH = std::max(cc->orthoSize, 0.1f);
+                halfW = halfH * (16.0f / 9.0f);
+            }
+            const float minX = follow.boundsMin.x + halfW;
+            const float maxX = follow.boundsMax.x - halfW;
+            const float minY = follow.boundsMin.y + halfH;
+            const float maxY = follow.boundsMax.y - halfH;
+            camXY.x = (minX <= maxX) ? std::clamp(camXY.x, minX, maxX) : (follow.boundsMin.x + follow.boundsMax.x) * 0.5f;
+            camXY.y = (minY <= maxY) ? std::clamp(camXY.y, minY, maxY) : (follow.boundsMin.y + follow.boundsMax.y) * 0.5f;
+        }
+
+        if (follow.shakeDuration > 0.0f && follow.shakeIntensity > 0.0f) {
+            follow.shakeElapsed += dt;
+            follow.shakeDuration = std::max(0.0f, follow.shakeDuration - dt);
+            const float freq = std::max(follow.shakeFrequency, 1.0f);
+            const float sx = std::sin(follow.shakeElapsed * freq * 6.2831853f) * follow.shakeIntensity;
+            const float sy = std::cos(follow.shakeElapsed * freq * 4.7123890f + 1.3f) * follow.shakeIntensity;
+            follow.lastShakeOffset = {sx, sy};
+            if (follow.shakeDuration <= 0.0f) {
+                follow.shakeIntensity = 0.0f;
+                follow.shakeElapsed = 0.0f;
+            }
+        }
+
+        tr.position.x = camXY.x + follow.lastShakeOffset.x;
+        tr.position.y = camXY.y + follow.lastShakeOffset.y;
+        moved = true;
+    }
+    return moved;
+}
+
 } // namespace
 
 void Simulation::runOscillators(float dt) {
@@ -231,6 +300,9 @@ void Simulation::step() {
         physics_->step(dt);
         scene_.updateWorldTransforms();
         if (scripts_) scripts_->dispatchCollisions(physics_->takeContacts());
+    }
+    if (runCamera2DFollowSystem(scene_, dt)) {
+        scene_.updateWorldTransforms();
     }
     if (worldStreamer_) worldStreamer_->commitReadySectors(scene_);
     if (save_) save_->flushIfDue();

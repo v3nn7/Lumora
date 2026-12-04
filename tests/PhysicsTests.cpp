@@ -467,3 +467,57 @@ TEST(Physics2D, RigidBody2DCollidesWithTilemapLocksZAndAnimatesSprite) {
     EXPECT_GT(anim.currentFrame, 0) << "SpriteAnimator should advance frames";
     EXPECT_GT(sr.uvRect.x, 0.0f) << "SpriteAnimator should update SpriteRenderer uvRect";
 }
+
+TEST(Camera2D, FollowDeadzoneConfinerShakeAndAutoTiling) {
+    Scene scene;
+    auto& reg = scene.registry();
+
+    const entt::entity player = scene.createEntity("Player");
+    reg.get<TransformComponent>(player).position = {0.2f, 0.1f, 0.0f};
+
+    const entt::entity cam = scene.createEntity("Cam2D");
+    reg.get<TransformComponent>(cam).position = {0.0f, 0.0f, 10.0f};
+    auto& cc = reg.emplace<CameraComponent>(cam);
+    cc.primary = true;
+    cc.orthographic = true;
+    cc.orthoSize = 2.0f;
+    auto& follow = reg.emplace<Camera2DFollowComponent>(cam);
+    follow.targetName = "Player";
+    follow.smoothSpeed = 12.0f;
+    follow.deadzone = {0.5f, 0.5f};
+    follow.useConfiner = true;
+    follow.boundsMin = {-10.0f, -10.0f};
+    follow.boundsMax = {10.0f, 10.0f};
+
+    Simulation sim(scene);
+    for (int i = 0; i < 15; ++i) sim.step();
+    EXPECT_NEAR(reg.get<TransformComponent>(cam).position.x, 0.0f, 1e-3f) << "inside deadzone: camera stays still";
+
+    // Move player far right beyond bounds -> camera follows but confiner clamps it.
+    reg.get<TransformComponent>(player).position = {50.0f, 0.0f, 0.0f};
+    for (int i = 0; i < 90; ++i) sim.step();
+    const float clampedX = reg.get<TransformComponent>(cam).position.x;
+    EXPECT_GT(clampedX, 3.0f) << "camera followed player outside deadzone";
+    EXPECT_LE(clampedX, 10.0f - 2.0f * (16.0f / 9.0f) + 0.05f) << "confiner clamped camera to boundsMax";
+
+    // Trigger screen shake -> camera offsets during shake and settles back without drift.
+    follow.shakeIntensity = 0.5f;
+    follow.shakeDuration = 0.25f;
+    sim.step();
+    EXPECT_GT(glm::length(follow.lastShakeOffset), 0.01f);
+    for (int i = 0; i < 30; ++i) sim.step();
+    EXPECT_FLOAT_EQ(follow.shakeDuration, 0.0f);
+    EXPECT_NEAR(reg.get<TransformComponent>(cam).position.x, clampedX, 0.02f) << "shake settled without drift";
+
+    // Rule Tile 4-bit auto-tiling (N=1, E=2, S=4, W=8)
+    TilemapComponent tm;
+    tm.width = 3;
+    tm.height = 3;
+    tm.setTile(1, 1, 0);  // center
+    tm.setTile(1, 2, 0);  // north
+    tm.setTile(2, 1, 0);  // east
+    tm.applyAutoTiling();
+    EXPECT_EQ(tm.tileAt(1, 1), 1 | 2) << "center has North + East neighbours";
+    EXPECT_EQ(tm.tileAt(1, 2), 4) << "north tile has South neighbour";
+    EXPECT_EQ(tm.tileAt(2, 1), 8) << "east tile has West neighbour";
+}

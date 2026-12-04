@@ -423,6 +423,7 @@ private:
         window_->addDockWidget(area, dock_);
         dock_->show();
         dock_->raise();
+        window_->update();
     }
 
     void applyDrop(const DockDropOverlay::Hit& hit) {
@@ -434,6 +435,7 @@ private:
             case DockDropOverlay::Target::MainArea:
                 dock_->setFloating(false);
                 window_->setDockInMainArea(dock_, true);
+                window_->update();
                 break;
             case DockDropOverlay::Target::Tabify:
                 if (hit.tabTarget != nullptr) {
@@ -441,6 +443,7 @@ private:
                     window_->tabifyDockWidget(hit.tabTarget, dock_);
                     dock_->show();
                     dock_->raise();
+                    window_->update();
                 }
                 break;
             case DockDropOverlay::Target::None: break;
@@ -468,6 +471,8 @@ QDockWidget* makeDock(EditorWindow* window, DockDropOverlay* overlay, const QStr
     dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
                       QDockWidget::DockWidgetClosable);
     dock->setTitleBarWidget(new DockTitleBar(window, dock, overlay, iconName));
+    QObject::connect(dock, &QDockWidget::dockLocationChanged, window, [window] { window->update(); });
+    QObject::connect(dock, &QDockWidget::topLevelChanged, window, [window] { window->update(); });
     return dock;
 }
 
@@ -1419,6 +1424,29 @@ void EditorWindow::restoreLayout() {
         if (auto* dock = findChild<QDockWidget*>(name)) setDockInMainArea(dock, true);
     }
     if (centerTabs_->count() > 0) centerTabs_->setCurrentIndex(0);  // start on the scene
+    update();
+}
+
+bool EditorWindow::event(QEvent* ev) {
+    const bool handled = QMainWindow::event(ev);
+    if (ev != nullptr) {
+        const QEvent::Type t = ev->type();
+        if (t == QEvent::LayoutRequest || t == QEvent::Resize || t == QEvent::MouseButtonRelease) {
+            // Repaint QMainWindow & dock tab bars after splitter/dock geometry changes so Windows
+            // backing-store moves next to the native Vulkan child HWND never leave ghost tab bars.
+            QTimer::singleShot(0, this, [this] {
+                for (QTabBar* bar : findChildren<QTabBar*>(QString(), Qt::FindDirectChildrenOnly)) {
+                    if (bar->count() == 0) {
+                        bar->hide();
+                    } else if (bar->isVisible()) {
+                        bar->update();
+                    }
+                }
+                update();
+            });
+        }
+    }
+    return handled;
 }
 
 void EditorWindow::saveMainArea() const {

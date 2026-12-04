@@ -434,6 +434,29 @@ void SceneRenderer::addPostProcessing(SceneFrame& f) {
             });
         taaHistoryValid_ = true;
         stats.temporalAntiAliasing = true;
+        // FidelityFX CAS sharpening after TAA upscaling restores native-like crispness.
+        if (casSharpen_ && (renderExtent.width != extent.width || renderExtent.height != extent.height)) {
+            const RGImage sharpened = graph.createImage("CasSharpen", {ctx_.hdrFormat(), extent.width, extent.height, true});
+            graph.addComputePass(
+                "CasSharpen",
+                [&](PassBuilder& b) {
+                    b.writeStorage(sharpened);
+                    b.sample(resolved);
+                },
+                [this, resolved, bindlessTable, extent](PassContext& ctx) {
+                    ctx.cmd->setComputeState(nvrhi::ComputeState()
+                                                 .setPipeline(casSharpen_)
+                                                 .addBindingSet(ctx.frameBindings())
+                                                 .addBindingSet(bindlessTable)
+                                                 .addBindingSet(ctx.storageBindings()));
+                    PushConstants pc;
+                    pc.index0 = ctx.bindlessIndex(resolved);
+                    pc.param0 = 0.65f;
+                    push(ctx.cmd, pc);
+                    ctx.cmd->dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+                });
+            resolved = sharpened;
+        }
     }
     RGImage sceneColor = resolved;
     if (fc.depthOfField.z > 0.5f) {

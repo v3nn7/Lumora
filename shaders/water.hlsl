@@ -83,6 +83,32 @@ float4 screenReflection(float3 origin, float3 R, Texture2D depthTex, Texture2D c
     return 0.0;
 }
 
+/// Animated dual-layer Voronoi GPU caustics projected onto submerged surfaces.
+float waterCausticPattern(float2 xz, float time) {
+    float2 p1 = xz * 0.85 + float2(time * 0.22, -time * 0.16);
+    float2 p2 = xz * 1.18 + float2(-time * 0.18, time * 0.25);
+    float minD1 = 1.0;
+    float minD2 = 1.0;
+    float2 i1 = floor(p1), f1 = frac(p1);
+    float2 i2 = floor(p2), f2 = frac(p2);
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            float2 o = float2(float(x), float(y));
+            float2 c1 = i1 + o;
+            float2 h1 = frac(sin(float2(dot(c1, float2(127.1, 311.7)), dot(c1, float2(269.5, 183.3)))) * 43758.5453);
+            float2 d1 = o + 0.5 + 0.4 * sin(time * 1.6 + 6.2831 * h1) - f1;
+            minD1 = min(minD1, dot(d1, d1));
+
+            float2 c2 = i2 + o;
+            float2 h2 = frac(sin(float2(dot(c2, float2(127.1, 311.7)), dot(c2, float2(269.5, 183.3)))) * 43758.5453);
+            float2 d2 = o + 0.5 + 0.4 * sin(time * 1.3 + 6.2831 * h2) - f2;
+            minD2 = min(minD2, dot(d2, d2));
+        }
+    }
+    float ridge = pow(saturate(min(sqrt(minD1), sqrt(minD2))), 2.6);
+    return saturate(ridge * 2.2);
+}
+
 float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
     GpuObject object = gObjects[input.objectIndex];
     float2 uv = input.position.xy * gFrame.viewportSize.zw;
@@ -91,9 +117,11 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
         discard;  // behind something opaque (reversed-Z: larger is nearer)
     }
     float thickness = 1e4;
+    float3 behindPos = input.worldPosition;
     if (sceneDepth > 0.0) {
         float4 behind = mul(gFrame.inverseViewProjection, float4(uv * 2.0 - 1.0, sceneDepth, 1.0));
-        thickness = length(behind.xyz / behind.w - input.worldPosition);
+        behindPos = behind.xyz / behind.w;
+        thickness = length(behindPos - input.worldPosition);
     }
     float3 n = normalize(input.normal) * (frontFace ? 1.0 : -1.0);
     float3 v = normalize(gFrame.cameraPositionTime.xyz - input.worldPosition);
@@ -105,6 +133,12 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
     float3 l = gFrame.sunDirection.xyz;
     if (gFrame.sunDirection.w > 0.0) {
         lit += water * gFrame.sunColor.rgb * saturate(dot(n, l)) * 0.25;
+        // GPU Caustics: sunlight focused by ripples onto shallow submerged geometry.
+        if (sceneDepth > 0.0 && thickness < clarity * 4.0) {
+            float causticDepthFade = exp(-thickness / max(clarity * 1.4, 0.2)) * smoothstep(0.02, 0.25, thickness);
+            float caustic = waterCausticPattern(behindPos.xz + n.xz * 0.35, gFrame.cameraPositionTime.w);
+            lit += gFrame.sunColor.rgb * caustic * causticDepthFade * saturate(l.y * 2.0) * 0.55;
+        }
     }
     float fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(n, v)), 5.0);
     float3 reflection = environmentSpecular(input.worldPosition, n, v, 0.04) * gFrame.skyZenith.w;

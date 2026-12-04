@@ -56,6 +56,9 @@ constexpr ScriptApiEntry kApi[] = {
     {S::Behaviour, "setSpriteFlip", "setSpriteFlip(flipX, flipY, e?)", "Flip SpriteRenderer horizontally or vertically"},
     {S::Behaviour, "playSpriteAnim", "playSpriteAnim(startFrame, frameCount, fps?, loop?, e?)", "Play a 2D sprite-sheet frame range"},
     {S::Behaviour, "stopSpriteAnim", "stopSpriteAnim(e?)", "Stop 2D sprite animation playback"},
+    {S::Behaviour, "shakeCamera2D", "shakeCamera2D(intensity?, duration?)", "Trigger 2D camera screen shake"},
+    {S::Behaviour, "setCamera2DTarget", "setCamera2DTarget(target)", "Set the target entity for Camera2DFollow"},
+    {S::Behaviour, "setLight2D", "setLight2D(intensity?, radius?, e?)", "Update a 2D light's intensity and optional radius"},
     // Character controller
     {S::Behaviour, "move", "move(velocity)", "Character Controller: walk (vec3 m/s)"},
     {S::Behaviour, "jump", "jump(speed?)", "Character Controller: jump if standing"},

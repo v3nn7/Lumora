@@ -607,6 +607,20 @@ std::vector<NodeDef> buildLibrary() {
                                                   x.flag(5) ? 1 : 0);
                              }
                          }));
+    lib.push_back(action("camera2d.shake", "Shake Camera 2D", "2D", "Triggers screen shake on the active 2D camera.",
+                         {num("intensity", 0.35), num("duration", 0.25)}, {}, [](Exec& x) {
+                             if (x.api().sprite2d) {
+                                 x.api().sprite2d(x.ctx(), x.self(), 5, static_cast<int>(x.number(1) * 1000.0), 0,
+                                                  static_cast<float>(x.number(2)), 0);
+                             }
+                         }));
+    lib.push_back(action("light2d.set", "Set Light 2D", "2D", "Sets a Light2DComponent's intensity and radius.",
+                         {ent(), num("intensity", 1.5), num("radius", 6.0)}, {}, [](Exec& x) {
+                             if (x.api().sprite2d) {
+                                 x.api().sprite2d(x.ctx(), x.entity(1), 7, static_cast<int>(x.number(2) * 1000.0), 0,
+                                                  static_cast<float>(x.number(3)), 0);
+                             }
+                         }));
 
     // -- Character
     lib.push_back(action("character.move", "Character Move", "Character", "Walks the Character Controller (m/s).",

@@ -70,4 +70,42 @@ void TilemapComponent::setTile(std::int32_t x, std::int32_t y, std::int32_t tile
     encodeTiles(tiles);
 }
 
+std::int32_t TilemapComponent::autoTileMask(std::int32_t x, std::int32_t y) const {
+    if (x < 0 || y < 0 || x >= width || y >= height) return -1;
+    const auto tiles = decodeTiles();
+    auto occupied = [&](std::int32_t cx, std::int32_t cy) {
+        if (cx < 0 || cy < 0 || cx >= width || cy >= height) return false;
+        return tiles[static_cast<std::size_t>(cy) * static_cast<std::size_t>(width) + static_cast<std::size_t>(cx)] >= 0;
+    };
+    if (!occupied(x, y)) return -1;
+    std::int32_t mask = 0;
+    if (occupied(x, y + 1)) mask |= 1;  // North (+Y)
+    if (occupied(x + 1, y)) mask |= 2;  // East (+X)
+    if (occupied(x, y - 1)) mask |= 4;  // South (-Y)
+    if (occupied(x - 1, y)) mask |= 8;  // West (-X)
+    return mask;
+}
+
+void TilemapComponent::applyAutoTiling() {
+    if (width <= 0 || height <= 0) return;
+    const auto src = decodeTiles();
+    auto dst = src;
+    auto occupied = [&](std::int32_t cx, std::int32_t cy) {
+        if (cx < 0 || cy < 0 || cx >= width || cy >= height) return false;
+        return src[static_cast<std::size_t>(cy) * static_cast<std::size_t>(width) + static_cast<std::size_t>(cx)] >= 0;
+    };
+    for (std::int32_t y = 0; y < height; ++y) {
+        for (std::int32_t x = 0; x < width; ++x) {
+            if (!occupied(x, y)) continue;
+            std::int32_t mask = 0;
+            if (occupied(x, y + 1)) mask |= 1;
+            if (occupied(x + 1, y)) mask |= 2;
+            if (occupied(x, y - 1)) mask |= 4;
+            if (occupied(x - 1, y)) mask |= 8;
+            dst[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)] = mask;
+        }
+    }
+    encodeTiles(dst);
+}
+
 } // namespace lumora

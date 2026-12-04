@@ -441,3 +441,38 @@ return Hero2D
     EXPECT_TRUE(sr.flipY) << "raycast2D hit the wall at +X and set flipY=true";
     EXPECT_TRUE(w.scene.registry().get<SpriteAnimatorComponent>(e).playing);
 }
+
+TEST(LuaScript, Api2DCameraShakeTargetAndLight2D) {
+    LuaWorld w;
+    const auto scriptPath = w.dir.path() / "Scripts/CamLight2D.luau";
+    write(scriptPath, R"(
+local Controller = Behaviour:extend()
+function Controller:start()
+    self:setCamera2DTarget("Hero")
+    self:shakeCamera2D(0.45, 0.3)
+    local lamp = self:find("Lamp")
+    self:setLight2D(3.5, 12.0, lamp)
+end
+return Controller
+)");
+
+    const entt::entity cam = w.scene.createEntity("MainCamera");
+    w.scene.registry().emplace<CameraComponent>(cam).primary = true;
+    w.scene.registry().emplace<Camera2DFollowComponent>(cam);
+
+    const entt::entity lamp = w.scene.createEntity("Lamp");
+    w.scene.registry().emplace<Light2DComponent>(lamp);
+
+    (void)w.add("Hero", "Scripts/CamLight2D.luau");
+    w.start();
+    w.sim->step();
+
+    const auto& follow = w.scene.registry().get<Camera2DFollowComponent>(cam);
+    EXPECT_EQ(follow.targetName, "Hero");
+    EXPECT_NEAR(follow.shakeIntensity, 0.45f, 0.01f);
+    EXPECT_GT(follow.shakeDuration, 0.0f);
+
+    const auto& l2d = w.scene.registry().get<Light2DComponent>(lamp);
+    EXPECT_NEAR(l2d.intensity, 3.5f, 0.01f);
+    EXPECT_NEAR(l2d.radius, 12.0f, 0.01f);
+}

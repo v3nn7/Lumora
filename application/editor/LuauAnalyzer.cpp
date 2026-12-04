@@ -100,6 +100,9 @@ export type BehaviourBase = {
     setSpriteFlip: (self: any, flipX: boolean, flipY: boolean, e: number?) -> boolean,
     playSpriteAnim: (self: any, startFrame: number, frameCount: number, fps: number?, loop: boolean?, e: number?) -> boolean,
     stopSpriteAnim: (self: any, e: number?) -> boolean,
+    shakeCamera2D: (self: any, intensity: number?, duration: number?) -> boolean,
+    setCamera2DTarget: (self: any, target: any) -> boolean,
+    setLight2D: (self: any, intensity: number?, radius: number?, e: number?) -> boolean,
 
     -- Character controller
     move: (self: any, velocity: Vec3) -> (),

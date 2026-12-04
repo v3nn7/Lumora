@@ -961,7 +961,7 @@ void EditorWindow::buildDocks() {
     });
     connect(landscape_, &LandscapeEditorPanel::statusMessage, this,
             [this](const QString& text) { statusBar()->showMessage(text, 3500); });
-    tilemap_ = new TilemapPalettePanel(ctx_);
+    tilemap_ = new TilemapPalettePanel(ctx_, project_.rootDir());
     tilemapDock_ = makeDock(this, overlay, tr("Tilemap"), QStringLiteral("dock.tilemap"), QStringLiteral("grid"), tilemap_);
     client_->tilemap = tilemap_;
 

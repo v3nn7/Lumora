@@ -1,6 +1,7 @@
 #include "editor/EditorViewportClient.hpp"
 
 #include "editor/EditorContext.hpp"
+#include "editor/LandscapeEditorPanel.hpp"
 #include "scene/Picking.hpp"
 
 #include <glm/gtx/euler_angles.hpp>
@@ -46,6 +47,7 @@ bool EditorViewportClient::viewingThroughSceneCamera() const {
 }
 
 bool EditorViewportClient::gizmoVisible() const {
+    if (landscape != nullptr && landscape->isBrushActive()) return false;
     return !ctx_.isPlaying() && ctx_.scene() != nullptr && ctx_.selectedEntity() != entt::null;
 }
 
@@ -64,11 +66,49 @@ void EditorViewportClient::viewportTick(float dt, const InputState& input, bool)
         for (Uuid id : ctx_.selection()) selected.push_back(scene->findByUuid(id));
         icons_.build(*scene, camera_.view(lastAspect_).position, selected, pixelRatio, sprites_);
     }
+    if (scene != nullptr && !ctx_.isPlaying() && landscape != nullptr && landscape->isBrushActive()) {
+        if (brushDragging_ && brushHover_) {
+            if (landscape->mode() == LandscapeMode::Sculpt) {
+                landscape->continueStroke(*brushHover_, dt, (brushModifiers_ & Qt::ShiftModifier) != 0);
+                if (auto hit = terrainGroundAt(*scene, brushHover_->worldPoint.x, brushHover_->worldPoint.z, projectRoot)) {
+                    brushHover_->worldPoint.y = hit->height;
+                    brushHover_->normal = hit->normal;
+                }
+            }
+        }
+        drawLandscapeBrush(*scene);
+    } else {
+        brushHover_.reset();
+        brushDragging_ = false;
+    }
     if (gizmoVisible()) {
         drawLightOf(*scene, ctx_.selectedEntity());
         drawColliderOf(*scene, ctx_.selectedEntity());
         gizmo_.build(*scene, ctx_.selectedEntity(), camera_.view(lastAspect_), overlay_);
     }
+}
+
+void EditorViewportClient::drawLandscapeBrush(const Scene&) {
+    if (!brushHover_ || landscape == nullptr || !landscape->isBrushActive()) return;
+    const CameraView view = camera_.view(lastAspect_);
+    const glm::vec3 forward = -glm::normalize(glm::vec3(glm::inverse(view.view)[2]));
+    render::OverlayBuilder b(overlay_, forward);
+    const glm::vec3 center = brushHover_->worldPoint + brushHover_->normal * 0.08f;
+    const float radius = landscape->brushRadius();
+    const float dist = glm::distance(view.position, center);
+    const float line = std::max(dist * 0.0022f, 0.03f);
+    glm::vec4 color{0.25f, 0.92f, 0.58f, 0.95f};  // Sculpt: emerald
+    if (landscape->mode() == LandscapeMode::PaintLayers) {
+        color = {0.35f, 0.78f, 1.0f, 0.95f};      // Paint Layers: cyan
+    } else if (landscape->mode() == LandscapeMode::PaintFoliage) {
+        const bool erase = landscape->foliageErase() != ((brushModifiers_ & Qt::ShiftModifier) != 0);
+        color = erase ? glm::vec4{0.96f, 0.36f, 0.32f, 0.95f} : glm::vec4{0.62f, 0.96f, 0.30f, 0.95f};
+    }
+    const glm::vec3 up = glm::length(brushHover_->normal) > 1e-4f ? glm::normalize(brushHover_->normal) : glm::vec3(0, 1, 0);
+    b.torus(center, up, radius, line, color, 48, 4);
+    const float innerR = radius * std::clamp(landscape->brushHardness(), 0.05f, 0.95f);
+    b.torus(center, up, innerR, line * 0.65f, color * glm::vec4(1, 1, 1, 0.5f), 36, 4);
+    b.cylinder(center, center + up * std::clamp(radius * 0.25f, 0.4f, 4.0f), line * 0.8f, color, 6);
 }
 
 void EditorViewportClient::drawColliderOf(const Scene& scene, entt::entity e) {
@@ -195,6 +235,17 @@ void EditorViewportClient::drawRemoteMarkers(const Scene& scene) {
 
 bool EditorViewportClient::viewportMousePressed(glm::vec2 ndc, Qt::MouseButton button, Qt::KeyboardModifiers modifiers) {
     pressModifiers_ = modifiers;
+    brushModifiers_ = modifiers;
+    if (button == Qt::LeftButton && !ctx_.isPlaying() && ctx_.scene() != nullptr && landscape != nullptr &&
+        landscape->isBrushActive()) {
+        const Ray ray = rayFromNdc(viewportCamera(lastAspect_), ndc);
+        brushHover_ = raycastTerrain(*ctx_.scene(), ray.origin, ray.direction, projectRoot);
+        if (brushHover_ && landscape->beginStroke(*brushHover_, (modifiers & Qt::ShiftModifier) != 0)) {
+            brushDragging_ = true;
+            return true;
+        }
+        return true;  // keep brush mode active instead of picking objects
+    }
     if (button != Qt::LeftButton || !gizmoVisible()) return false;
     Scene& scene = *ctx_.scene();
     if (!gizmo_.begin(scene, ctx_.selectedEntity(), camera_.view(lastAspect_), ndc)) return false;
@@ -227,6 +278,15 @@ void EditorViewportClient::moveGroup(Scene& scene) {
 
 void EditorViewportClient::viewportMouseMoved(glm::vec2 ndc, Qt::KeyboardModifiers modifiers) {
     Scene* scene = ctx_.scene();
+    brushModifiers_ = modifiers;
+    if (scene != nullptr && !ctx_.isPlaying() && landscape != nullptr && landscape->isBrushActive()) {
+        const Ray ray = rayFromNdc(viewportCamera(lastAspect_), ndc);
+        brushHover_ = raycastTerrain(*scene, ray.origin, ray.direction, projectRoot);
+        if (brushDragging_ && brushHover_) {
+            landscape->continueStroke(*brushHover_, 1.0f / 60.0f, (modifiers & Qt::ShiftModifier) != 0);
+        }
+        return;
+    }
     if (!gizmoVisible()) return;
     if (gizmo_.active()) {
         const entt::entity target = scene->findByUuid(dragTarget_);
@@ -239,6 +299,11 @@ void EditorViewportClient::viewportMouseMoved(glm::vec2 ndc, Qt::KeyboardModifie
 }
 
 void EditorViewportClient::viewportMouseReleased(glm::vec2, Qt::MouseButton button) {
+    if (button == Qt::LeftButton && brushDragging_) {
+        brushDragging_ = false;
+        if (landscape != nullptr) landscape->endStroke();
+        return;
+    }
     if (button != Qt::LeftButton || !gizmo_.active()) return;
     gizmo_.end();
     static const char* kNames[] = {"Move", "Rotate", "Scale"};
@@ -292,6 +357,7 @@ void EditorViewportClient::viewportClicked(glm::vec2 ndc) {
     const Scene* scene = ctx_.scene();
     // While playing, clicks belong to the game (its buttons); select in the Hierarchy instead.
     if (scene == nullptr || ctx_.isPlaying()) return;
+    if (landscape != nullptr && landscape->isBrushActive()) return;
     const Ray ray = rayFromNdc(viewportCamera(lastAspect_), ndc);
     entt::entity hit = entt::null;
     if (!sprites_.empty() && viewportPixels.x > 0.0f) {  // icons are on top, so they win
@@ -321,6 +387,20 @@ void EditorViewportClient::frameEntity(entt::entity e) {
 void EditorViewportClient::frameSelection() { frameEntity(ctx_.selectedEntity()); }
 
 bool EditorViewportClient::viewportKeyPressed(int key, Qt::KeyboardModifiers modifiers) {
+    if (!ctx_.isPlaying() && landscape != nullptr && landscape->isBrushActive()) {
+        if (key == Qt::Key_BracketLeft) {
+            landscape->adjustBrushRadius(0.85f);
+            return true;
+        }
+        if (key == Qt::Key_BracketRight) {
+            landscape->adjustBrushRadius(1.18f);
+            return true;
+        }
+        if (key == Qt::Key_Escape) {
+            landscape->setMode(LandscapeMode::Off);
+            return true;
+        }
+    }
     return onShortcut ? onShortcut(key, modifiers) : false;
 }
 

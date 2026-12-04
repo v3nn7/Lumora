@@ -97,14 +97,14 @@ int Simulation::advance(double frameSeconds) {
     return executed;
 }
 
-void Simulation::setScripts(std::shared_ptr<ScriptModule> module, const InputState* input) {
-    // Lua and visual-script behaviours need no game library, so a runner exists whenever the
-    // scene has Script components.
-    const bool scripted = module || !scene_.registry().view<ScriptComponent>().empty();
+void Simulation::setScripts(const InputState* input) {
+    // Lua and visual-script behaviours run whenever the scene has Script components.
+    const bool scripted = !scene_.registry().view<ScriptComponent>().empty();
     if (scripts_) {
-        scripts_->reload(std::move(module));
+        scripts_->setInput(input);
+        scripts_->restart();
     } else if (scripted) {
-        scripts_ = std::make_unique<ScriptRunner>(scene_, std::move(module), input);
+        scripts_ = std::make_unique<ScriptRunner>(scene_, input);
         scripts_->setHud(&hud_);
         scripts_->setDebugDraw(&debug_);
         scripts_->setPhysics(physics_.get());
@@ -163,6 +163,8 @@ void Simulation::setWorldStreamer(std::filesystem::path sectorRoot, StreamingCon
 }
 
 std::size_t Simulation::scriptInstances() const noexcept { return scripts_ ? scripts_->instanceCount() : 0; }
+
+bool Simulation::reloadUi(const std::filesystem::path& file) { return scripts_ ? scripts_->reloadUi(file) : false; }
 
 void Simulation::step() {
     const auto dt = static_cast<float>(fixedStep_);

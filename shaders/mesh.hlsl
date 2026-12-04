@@ -92,27 +92,43 @@ float terrainNoise(float2 p) {
                 lerp(terrainHash(i + float2(0, 1)), terrainHash(i + float2(1, 1)), f.x), f.y);
 }
 
-/// Terrain: grass on flat ground, rock (packed in flags.z as sqrt-encoded RGB8) on slopes, with
-/// a little large-scale variation so wide fields do not look flat.
-float3 terrainAlbedo(float3 grass, float packedRock, float3 position, float3 normal) {
-    uint packed = (uint)packedRock;
-    float3 rock = float3(packed & 255u, (packed >> 8) & 255u, (packed >> 16) & 255u) / 255.0;
-    rock *= rock;
-    float variation = terrainNoise(position.xz * 0.08) * 0.6 + terrainNoise(position.xz * 0.5) * 0.4;
-    float slope = 1.0 - saturate(normal.y);
-    float rocky = smoothstep(0.22, 0.38, slope + (variation - 0.5) * 0.12);
-    float3 g = grass * lerp(0.82, 1.15, variation);
-    return lerp(g, rock * lerp(0.85, 1.1, variation), rocky);
-}
-
-#include "shadows.hlsli"
-
+/// Terrain: grass on flat ground, rock (packed in flags.z as sqrt-encoded RGB8) on slopes, or
+/// 4-layer splatmap (R=grass, G=rock, B=sand in emissiveRoughness.rgb, A=snow in sheen.rgb) when
+/// a splatmap texture is bound in textures.z.
 #if defined(LUMORA_STAGE_FRAG)
 // Implicit-LOD sampling is fragment-only; glslang mis-compiles it when merely present in the
 // vertex stage, so fragment code is compiled only for that stage.
 float4 sampleMaterial(uint textureIndex, float2 uv) {
     return gTextures[textureIndex].Sample(gSamplers[gFrame.counts.z], uv);
 }
+
+float3 terrainAlbedo(float3 grass, float packedRock, float3 sand, float3 snow, uint splatTex, float2 splatUv,
+                     float3 position, float3 normal) {
+    uint packed = (uint)packedRock;
+    float3 rock = float3(packed & 255u, (packed >> 8) & 255u, (packed >> 16) & 255u) / 255.0;
+    rock *= rock;
+    float variation = terrainNoise(position.xz * 0.08) * 0.6 + terrainNoise(position.xz * 0.5) * 0.4;
+    if (splatTex != NO_TEXTURE) {
+        float4 splat = sampleMaterial(splatTex, saturate(splatUv));
+        splat.rgb = sqrt(max(splat.rgb, 0.0.xxx));  // sRGB-encoded RGB weights back to linear blend weights
+        float sum = max(splat.r + splat.g + splat.b + splat.a, 1e-4);
+        splat /= sum;
+        float3 g = grass * lerp(0.84, 1.14, variation);
+        float3 r = rock * lerp(0.85, 1.12, variation);
+        float3 sa = sand * lerp(0.90, 1.08, variation);
+        float3 sn = snow * lerp(0.92, 1.05, variation);
+        return g * splat.r + r * splat.g + sa * splat.b + sn * splat.a;
+    }
+    float slope = 1.0 - saturate(normal.y);
+    float rocky = smoothstep(0.22, 0.38, slope + (variation - 0.5) * 0.12);
+    float3 g = grass * lerp(0.82, 1.15, variation);
+    return lerp(g, rock * lerp(0.85, 1.1, variation), rocky);
+}
+#endif
+
+#include "shadows.hlsli"
+
+#if defined(LUMORA_STAGE_FRAG)
 
 /// Radiance arriving through a transmissive surface: the scene behind, where the refracted ray
 /// leaves a volume of the material's thickness (thin walls: straight through), blurred by the
@@ -216,8 +232,10 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
     s.geometricNormal = geometricNormal;
     s.view = normalize(gFrame.cameraPositionTime.xyz - input.worldPosition);
     float3 albedo = graphMaterial ? gGraph[GRAPH_BASE_COLOR].rgb : object.baseColorMetallic.rgb;
-    if ((uint)object.flags.y == 3u) {
-        albedo = terrainAlbedo(albedo, object.flags.z, input.worldPosition, geometricNormal);
+    const bool isTerrain = ((uint)object.flags.y == 3u);
+    if (isTerrain) {
+        albedo = terrainAlbedo(albedo, object.flags.z, object.emissiveRoughness.rgb, object.sheen.rgb,
+                               object.textures.z, input.uv1, input.worldPosition, geometricNormal);
     }
     // See-through (surface.y bit 1): surface.x is the opacity, which the map's alpha scales.
     const bool seeThrough = ((uint)object.surface.y & 2u) != 0u;
@@ -254,7 +272,7 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
     s.specularF0 = min(iorRatio * iorRatio * object.specularClearcoat.rgb, 1.0.xxx) * object.uvTransformV.w;
     s.clearcoat = saturate(object.specularClearcoat.w);
     s.clearcoatRoughness = saturate(object.transmission.y);
-    s.sheenColor = max(object.sheen.rgb, 0.0.xxx);
+    s.sheenColor = isTerrain ? 0.0.xxx : max(object.sheen.rgb, 0.0.xxx);
     s.sheenRoughness = saturate(object.sheen.w);
     // Transmission (surface.y bit 2): drawn with the see-through surfaces, over a copy of the scene.
     const bool transmissive = ((uint)object.surface.y & 4u) != 0u;
@@ -322,8 +340,8 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
         color += transmittedLight(s, object, object.uvTransformU.w) * s.albedo * (1.0 - F) * s.transmission;
         alpha = 1.0;
     }
-    float3 emissive = graphMaterial ? max(gGraph[GRAPH_EMISSIVE].rgb, 0.0.xxx) : object.emissiveRoughness.rgb;
-    if (!graphMaterial && object.textures.z != NO_TEXTURE) {
+    float3 emissive = isTerrain ? 0.0.xxx : (graphMaterial ? max(gGraph[GRAPH_EMISSIVE].rgb, 0.0.xxx) : object.emissiveRoughness.rgb);
+    if (!graphMaterial && !isTerrain && object.textures.z != NO_TEXTURE) {
         emissive *= sampleMaterial(object.textures.z, emissiveUv).rgb;
     }
     color += emissive;

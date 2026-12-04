@@ -42,59 +42,17 @@ class PhysicsWorld;
 class Scene;
 struct ScriptComponent;
 
-/// A loaded game library (the project's Scripts/ compiled into a shared library). The file is
-/// first copied to a unique name in `loadDir`, so a rebuild can overwrite the original while
-/// this copy is in use, and the OS never hands back an older library cached under the same
-/// path. Dropping the last reference unloads it and deletes the copy.
-class ScriptModule {
-public:
-    [[nodiscard]] static Result<std::shared_ptr<ScriptModule>> load(const std::filesystem::path& library,
-                                                                    const std::filesystem::path& loadDir);
-    ~ScriptModule();
-    ScriptModule(const ScriptModule&) = delete;
-    ScriptModule& operator=(const ScriptModule&) = delete;
-
-    /// Behaviour names in registration order.
-    [[nodiscard]] const std::vector<std::string>& behaviours() const noexcept { return names_; }
-    /// Index of a behaviour, or -1.
-    [[nodiscard]] int find(std::string_view name) const noexcept;
-
-    // The library's C entry points (see lumora/ScriptModuleMain.hpp).
-    using CreateFn = void* (*)(std::uint32_t, const script::EngineApi*, script::Entity);
-    using StepFn = int (*)(void*);
-    using UpdateFn = int (*)(void*, float);
-    using DestroyFn = void (*)(void*);
-    using CollisionFn = int (*)(void*, script::Entity);
-    using NetworkFn = int (*)(void*, int, int, const char*, const char*, std::uint32_t);
-    using ErrorFn = const char* (*)();
-    CreateFn create = nullptr;
-    StepFn start = nullptr;
-    UpdateFn update = nullptr;
-    DestroyFn destroy = nullptr;
-    CollisionFn collision = nullptr;
-    NetworkFn network = nullptr;
-    ErrorFn lastError = nullptr;
-
-private:
-    ScriptModule() = default;
-    void* handle_ = nullptr;
-    std::filesystem::path copy_;
-    std::vector<std::string> names_;
-};
-
 /// The behaviour instances of one simulation: one per entity with a ScriptComponent. A
-/// behaviour is one of three kinds, chosen by the Behaviour field:
+/// behaviour is one of two kinds, chosen by the Behaviour field:
 ///   - "Scripts/Player.lua": a Lua script (runtime/LuaScript.hpp), reloaded when the file changes;
-///   - "Content/Door.lgraph": a visual script (runtime/VisualScript.hpp), reloaded likewise;
-///   - "Player": a C++ class of the game library (the module; may be null if there is none).
-/// Instances are created (and start() runs) on the first update; reload() destroys them, swaps
-/// the module and starts fresh instances.
+///   - "Content/Door.lgraph": a visual script (runtime/VisualScript.hpp), reloaded likewise.
+/// Instances are created (and start() runs) on the first update.
 class ScriptRunner {
 public:
-    enum class Kind { Native, Lua, Graph };
+    enum class Kind { Lua, Graph, Unsupported };
     [[nodiscard]] static Kind kindOf(std::string_view behaviour) noexcept;
 
-    ScriptRunner(Scene& scene, std::shared_ptr<ScriptModule> module, const InputState* input);
+    ScriptRunner(Scene& scene, const InputState* input);
     ~ScriptRunner();
     ScriptRunner(const ScriptRunner&) = delete;
     ScriptRunner& operator=(const ScriptRunner&) = delete;
@@ -107,7 +65,7 @@ public:
     /// Network games: an RPC (to the behaviours of its entity, or all of them) or a player event
     /// (to every behaviour).
     void dispatchNetwork(const net::NetScriptEvent& event);
-    void reload(std::shared_ptr<ScriptModule> module);
+    void setInput(const InputState* input) noexcept { context_.input = input; }
     void setPhysics(PhysicsWorld* physics) noexcept { context_.physics = physics; }
     void setAudio(AudioWorld* audio) noexcept { context_.audio = audio; }
     void setAnimation(AnimationSystem* animation) noexcept { context_.animation = animation; }
@@ -127,6 +85,8 @@ public:
     [[nodiscard]] std::size_t instanceCount() const noexcept { return instances_.size(); }
     /// The scene a behaviour asked for with loadScene() (project-relative), once; empty if none.
     [[nodiscard]] std::string takeSceneRequest() { return std::exchange(context_.pendingScene, {}); }
+    /// Immediately reloads an open .lui UI document if it is currently displayed.
+    bool reloadUi(const std::filesystem::path& file) { return context_.screens.reload(file); }
     /// Destroys every behaviour instance; new ones are created on the next update (after the
     /// scene was replaced).
     void restart();
@@ -167,11 +127,10 @@ private:
         std::uint64_t entity;
         std::string behaviour;
         Kind kind;
-        void* object = nullptr;  // Native
         std::unique_ptr<LuaInstance> lua;
         std::unique_ptr<visual::GraphInstance> graph;
     };
-    // The three kinds behind one interface; false = the behaviour failed (then disabled).
+    // Lua and visual script behaviours behind one interface; false = failed (then disabled).
     bool callStart(Instance& instance);
     bool callUpdate(Instance& instance, float dt);
     bool callCollision(Instance& instance, std::uint64_t other);
@@ -191,7 +150,6 @@ private:
     void reportFailure(const Instance& instance, const char* phase);
 
     Scene& scene_;
-    std::shared_ptr<ScriptModule> module_;
     Context context_;
     script::EngineApi api_{};
     std::unique_ptr<LuaHost> lua_;  // created with the first Lua behaviour

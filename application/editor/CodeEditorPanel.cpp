@@ -1,28 +1,37 @@
 #include "editor/CodeEditorPanel.hpp"
 
+#include "common/ProjectUi.hpp"
 #include "common/Theme.hpp"
 #include "editor/ScriptApiCatalog.hpp"
 
 #include <QAbstractItemView>
 #include <QCompleter>
 #include <QDir>
-#include <QScrollBar>
-#include <QStandardItemModel>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollBar>
+#include <QSet>
 #include <QSplitter>
+#include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTextBlock>
+#include <QToolButton>
+#include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace lumora::editor {
 
@@ -39,23 +48,41 @@ QTextCharFormat textFormat(const QColor& color, bool bold = false, bool italic =
 constexpr int kMatchRole = Qt::UserRole + 1;   // the word the completer matches against
 constexpr int kInsertRole = Qt::UserRole + 2;  // what goes into the file
 
-const QStringList& cppKeywords() {
+const QStringList& luaKeywords() {
     static const QStringList words = {
-        "alignas", "auto", "break", "case", "catch", "class", "const", "constexpr", "continue", "default", "delete",
-        "do", "else", "enum", "explicit", "extern", "false", "final", "for", "friend", "if", "inline", "mutable",
-        "namespace", "new", "noexcept", "nullptr", "operator", "override", "private", "protected", "public",
-        "return", "sizeof", "static", "static_cast", "struct", "switch", "template", "this", "throw", "true", "try",
-        "typename", "using", "virtual", "void", "volatile", "while", "co_await", "co_return", "concept", "requires"};
+        "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for", "function",
+        "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "type", "typeof",
+        "until", "while"};
     return words;
+}
+
+bool isLuauScript(const QString& path) {
+    return path.endsWith(QLatin1String(".luau"), Qt::CaseInsensitive) ||
+           path.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive);
+}
+
+bool isJsonLike(const QString& path) {
+    const QString s = QFileInfo(path).suffix().toLower();
+    return s == QLatin1String("json") || s == QLatin1String("lumora") || s == QLatin1String("lscene") ||
+           s == QLatin1String("lprefab") || s == QLatin1String("lanim") || s == QLatin1String("lui");
 }
 
 class LineNumberArea final : public QWidget {
 public:
-    explicit LineNumberArea(CodeEdit* editor) : QWidget(editor), editor_(editor) {}
+    explicit LineNumberArea(CodeEdit* editor) : QWidget(editor), editor_(editor) {
+        setCursor(Qt::PointingHandCursor);
+        setToolTip(QObject::tr("Click a line number to toggle a Luau breakpoint (F9)"));
+    }
     [[nodiscard]] QSize sizeHint() const override { return {editor_->lineNumberAreaWidth(), 0}; }
 
 protected:
     void paintEvent(QPaintEvent* event) override { editor_->paintLineNumbers(event); }
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && isLuauScript(editor_->path())) {
+            const int line = editor_->lineAtY(static_cast<int>(event->position().y()));
+            if (line > 0) editor_->toggleBreakpoint(line);
+        }
+    }
 
 private:
     CodeEdit* editor_;
@@ -63,51 +90,45 @@ private:
 
 } // namespace
 
-// ---- CppHighlighter --------------------------------------------------------------------------
+// ---- LuaHighlighter --------------------------------------------------------------------------
 
-CppHighlighter::CppHighlighter(QTextDocument* document, bool lua) : QSyntaxHighlighter(document) {
+LuaHighlighter::LuaHighlighter(QTextDocument* document, bool json) : QSyntaxHighlighter(document) {
     auto words = [](const QStringList& list) {
         return QRegularExpression(QStringLiteral("\\b(") + list.join(QLatin1Char('|')) + QStringLiteral(")\\b"));
     };
     comment_ = textFormat(QColor(0x7f, 0x84, 0x8e), false, true);
-    if (lua) {
-        const QStringList keywords = {"and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
-                                      "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"};
-        const QStringList api = {"Behaviour", "vec3", "self", "extend", "start", "update", "onCollision", "print",
-                                 "require", "math", "string", "table", "pairs", "ipairs", "tostring", "tonumber"};
-        rules_.push_back({words(keywords), textFormat(QColor(0xc6, 0x78, 0xdd), true)});
-        rules_.push_back({words(api), textFormat(QColor(0xe5, 0xc0, 0x7b))});
-        rules_.push_back({QRegularExpression(QStringLiteral("\\b[0-9]+(\\.[0-9]*)?\\b")), textFormat(QColor(0xd1, 0x9a, 0x66))});
-        rules_.push_back({QRegularExpression(QStringLiteral("\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()")), textFormat(QColor(0x61, 0xaf, 0xef))});
-        rules_.push_back({QRegularExpression(QStringLiteral("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'")), textFormat(QColor(0x98, 0xc3, 0x79))});
-        rules_.push_back({QRegularExpression(QStringLiteral("--(?!\\[\\[)[^\n]*")), comment_});
-        blockOpen_ = QStringLiteral("--[[");
-        blockClose_ = QStringLiteral("]]");
+    if (json) {
+        rules_.push_back({words({"true", "false", "null"}), textFormat(QColor(0xc6, 0x78, 0xdd), true)});
+        rules_.push_back({QRegularExpression(QStringLiteral("-?\\b[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?\\b")),
+                          textFormat(QColor(0xd1, 0x9a, 0x66))});
+        rules_.push_back({QRegularExpression(QStringLiteral("\"([^\"\\\\]|\\\\.)*\"(?=\\s*:)")),
+                          textFormat(QColor(0x61, 0xaf, 0xef))});
+        rules_.push_back({QRegularExpression(QStringLiteral(":\\s*\"([^\"\\\\]|\\\\.)*\"")),
+                          textFormat(QColor(0x98, 0xc3, 0x79))});
         return;
     }
-    const QStringList& keywords = cppKeywords();
-    const QStringList types = {"bool", "char", "double", "float", "int", "long", "short", "unsigned", "signed",
-                               "size_t", "std", "string", "vector", "uint32_t", "int32_t", "uint64_t"};
-    const QStringList api = {"Behaviour", "Vec3", "Entity", "Key", "MouseButton", "RayHit", "LUMORA_BEHAVIOUR",
-                             "kNoEntity", "start", "update", "onCollision"};
-    rules_.push_back({words(keywords), textFormat(QColor(0xc6, 0x78, 0xdd), true)});
-    rules_.push_back({words(types), textFormat(QColor(0x56, 0xb6, 0xc2))});
+    const QStringList api = {"Behaviour", "vec3", "self", "extend", "start", "update", "onCollision", "onRpc",
+                             "onPlayerJoined", "onPlayerLeft", "onConnected", "onDisconnected", "print",
+                             "require", "math", "string", "table", "vector", "buffer", "bit32", "utf8",
+                             "pairs", "ipairs", "tostring", "tonumber", "number", "boolean", "any"};
+    rules_.push_back({words(luaKeywords()), textFormat(QColor(0xc6, 0x78, 0xdd), true)});
     rules_.push_back({words(api), textFormat(QColor(0xe5, 0xc0, 0x7b))});
-    rules_.push_back({QRegularExpression(QStringLiteral("\\b[0-9]+(\\.[0-9]*)?[fFuUlL]*\\b")), textFormat(QColor(0xd1, 0x9a, 0x66))});
+    rules_.push_back({QRegularExpression(QStringLiteral("\\b[0-9]+(\\.[0-9]*)?\\b")), textFormat(QColor(0xd1, 0x9a, 0x66))});
     rules_.push_back({QRegularExpression(QStringLiteral("\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()")), textFormat(QColor(0x61, 0xaf, 0xef))});
-    rules_.push_back({QRegularExpression(QStringLiteral("^\\s*#\\s*\\w+.*$")), textFormat(QColor(0xe0, 0x6c, 0x75))});
-    rules_.push_back({QRegularExpression(QStringLiteral("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'")), textFormat(QColor(0x98, 0xc3, 0x79))});
-    rules_.push_back({QRegularExpression(QStringLiteral("//[^\n]*")), textFormat(QColor(0x7f, 0x84, 0x8e), false, true)});
-    comment_ = textFormat(QColor(0x7f, 0x84, 0x8e), false, true);
+    rules_.push_back({QRegularExpression(QStringLiteral("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'|`([^`\\\\]|\\\\.)*`")), textFormat(QColor(0x98, 0xc3, 0x79))});
+    rules_.push_back({QRegularExpression(QStringLiteral("--(?!\\[\\[)[^\n]*")), comment_});
+    blockOpen_ = QStringLiteral("--[[");
+    blockClose_ = QStringLiteral("]]");
 }
 
-void CppHighlighter::highlightBlock(const QString& text) {
+void LuaHighlighter::highlightBlock(const QString& text) {
     for (const Rule& rule : rules_) {
         for (auto it = rule.pattern.globalMatch(text); it.hasNext();) {
             const auto m = it.next();
             setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), rule.format);
         }
     }
+    if (blockOpen_.isEmpty()) return;
     // Block comments may span lines: state 1 = inside one.
     setCurrentBlockState(0);
     qsizetype start = previousBlockState() == 1 ? 0 : text.indexOf(blockOpen_);
@@ -145,7 +166,7 @@ CodeEdit::CodeEdit(QString path, QWidget* parent) : QPlainTextEdit(parent), path
     });
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEdit::highlightCurrentLine);
     setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
-    new CppHighlighter(document(), path_.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive));
+    new LuaHighlighter(document(), isJsonLike(path_));
     completions_ = new QStandardItemModel(this);
     completer_ = new QCompleter(completions_, this);
     completer_->setWidget(this);
@@ -155,6 +176,9 @@ CodeEdit::CodeEdit(QString path, QWidget* parent) : QPlainTextEdit(parent), path
     completer_->setFilterMode(Qt::MatchStartsWith);
     completer_->setMaxVisibleItems(12);
     connect(completer_, qOverload<const QModelIndex&>(&QCompleter::activated), this, &CodeEdit::insertCompletion);
+    if (isLuauScript(path_)) {
+        breakpoints_ = lua_debug::breakpoints(lua_debug::keyOf(app::toPath(path_)));
+    }
     load();
     highlightCurrentLine();
 }
@@ -168,7 +192,7 @@ bool CodeEdit::load() {
 }
 
 bool CodeEdit::save() {
-    QSaveFile file(path_);  // atomic: the file watcher never sees half a file
+    QSaveFile file(path_);  // atomic: hot reload never sees half a file
     if (!file.open(QIODevice::WriteOnly) || file.write(toPlainText().toUtf8()) < 0 || !file.commit()) return false;
     document()->setModified(false);
     emit saved(path_);
@@ -183,25 +207,80 @@ void CodeEdit::goToLine(int line, int column) {
     setFocus();
 }
 
+void CodeEdit::toggleBreakpoint(int line) {
+    if (line <= 0) return;
+    if (!breakpoints_.erase(line)) breakpoints_.insert(line);
+    lineNumbers_->update();
+    emit breakpointsChanged(path_, breakpoints_);
+}
+
+void CodeEdit::setBreakpoints(const std::set<int>& lines) {
+    breakpoints_ = lines;
+    lineNumbers_->update();
+    emit breakpointsChanged(path_, breakpoints_);
+}
+
+void CodeEdit::setPausedLine(int line) {
+    pausedLine_ = line;
+    highlightCurrentLine();
+    lineNumbers_->update();
+}
+
+int CodeEdit::lineAtY(int y) const {
+    QTextBlock block = firstVisibleBlock();
+    int number = block.blockNumber();
+    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    int bottom = top + qRound(blockBoundingRect(block).height());
+    while (block.isValid()) {
+        if (block.isVisible() && y >= top && y < bottom) return number + 1;
+        block = block.next();
+        top = bottom;
+        bottom = top + qRound(blockBoundingRect(block).height());
+        ++number;
+    }
+    return 0;
+}
+
 int CodeEdit::lineNumberAreaWidth() const {
     int digits = 1;
     for (int max = std::max(1, blockCount()); max >= 10; max /= 10) ++digits;
-    return 14 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * std::max(digits, 3);
+    // Extra 14px on the left for breakpoint / execution arrow gutter markers.
+    return 26 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * std::max(digits, 3);
 }
 
 void CodeEdit::paintLineNumbers(QPaintEvent* event) {
     QPainter painter(lineNumbers_);
+    painter.setRenderHint(QPainter::Antialiasing);
     painter.fillRect(event->rect(), palette().color(QPalette::AlternateBase));
     QTextBlock block = firstVisibleBlock();
     int number = block.blockNumber();
     int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
     int bottom = top + qRound(blockBoundingRect(block).height());
     const int current = textCursor().blockNumber();
+    const int lineH = fontMetrics().height();
     while (block.isValid() && top <= event->rect().bottom()) {
         if (block.isVisible() && bottom >= event->rect().top()) {
-            painter.setPen(number == current ? palette().color(QPalette::Text) : palette().color(QPalette::PlaceholderText));
-            painter.drawText(0, top, lineNumbers_->width() - 6, fontMetrics().height(), Qt::AlignRight,
-                             QString::number(number + 1));
+            const int lineNo = number + 1;
+            const qreal cy = top + lineH * 0.5;
+            if (breakpoints_.contains(lineNo)) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(228, 72, 72));
+                painter.drawEllipse(QPointF(8.5, cy), 4.5, 4.5);
+            }
+            if (pausedLine_ == lineNo) {
+                QPainterPath arrow;
+                arrow.moveTo(4.5, cy - 4.5);
+                arrow.lineTo(13.0, cy);
+                arrow.lineTo(4.5, cy + 4.5);
+                arrow.closeSubpath();
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(246, 200, 68));
+                painter.drawPath(arrow);
+            }
+            painter.setPen(pausedLine_ == lineNo
+                               ? QColor(246, 200, 68)
+                               : (number == current ? palette().color(QPalette::Text) : palette().color(QPalette::PlaceholderText)));
+            painter.drawText(14, top, lineNumbers_->width() - 20, lineH, Qt::AlignRight, QString::number(lineNo));
         }
         block = block.next();
         top = bottom;
@@ -217,6 +296,7 @@ void CodeEdit::resizeEvent(QResizeEvent* e) {
 }
 
 void CodeEdit::highlightCurrentLine() {
+    QList<QTextEdit::ExtraSelection> selections;
     QTextEdit::ExtraSelection line;
     QColor color = palette().color(QPalette::Highlight);
     color.setAlpha(28);
@@ -224,7 +304,18 @@ void CodeEdit::highlightCurrentLine() {
     line.format.setProperty(QTextFormat::FullWidthSelection, true);
     line.cursor = textCursor();
     line.cursor.clearSelection();
-    setExtraSelections({line});
+    selections.append(line);
+    if (pausedLine_ > 0) {
+        QTextBlock block = document()->findBlockByNumber(pausedLine_ - 1);
+        if (block.isValid()) {
+            QTextEdit::ExtraSelection paused;
+            paused.format.setBackground(QColor(240, 190, 40, 64));
+            paused.format.setProperty(QTextFormat::FullWidthSelection, true);
+            paused.cursor = QTextCursor(block);
+            selections.append(paused);
+        }
+    }
+    setExtraSelections(selections);
     lineNumbers_->update();
 }
 
@@ -244,37 +335,56 @@ void CodeEdit::showCompletions(bool forced) {
     using Scope = ScriptApiEntry::Scope;
     const QTextCursor cursor = textCursor();
     const QString before = cursor.block().text().left(cursor.positionInBlock());
-    static const QRegularExpression scoped(QStringLiteral("\\b(Key|MouseButton)::(\\w*)$"));
-    // After a name, a call or an index - not after a number such as "1.".
-    static const QRegularExpression member(QStringLiteral("(?:\\b[A-Za-z_]\\w*|\\)|\\])(?:\\.|->)(\\w*)$"));
-    static const QRegularExpression plain(QStringLiteral("\\b([A-Za-z_]\\w*)$"));
-    QString prefix;
-    std::vector<Scope> scopes;
-    bool documentWords = false;
-    if (const auto m = scoped.match(before); m.hasMatch()) {
-        prefix = m.captured(2);
-        scopes = {m.captured(1) == QLatin1String("Key") ? Scope::Key : Scope::MouseButton};
-    } else if (const auto m2 = member.match(before); m2.hasMatch() && !before.endsWith(QStringLiteral(".."))) {
-        prefix = m2.captured(1);
-        scopes = {Scope::Member};
-    } else if (const auto m3 = plain.match(before); m3.hasMatch() || forced) {
-        prefix = m3.hasMatch() ? m3.captured(1) : QString();
-        if (!forced && prefix.size() < 3) {
-            completer_->popup()->hide();
-            return;
-        }
-        scopes = {Scope::Behaviour, Scope::Type};
-        documentWords = true;
-    } else {
+    const qsizetype comment = before.indexOf(QStringLiteral("--"));
+    const bool inComment = comment >= 0 && before.left(comment).count(QLatin1Char('"')) % 2 == 0 &&
+                           before.left(comment).count(QLatin1Char('\'')) % 2 == 0;
+    if (inComment) {
         completer_->popup()->hide();
         return;
     }
-    // Inside a comment or a string there is nothing to complete.
-    const qsizetype comment = before.indexOf(QStringLiteral("//"));
-    const bool inComment = comment >= 0 && before.left(comment).count(QLatin1Char('"')) % 2 == 0;
-    if (inComment || before.count(QLatin1Char('"')) % 2 == 1) {
-        completer_->popup()->hide();
-        return;
+
+    static const QRegularExpression keyCall(QStringLiteral("\\b(?:keyDown|keyPressed)\\s*\\(\\s*[\"'](\\w*)$"));
+    static const QRegularExpression mouseCall(QStringLiteral("\\b(?:mouseDown|mousePressed|mouseReleased)\\s*\\(\\s*[\"'](\\w*)$"));
+    static const QRegularExpression method(QStringLiteral("(?:\\b[A-Za-z_]\\w*|\\)|\\]):(\\w*)$"));
+    static const QRegularExpression member(QStringLiteral("(?:\\b[A-Za-z_]\\w*|\\)|\\])\\.(\\w*)$"));
+    static const QRegularExpression plain(QStringLiteral("\\b([A-Za-z_]\\w*)$"));
+
+    QString prefix;
+    std::vector<Scope> scopes;
+    bool documentWords = false;
+    bool insideString = false;
+
+    if (const auto m = keyCall.match(before); m.hasMatch()) {
+        prefix = m.captured(1);
+        scopes = {Scope::Key};
+        insideString = true;
+    } else if (const auto m2 = mouseCall.match(before); m2.hasMatch()) {
+        prefix = m2.captured(1);
+        scopes = {Scope::MouseButton};
+        insideString = true;
+    } else {
+        if (before.count(QLatin1Char('"')) % 2 == 1 || before.count(QLatin1Char('\'')) % 2 == 1) {
+            completer_->popup()->hide();
+            return;
+        }
+        if (const auto m3 = method.match(before); m3.hasMatch()) {
+            prefix = m3.captured(1);
+            scopes = {Scope::Behaviour, Scope::Member};
+        } else if (const auto m4 = member.match(before); m4.hasMatch() && !before.endsWith(QStringLiteral(".."))) {
+            prefix = m4.captured(1);
+            scopes = {Scope::Member};
+        } else if (const auto m5 = plain.match(before); m5.hasMatch() || forced) {
+            prefix = m5.hasMatch() ? m5.captured(1) : QString();
+            if (!forced && prefix.size() < 3) {
+                completer_->popup()->hide();
+                return;
+            }
+            scopes = {Scope::Behaviour, Scope::Global};
+            documentWords = true;
+        } else {
+            completer_->popup()->hide();
+            return;
+        }
     }
 
     completions_->clear();
@@ -293,13 +403,17 @@ void CodeEdit::showCompletions(bool forced) {
         const QString name = QString::fromLatin1(entry.name);
         const QString signature = QString::fromUtf8(entry.signature);
         QString insert = name;
-        const bool function = entry.scope == Scope::Behaviour || (entry.scope == Scope::Member && signature.endsWith(QLatin1Char(')')));
-        if (function && !signature.contains(QStringLiteral("override"))) insert += QStringLiteral("()");
-        if (entry.scope == Scope::Type && name == QLatin1String("LUMORA_BEHAVIOUR")) insert += QStringLiteral("()");
+        if (!insideString) {
+            const bool function =
+                (entry.scope == Scope::Behaviour && !signature.startsWith(QStringLiteral("function "))) ||
+                (entry.scope == Scope::Member && signature.endsWith(QLatin1Char(')'))) ||
+                (entry.scope == Scope::Global && signature.endsWith(QLatin1Char(')')));
+            if (function) insert += QStringLiteral("()");
+        }
         add(name, signature, insert, QString::fromUtf8(entry.doc));
     }
     if (documentWords) {
-        for (const QString& word : cppKeywords()) add(word, word, word, {});
+        for (const QString& word : luaKeywords()) add(word, word, word, {});
         static const QRegularExpression identifier(QStringLiteral("\\b[A-Za-z_]\\w{2,}\\b"));
         const QString text = toPlainText();
         for (auto it = identifier.globalMatch(text); it.hasNext();) {
@@ -328,7 +442,6 @@ void CodeEdit::insertCompletion(const QModelIndex& index) {
     QTextCursor cursor = textCursor();
     cursor.setPosition(completionStart_, QTextCursor::KeepAnchor);
     cursor.insertText(insert);
-    // A function that takes arguments: the cursor goes between the parentheses.
     const QString signature = index.data(Qt::DisplayRole).toString();
     if (insert.endsWith(QStringLiteral("()")) && !signature.contains(QStringLiteral("()"))) {
         cursor.movePosition(QTextCursor::Left);
@@ -338,7 +451,6 @@ void CodeEdit::insertCompletion(const QModelIndex& index) {
 
 void CodeEdit::keyPressEvent(QKeyEvent* e) {
     if (completer_->popup()->isVisible()) {
-        // The list takes the keys that pick from it.
         switch (e->key()) {
             case Qt::Key_Enter:
             case Qt::Key_Return:
@@ -350,6 +462,10 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
             default:
                 break;
         }
+    }
+    if (e->key() == Qt::Key_F9 && isLuauScript(path_)) {
+        toggleBreakpoint(textCursor().blockNumber() + 1);
+        return;
     }
     if (e->key() == Qt::Key_Space && (e->modifiers() & Qt::ControlModifier)) {
         showCompletions(true);
@@ -364,20 +480,23 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
         return;
     }
     if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
-        // Keep the indentation, one level deeper after an opening brace.
         const QString line = textCursor().block().text();
         QString indent;
         for (QChar c : line) {
             if (c != QLatin1Char(' ') && c != QLatin1Char('\t')) break;
             indent += c;
         }
-        if (line.trimmed().endsWith(QLatin1Char('{'))) indent += QStringLiteral("    ");
+        const QString trimmed = line.trimmed();
+        static const QRegularExpression luaOpen(
+            QStringLiteral("(?:^function\\b|^local\\s+function\\b|\\bthen$|\\bdo$|^else$|^repeat$|\\{$)"));
+        if (luaOpen.match(trimmed).hasMatch() && !trimmed.endsWith(QStringLiteral("end"))) {
+            indent += QStringLiteral("    ");
+        }
         QPlainTextEdit::keyPressEvent(e);
         insertPlainText(indent);
         return;
     }
     if (e->key() == Qt::Key_BraceRight) {
-        // Outdent a lone closing brace.
         QTextCursor cursor = textCursor();
         const QString before = cursor.block().text().left(cursor.positionInBlock());
         if (before.trimmed().isEmpty() && before.endsWith(QStringLiteral("    "))) {
@@ -385,10 +504,10 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
         }
     }
     QPlainTextEdit::keyPressEvent(e);
-    // Complete while typing a word, after "::" and after ".".
     const QString typed = e->text();
     const bool wordChar = !typed.isEmpty() && (typed.at(0).isLetterOrNumber() || typed.at(0) == QLatin1Char('_'));
-    const bool trigger = typed == QLatin1String(".") || typed == QLatin1String(":") || typed == QLatin1String(">");
+    const bool trigger = typed == QLatin1String(".") || typed == QLatin1String(":") ||
+                         typed == QLatin1String("\"") || typed == QLatin1String("'");
     if ((e->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) == 0 &&
         (wordChar || trigger || (e->key() == Qt::Key_Backspace && completer_->popup()->isVisible()))) {
         showCompletions(false);
@@ -405,28 +524,70 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent) {
     layout->setSpacing(4);
     auto* bar = new QHBoxLayout;
     auto* save = new QPushButton(app::theme::icon(QStringLiteral("save")), tr("Save"));
-    save->setToolTip(tr("Save the open file (Ctrl+S); saving a script rebuilds the game"));
-    auto* build = new QPushButton(tr("Build Scripts"));
-    status_ = new QLabel(tr("Open a script from the Content Browser (Scripts folder) or Scripts > New Behaviour."));
+    save->setToolTip(tr("Save the open file (Ctrl+S); saving a Luau script reloads it automatically"));
+    status_ = new QLabel(tr("Open a Luau script (.luau / .lua) from the Content Browser or Scripts > New Luau Script. Click a line number to set a breakpoint."));
     status_->setProperty("muted", true);
     placement_ = new QPushButton;
     connect(placement_, &QPushButton::clicked, this, &CodeEditorPanel::placementToggled);
     setInMainArea(false);
     bar->addWidget(save);
-    bar->addWidget(build);
     bar->addWidget(status_, 1);
     bar->addWidget(placement_);
     layout->addLayout(bar);
+
+    // Lua Debugger bar (visible while paused at a breakpoint / step).
+    debugBar_ = new QWidget;
+    debugBar_->setStyleSheet(QStringLiteral(
+        "QWidget { background: #2b2416; border: 1px solid #6b5320; border-radius: 5px; }"
+        "QLabel { border: none; color: #f6d365; font-weight: 600; }"
+        "QToolButton { background: #3a301d; border: 1px solid #755b26; border-radius: 4px; padding: 3px 8px; color: #f4f6f9; }"
+        "QToolButton:hover { background: #4c3f24; }"));
+    auto* dbLayout = new QHBoxLayout(debugBar_);
+    dbLayout->setContentsMargins(8, 4, 8, 4);
+    dbLayout->setSpacing(6);
+    debugLabel_ = new QLabel(tr("Paused"));
+    dbLayout->addWidget(debugLabel_, 1);
+    auto addDbgBtn = [&](const QString& text, const QString& tip, lua_debug::Action action) {
+        auto* b = new QToolButton;
+        b->setText(text);
+        b->setToolTip(tip);
+        connect(b, &QToolButton::clicked, this, [this, action] { emit debugActionRequested(action); });
+        dbLayout->addWidget(b);
+    };
+    addDbgBtn(tr("▶ Continue"), tr("Resume execution until next breakpoint (F5)"), lua_debug::Action::Continue);
+    addDbgBtn(tr("↷ Step Over"), tr("Run next line in this function (F10)"), lua_debug::Action::StepOver);
+    addDbgBtn(tr("↓ Step Into"), tr("Step into function call (F11)"), lua_debug::Action::StepInto);
+    addDbgBtn(tr("↑ Step Out"), tr("Run until leaving current function (Shift+F11)"), lua_debug::Action::StepOut);
+    debugBar_->hide();
+    layout->addWidget(debugBar_);
 
     tabs_ = new QTabWidget;
     tabs_->setTabsClosable(true);
     tabs_->setMovable(true);
     tabs_->setDocumentMode(true);
+
+    bottomTabs_ = new QTabWidget;
+    bottomTabs_->setDocumentMode(true);
     diagnostics_ = new QListWidget;
-    diagnostics_->setToolTip(tr("Double-click a message to go to its line"));
+    diagnostics_->setObjectName(QStringLiteral("luaDiagnostics"));
+    diagnostics_->setToolTip(tr("Double-click a Lua error to go to its line"));
+    variables_ = new QTreeWidget;
+    variables_->setObjectName(QStringLiteral("luaVariables"));
+    variables_->setHeaderLabels({tr("Variable"), tr("Value"), tr("Type")});
+    variables_->header()->setStretchLastSection(true);
+    variables_->setColumnWidth(0, 150);
+    variables_->setColumnWidth(1, 220);
+    callStack_ = new QListWidget;
+    callStack_->setObjectName(QStringLiteral("luaCallStack"));
+    callStack_->setToolTip(tr("Double-click a frame to jump to its line"));
+    bottomTabs_->addTab(diagnostics_, tr("Diagnostics"));
+    bottomTabs_->addTab(variables_, tr("Variables"));
+    bottomTabs_->addTab(callStack_, tr("Call Stack"));
+    bottomTabs_->hide();
+
     auto* split = new QSplitter(Qt::Vertical);
     split->addWidget(tabs_);
-    split->addWidget(diagnostics_);
+    split->addWidget(bottomTabs_);
     split->setStretchFactor(0, 4);
     split->setStretchFactor(1, 1);
     layout->addWidget(split, 1);
@@ -434,14 +595,17 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent) {
     connect(save, &QPushButton::clicked, this, [this] {
         if (CodeEdit* edit = current()) edit->save();
     });
-    connect(build, &QPushButton::clicked, this, [this] {
-        saveAll();
-        emit buildRequested();
-    });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &CodeEditorPanel::closeTab);
     connect(diagnostics_, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) {
+        if (item == nullptr) return;
         const QString file = item->data(Qt::UserRole).toString();
         if (file.isEmpty()) return;
+        openFile(file, item->data(Qt::UserRole + 1).toInt());
+    });
+    connect(callStack_, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) {
+        if (item == nullptr) return;
+        const QString file = item->data(Qt::UserRole).toString();
+        if (file.isEmpty() || !QFileInfo::exists(file)) return;
         openFile(file, item->data(Qt::UserRole + 1).toInt());
     });
 }
@@ -457,11 +621,16 @@ void CodeEditorPanel::setInMainArea(bool inMainArea) {
                                       : tr("Edit code in the middle of the editor, in a tab next to the scene"));
 }
 
+void CodeEditorPanel::updateBottomPaneVisibility() {
+    bottomTabs_->setVisible(debugPaused_ || diagnostics_->count() > 0);
+}
+
 CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
     const QString absolute = QFileInfo(path).absoluteFilePath();
+    const std::string targetKey = lua_debug::keyOf(app::toPath(absolute));
     for (int i = 0; i < tabs_->count(); ++i) {
         auto* edit = qobject_cast<CodeEdit*>(tabs_->widget(i));
-        if (edit != nullptr && QFileInfo(edit->path()).absoluteFilePath() == absolute) {
+        if (edit != nullptr && lua_debug::keyOf(app::toPath(edit->path())) == targetKey) {
             tabs_->setCurrentIndex(i);
             if (line > 0) edit->goToLine(line);
             return edit;
@@ -472,11 +641,109 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
     tabs_->setTabToolTip(index, absolute);
     tabs_->setCurrentIndex(index);
     connect(edit->document(), &QTextDocument::modificationChanged, this, [this, edit] { updateTabTitle(edit); });
-    connect(edit, &CodeEdit::saved, this, [this](const QString& file) {
-        status_->setText(tr("Saved %1").arg(QFileInfo(file).fileName()));
+    connect(edit, &CodeEdit::breakpointsChanged, this, [](const QString& file, const std::set<int>& lines) {
+        lua_debug::setBreakpoints(lua_debug::keyOf(app::toPath(file)), lines);
+    });
+    connect(edit, &CodeEdit::saved, this, [this, edit](const QString& file) {
+        if (isLuauScript(file)) {
+            if (checkSyntax(edit)) {
+                status_->setText(tr("Saved %1 — Luau syntax OK (auto-reloads in Play mode)").arg(QFileInfo(file).fileName()));
+            }
+        } else {
+            status_->setText(tr("Saved %1").arg(QFileInfo(file).fileName()));
+        }
     });
     if (line > 0) edit->goToLine(line);
+    if (isLuauScript(absolute)) checkSyntax(edit);
     return edit;
+}
+
+bool CodeEditorPanel::checkSyntax(CodeEdit* edit) {
+    if (edit == nullptr) edit = current();
+    diagnostics_->clear();
+    if (edit == nullptr || !isLuauScript(edit->path())) {
+        updateBottomPaneVisibility();
+        return true;
+    }
+    const std::string code = edit->toPlainText().toStdString();
+    const std::string name = QFileInfo(edit->path()).fileName().toStdString();
+    std::string error;
+    if (LuaHost::checkSyntax(code, name, error)) {
+        updateBottomPaneVisibility();
+        return true;
+    }
+    const QString msg = QString::fromStdString(error);
+    static const QRegularExpression luaErr(QStringLiteral(R"(^(.+?):(\d+):\s*(.*)$)"));
+    int line = 1;
+    QString detail = msg;
+    if (const auto m = luaErr.match(msg); m.hasMatch()) {
+        line = m.captured(2).toInt();
+        detail = m.captured(3);
+    }
+    auto* item = new QListWidgetItem(
+        app::theme::icon(QStringLiteral("error")),
+        QStringLiteral("%1:%2  %3").arg(QFileInfo(edit->path()).fileName()).arg(line).arg(detail));
+    item->setData(Qt::UserRole, edit->path());
+    item->setData(Qt::UserRole + 1, line);
+    diagnostics_->addItem(item);
+    bottomTabs_->setCurrentWidget(diagnostics_);
+    updateBottomPaneVisibility();
+    status_->setText(tr("Luau syntax error in %1 (line %2)").arg(QFileInfo(edit->path()).fileName()).arg(line));
+    return false;
+}
+
+void CodeEditorPanel::setDebugPaused(const lua_debug::PauseState& state) {
+    debugPaused_ = true;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* e = qobject_cast<CodeEdit*>(tabs_->widget(i))) e->setPausedLine(0);
+    }
+    const QString file = QString::fromStdString(state.file);
+    if (QFileInfo::exists(file)) {
+        if (CodeEdit* edit = openFile(file, state.line)) edit->setPausedLine(state.line);
+    }
+    debugLabel_->setText(tr("Paused at %1:%2").arg(QFileInfo(file).fileName()).arg(state.line));
+    debugBar_->show();
+
+    // Populate Locals and self fields.
+    variables_->clear();
+    auto* localsGroup = new QTreeWidgetItem(variables_, {tr("Locals"), {}, {}});
+    for (const lua_debug::LocalVar& v : state.locals) {
+        new QTreeWidgetItem(localsGroup,
+                            {QString::fromStdString(v.name), QString::fromStdString(v.value), QString::fromStdString(v.type)});
+    }
+    localsGroup->setExpanded(true);
+    if (!state.selfFields.empty()) {
+        auto* selfGroup = new QTreeWidgetItem(variables_, {tr("self"), {}, QStringLiteral("table")});
+        for (const lua_debug::LocalVar& f : state.selfFields) {
+            new QTreeWidgetItem(selfGroup,
+                                {QString::fromStdString(f.name), QString::fromStdString(f.value), QString::fromStdString(f.type)});
+        }
+        selfGroup->setExpanded(true);
+    }
+
+    // Populate Call Stack.
+    callStack_->clear();
+    for (const lua_debug::StackFrame& frame : state.stack) {
+        const QString fpath = QString::fromStdString(frame.file);
+        auto* item = new QListWidgetItem(
+            QStringLiteral("%1   (%2:%3)").arg(QString::fromStdString(frame.function), QFileInfo(fpath).fileName()).arg(frame.line));
+        item->setData(Qt::UserRole, fpath);
+        item->setData(Qt::UserRole + 1, frame.line);
+        callStack_->addItem(item);
+    }
+    bottomTabs_->setCurrentWidget(variables_);
+    updateBottomPaneVisibility();
+}
+
+void CodeEditorPanel::clearDebugPaused() {
+    debugPaused_ = false;
+    debugBar_->hide();
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* e = qobject_cast<CodeEdit*>(tabs_->widget(i))) e->setPausedLine(0);
+    }
+    variables_->clear();
+    callStack_->clear();
+    updateBottomPaneVisibility();
 }
 
 void CodeEditorPanel::updateTabTitle(CodeEdit* edit) {
@@ -513,42 +780,6 @@ bool CodeEditorPanel::saveAll() {
         }
     }
     return ok;
-}
-
-void CodeEditorPanel::setBuilding() {
-    status_->setText(tr("Building scripts…"));
-}
-
-void CodeEditorPanel::setBuildResult(bool ok, const QString& output) {
-    diagnostics_->clear();
-    // GCC/Clang: file:line:col: error: text    MSVC: file(line): error C1234: text
-    static const QRegularExpression gnu(QStringLiteral(R"(^(.+?):(\d+):(?:(\d+):)?\s*(fatal error|error|warning):\s*(.*)$)"));
-    static const QRegularExpression msvc(QStringLiteral(R"(^(.+?)\((\d+)(?:,(\d+))?\)\s*:\s*(fatal error|error|warning)\s*\w*:\s*(.*)$)"));
-    int errors = 0;
-    for (const QString& raw : output.split(QLatin1Char('\n'))) {
-        const QString line = raw.trimmed();
-        QRegularExpressionMatch m = gnu.match(line);
-        if (!m.hasMatch()) m = msvc.match(line);
-        if (!m.hasMatch()) continue;
-        const QString file = m.captured(1);
-        const bool error = m.captured(4).contains(QLatin1String("error"));
-        errors += error ? 1 : 0;
-        auto* item = new QListWidgetItem(app::theme::icon(error ? QStringLiteral("error") : QStringLiteral("warning")),
-                                         QStringLiteral("%1:%2  %3").arg(QFileInfo(file).fileName(), m.captured(2), m.captured(5)));
-        item->setData(Qt::UserRole, QFileInfo::exists(file) ? file : QString());
-        item->setData(Qt::UserRole + 1, m.captured(2).toInt());
-        diagnostics_->addItem(item);
-    }
-    if (ok) {
-        status_->setText(diagnostics_->count() > 0 ? tr("Scripts built (%n warning(s))", nullptr, diagnostics_->count())
-                                                   : tr("Scripts built and loaded"));
-    } else if (errors > 0) {
-        status_->setText(tr("Build failed: %n error(s)", nullptr, errors));
-    } else {
-        status_->setText(tr("Build failed - see the Console"));
-        auto* item = new QListWidgetItem(app::theme::icon(QStringLiteral("error")), output.trimmed().right(300));
-        diagnostics_->addItem(item);
-    }
 }
 
 } // namespace lumora::editor

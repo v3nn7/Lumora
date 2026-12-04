@@ -303,6 +303,45 @@ TEST(GltfAnimation, AnimatorDrivesTheModelsEntities) {
     EXPECT_FALSE(sim.animation()->isPlaying(root));
 }
 
+TEST(GltfAnimation, LayersBoneMasksAndRootMotion) {
+    test::TempDir dir;
+    test::writeAnimatedGltf(dir.path() / "Content" / "Models" / "arm.gltf");
+    AssetLibrary assets(dir.path());
+    auto model = assets.model(dir.path() / "Content" / "Models" / "arm.gltf");
+    ASSERT_TRUE(model.has_value());
+    Scene scene("AnimLayers");
+    const entt::entity root = instantiateModel(scene, **model, "Content/Models/arm.gltf", "Robot");
+    entt::entity arm = entt::null;
+    for (auto [e, n] : scene.registry().view<NameComponent>().each()) {
+        if (n.name == "Arm") arm = e;
+    }
+    ASSERT_TRUE(arm != entt::null);
+
+    Simulation sim(scene);
+    sim.setProjectRoot(dir.path());
+    ASSERT_NE(sim.animation(), nullptr);
+
+    // Add an additive layer ("Lift") masked to "Arm" at weight 0.5 while base plays "Slide".
+    AnimationSystem::LayerConfig layer;
+    layer.name = "LiftLayer";
+    layer.clip = "Lift";
+    layer.weight = 0.5f;
+    layer.additive = true;
+    layer.boneMask = {"Arm"};
+    ASSERT_TRUE(sim.animation()->setLayer(root, layer));
+    sim.animation()->setRootMotion(root, true, "Arm", true);
+
+    for (int i = 0; i < 30; ++i) sim.step();  // 0.5 s
+    // Root motion moved the Robot entity along +X from Slide (from ~0 to ~1m), while Arm stays anchored in X.
+    EXPECT_GT(scene.registry().get<TransformComponent>(root).position.x, 0.8f);
+    EXPECT_NEAR(scene.registry().get<TransformComponent>(arm).position.x, 0.0f, 1e-4f) << "root XZ zeroed on bone";
+    // Additive Lift layer lifted Arm's Y as well.
+    EXPECT_GT(scene.registry().get<TransformComponent>(arm).position.y, 0.25f);
+    EXPECT_GT(sim.animation()->takeRootMotionDelta(root).x, 0.8f);
+    EXPECT_FLOAT_EQ(sim.animation()->takeRootMotionDelta(root).x, 0.0f) << "cleared after take";
+    EXPECT_TRUE(sim.animation()->removeLayer(root, "LiftLayer"));
+}
+
 TEST(GltfMaterials, SplitsAMeshPerMaterial) {
     // One glTF mesh, two primitives with different materials (a red and a blue triangle).
     test::TempDir dir;

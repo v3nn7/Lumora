@@ -146,3 +146,37 @@ TEST(Audio, MixerBusesScaleAndMuteTheirSounds) {
     EXPECT_FALSE(world->setBusVolume("Nope", 1.0f));
     EXPECT_FLOAT_EQ(world->busVolume("Nope"), -1.0f);
 }
+
+TEST(Audio, MusicStreamingUsesStreamFlagForMusicAndExplicitStream) {
+    test::TempDir project;
+    writeTone(project.path() / "Sounds" / "short.wav", 0.5f);
+    Scene scene("Streaming");
+    const entt::entity sfx = scene.createEntity("Sfx");
+    const entt::entity music = scene.createEntity("Music");
+    const entt::entity explicitStream = scene.createEntity("ExplicitStream");
+
+    auto s1 = source("Sounds/short.wav", true, false);
+    s1.bus = AudioBus::Sfx;
+    s1.stream = false;
+    scene.registry().emplace<AudioSourceComponent>(sfx, s1);
+
+    auto s2 = source("Sounds/short.wav", true, false);
+    s2.bus = AudioBus::Music;
+    s2.stream = false;
+    scene.registry().emplace<AudioSourceComponent>(music, s2);
+
+    auto s3 = source("Sounds/short.wav", true, false);
+    s3.bus = AudioBus::Ambience;
+    s3.stream = true;
+    scene.registry().emplace<AudioSourceComponent>(explicitStream, s3);
+
+    scene.updateWorldTransforms();
+    auto audio = AudioWorld::create(scene, {project.path(), false});
+    ASSERT_TRUE(audio.has_value()) << audio.error().message;
+    (*audio)->update();
+
+    EXPECT_FALSE((*audio)->isStreaming(sfx)) << "short SFX decodes to memory";
+    EXPECT_TRUE((*audio)->isStreaming(music)) << "Music bus streams from disk";
+    EXPECT_TRUE((*audio)->isStreaming(explicitStream)) << "explicit stream flag streams from disk";
+    EXPECT_GT((*audio)->mix(2400), 0.1f) << "streamed voices produce audio";
+}

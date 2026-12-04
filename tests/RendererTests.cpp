@@ -152,6 +152,7 @@ TEST_F(RendererTest, CaptureRejectsInvalidSize) {
 #include "GltfTestUtils.hpp"
 #include "TestUtils.hpp"
 #include "assets/AssetLibrary.hpp"
+#include "renderer/GpuParticles.hpp"
 #include "scene/Particles.hpp"
 #include "scene/ModelInstance.hpp"
 
@@ -1017,6 +1018,102 @@ TEST_F(RendererTest, ParticlesGlowBlendAndHideBehindGeometry) {
     EXPECT_GT(lit.r, 150) << "additive particles add up";
     EXPECT_GT(lit.r, lit.b + 60) << "in their colour";
     EXPECT_LT(luminance(hidden), 20.0f) << "behind the wall";
+}
+
+TEST_F(RendererTest, GpuComputeParticlesEmitSortCollideAndRender) {
+    // 1. Verify bitonic sort (far-to-near descending) and depth-collision bounce math.
+    {
+        std::vector<GpuSortEntry> entries = {
+            {2.0f, 0u}, {9.0f, 1u}, {-1e30f, 0xFFFFFFFFu}, {5.0f, 2u},
+            {1.0f, 3u}, {7.0f, 4u}, {-1e30f, 0xFFFFFFFFu}, {3.5f, 5u},
+        };
+        bitonicSortDescendingCpu(entries);
+        for (std::size_t i = 1; i < entries.size(); ++i) {
+            EXPECT_GE(entries[i - 1].depth, entries[i].depth);
+        }
+        EXPECT_EQ(entries[0].particleIndex, 1u);  // farthest (9.0) first
+        EXPECT_EQ(entries[6].particleIndex, 0xFFFFFFFFu);
+
+        GpuParticle p;
+        p.position = {0.0f, 0.05f, 0.0f};
+        p.velocity = {1.0f, -4.0f, 0.0f};
+        p.age = 0.0f;
+        p.life = 2.0f;
+        const glm::vec3 floorPos(0.0f, 0.0f, 0.0f);
+        const glm::vec3 floorNormal(0.0f, 1.0f, 0.0f);
+        simulateGpuParticleStepCpu(p, 1.0f, 0.0f, 0.5f, 0.05f, &floorPos, &floorNormal);
+        EXPECT_GT(p.velocity.y, 1.0f) << "velocity reflects upward off floor with restitution";
+        EXPECT_GT(p.position.y, 0.0f) << "pushed outside collision surface";
+    }
+
+    // 2. Real Vulkan compute simulation + GPU bitonic sort + DrawIndirect rendering test.
+    auto scene = std::make_unique<Scene>("GpuParticles");
+    scene->environment().ambientIntensity = 0.0f;
+    scene->environment().fogDensity = 0.0f;
+    scene->environment().skyZenithColor = glm::vec3(0.0f);
+    scene->environment().skyHorizonColor = glm::vec3(0.0f);
+    scene->environment().groundColor = glm::vec3(0.0f);
+
+    ParticleEmitterComponent gpuCloud;
+    gpuCloud.gpuSimulation = true;
+    gpuCloud.depthCollision = true;
+    gpuCloud.sortBackToFront = true;
+    gpuCloud.playing = true;
+    gpuCloud.burst = 256;
+    gpuCloud.rate = 60.0f;
+    gpuCloud.maxParticles = 256;
+    gpuCloud.speed = 0.0f;
+    gpuCloud.shape = ParticleShape::Sphere;
+    gpuCloud.shapeSize = 0.4f;
+    gpuCloud.lifetime = 100.0f;
+    gpuCloud.startSize = gpuCloud.endSize = 0.45f;
+    gpuCloud.startColor = gpuCloud.endColor = {0.15f, 0.85f, 1.0f};
+    gpuCloud.startAlpha = gpuCloud.endAlpha = 0.9f;
+    gpuCloud.intensity = 2.5f;
+    gpuCloud.blend = ParticleBlend::Alpha;
+
+    const auto leftEnt = scene->createEntity("GpuLeft");
+    scene->registry().emplace<ParticleEmitterComponent>(leftEnt, gpuCloud);
+    scene->registry().get<TransformComponent>(leftEnt).position = {-1.5f, 0.0f, 0.0f};
+
+    ParticleEmitterComponent gpuHidden = gpuCloud;
+    gpuHidden.blend = ParticleBlend::Additive;
+    gpuHidden.sortBackToFront = false;
+    const auto rightEnt = scene->createEntity("GpuRight");
+    scene->registry().emplace<ParticleEmitterComponent>(rightEnt, gpuHidden);
+    scene->registry().get<TransformComponent>(rightEnt).position = {1.5f, 0.0f, 0.0f};
+
+    const auto wall = scene->createEntity("Wall");
+    auto& mesh = scene->registry().emplace<MeshRendererComponent>(wall);
+    mesh.baseColor = glm::vec3(0.0f);
+    mesh.roughness = 1.0f;
+    auto& wt = scene->registry().get<TransformComponent>(wall);
+    wt.position = {1.5f, 0.0f, 1.2f};
+    wt.scale = {1.8f, 1.8f, 0.1f};
+    scene->updateWorldTransforms();
+
+    // CPU updateParticles skips GPU-simulated emitters.
+    updateParticles(*scene, 0.016f);
+    EXPECT_EQ(particleCount(*scene), 0u);
+
+    FlyCameraController cam;
+    cam.setPosition({0.0f, 0.0f, 5.0f});
+    cam.lookAt({0.0f, 0.0f, 0.0f});
+    const glm::uvec2 size(160, 80);
+    const CameraView view = cam.view(2.0f);
+    RenderSettings settings;
+    settings.bloom = false;
+    auto image = renderer_->capture(*scene, view, {size.x, size.y}, settings);
+    ASSERT_TRUE(image.has_value()) << image.error().message;
+    EXPECT_GE(renderer_->stats().scene.particles, 512u);
+
+    const glm::ivec2 leftPx = toPixel(view, glm::vec3(-1.5f, 0.0f, 0.0f), size);
+    const glm::ivec2 rightPx = toPixel(view, glm::vec3(1.5f, 0.0f, 0.0f), size);
+    const auto lit = pixel(*image, leftPx.x, leftPx.y);
+    const auto hidden = pixel(*image, rightPx.x, rightPx.y);
+    EXPECT_GT(lit.b, 120) << "GPU compute particles emitted, sorted, and rendered via DrawIndirect";
+    EXPECT_GT(lit.g, 100) << "cyan colour preserved";
+    EXPECT_LT(luminance(hidden), 20.0f) << "GPU particles depth-tested behind wall";
 }
 
 TEST_F(RendererTest, DebugShapesDrawOnTop) {

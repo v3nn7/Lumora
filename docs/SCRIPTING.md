@@ -1,26 +1,26 @@
 # Scripting
 
 A behaviour is the logic of one entity: what it does when play starts, every step, and when it
-touches something. Lumora runs behaviours written three ways. Pick the one that suits you; one
-scene can mix all three.
+touches something. Lumora runs behaviours written two ways. Pick the one that suits you; one
+scene can mix both.
 
-| | Visual scripts | Lua | C++ |
-|---|---|---|---|
-| For | everyone, no code | most gameplay code | engine-level work, heavy maths |
-| File | `*.lgraph` (anywhere in the project) | `*.lua` (usually `Scripts/`) | `Scripts/*.cpp` |
-| Behaviour field | `Content/Door.lgraph` | `Scripts/Player.lua` | `Player` (the class name) |
-| Needs | nothing | nothing | CMake and a C++ compiler |
-| Reload | on save, also while playing | on save, also while playing | after a rebuild, also while playing |
+| | Visual scripts | Luau |
+|---|---|---|
+| For | everyone, no code | high-performance gameplay code (Native CodeGen JIT) |
+| File | `*.lgraph` (anywhere in the project) | `*.luau` or `*.lua` (usually `Scripts/`) |
+| Behaviour field | `Content/Door.lgraph` | `Scripts/Player.luau` |
+| Needs | nothing | nothing (Luau VM + Native JIT built in) |
+| Reload | on save, also while playing | on save, also while playing |
+| Debugging | node breakpoints (<kbd>F9</kbd>), step node, live variables | line breakpoints (<kbd>F9</kbd>), step over/into/out, locals, `self`, call stack |
 
-All three reach the engine through the same API table (`lumora::script::EngineApi`), so they
+Both reach the engine through the same API table (`lumora::script::EngineApi`), so they
 can do the same things: move entities, use physics, read input, play sounds and animations,
 draw HUD and UI, save data, find paths, play timelines, switch scenes.
 
 To attach a script, drag its file from the Content Browser onto an object in the viewport or the
 Hierarchy. You can also add a **Script** component and type the file's project-relative path
 into **Behaviour**. **Parameters** (`speed=4, jump=6`) holds numbers the script reads. Lua reads
-them with `self:param("speed", 4)`, a graph with the *Script Parameter* node and C++ with
-`param("speed", 4)`.
+them with `self:param("speed", 4)` and a graph with the *Script Parameter* node.
 
 ## Visual scripts
 
@@ -50,9 +50,11 @@ them with `self:param("speed", 4)`, a graph with the *Script Parameter* node and
   right-click for its colour.
 - **Reroute points:** double-click a link to put a dot on it, then drag the dot to route the link
   around other nodes.
-- **Live view:** while the game plays, the nodes and links that run light up (fading over half a
-  second) and every output pin shows its last value. The panel follows the first entity running
-  the graph and names it in the toolbar.
+- **Live view & debugger:** while the game plays, the nodes and links that run light up (fading
+  over half a second) and every output pin shows its last value. The panel follows the first entity
+  running the graph and names it in the toolbar. Select a node and press <kbd>F9</kbd> (or
+  right-click → *Add/Remove Breakpoint*) to toggle a breakpoint. When hit during Play, execution
+  pauses on that node so you can inspect variables, **Step Node**, or **Continue**.
 - **Save** with <kbd>Ctrl+S</kbd>. A running game reloads the graph at once.
 
 Execution starts at event nodes: *On Start*, *On Update* (gives *delta time*), *On Collision*
@@ -75,10 +77,15 @@ disabled with a message in the Console. The rest of the game keeps running.
 
 The file is plain JSON (`version`, `variables`, `nodes`, `links`), so it diffs and merges well.
 
-## Lua
+## Luau
 
-*Content Browser → New → Lua Script…* writes a starter script and opens it in the **Code** panel
-(with Lua highlighting).
+Lumora uses **Luau** (with Native CodeGen JIT enabled automatically on x86-64 and ARM64) for text
+scripts. Both `.luau` (default for new scripts) and `.lua` files are supported, including optional
+type annotations (`dt: number`), compound assignments (`+=`, `-=`, `*=`), `continue`, string
+interpolation (`` `Coins: {self.coins}` ``), and native `vector` / `buffer` libraries.
+
+*Content Browser → New → Luau Script…* writes a starter script and opens it in the **Code** panel
+(with Luau highlighting and instant syntax checking).
 
 ```lua
 local Player = Behaviour:extend()
@@ -88,16 +95,16 @@ function Player:start()
     self.coins = 0
 end
 
-function Player:update(dt)
+function Player:update(dt: number)
     local move = vec3(self:axis("MoveX"), 0, -self:axis("MoveY"))
     self:move(move * self.speed)                 -- Character Controller
     if self:actionPressed("Jump") then self:jump(6) end
-    self:drawText("Coins: " .. self.coins, 20, 20, 28)
+    self:drawText(`Coins: {self.coins}`, 20, 20, 28)
 end
 
-function Player:onCollision(other)
+function Player:onCollision(other: number)
     if self:name(other) == "Coin" then
-        self.coins = self.coins + 1
+        self.coins += 1
         self:destroy(other)
         self:playSound()
     end
@@ -186,7 +193,7 @@ function Player:update(dt)
 end
 ```
 
-| | Lua / C++ | Visual nodes |
+| | Lua | Visual nodes |
 |---|---|---|
 | Start, end | `hostGame(port, password)`, `joinGame(address, password)`, `leaveGame()` | Host Game, Join Game, Leave Game |
 | State | `networkState()`, `isServer()` (offline or host), `isClient()`, `playerId()`, `players()`, `ping()`, `networkError()` | Network State |
@@ -197,7 +204,7 @@ end
 
 An RPC's target is `"all"` (default: every player, the caller too), `"host"`, `"others"` or
 `"owner"` (whoever owns the entity). RPCs arrive reliably and in order at the start of the next
-step; their data is a string (C++: any bytes, up to about 1 KB). Position updates are not
+step; their data is a string (up to about 1 KB). Position updates are not
 reliable: a lost one is replaced by the next.
 
 What the host does that others see: entities it spawns or clones (including their children),
@@ -207,24 +214,46 @@ scripts, so keep the game's rules on the host (`if self:isServer()`) and send th
 RPCs or shared values. Dynamic bodies are simulated by their owner; elsewhere they move as
 kinematic bodies that still push what they touch.
 
-## C++ (advanced)
+## Script debugger
 
-C++ behaviours are classes in `Scripts/*.cpp`, compiled by the editor into a game library. See
-*Gameplay scripts (C++)* in the [guide](GUIDE.md). The API is `sdk/include/lumora/Script.hpp`.
+Both Lua scripts and visual scripts support live debugging while playing in the editor:
 
-## Animator controllers (.lanim)
+- **Lua (`Code` panel):** click the line-number gutter or press <kbd>F9</kbd> to set a red
+  breakpoint dot. When execution hits the line during Play, the editor pauses on the highlighted
+  line and opens the **Variables** (`Locals` and `self` fields) and **Call Stack** tabs. Use the
+  debug toolbar to **Continue**, **Step Over**, **Step Into**, or **Step Out** (or press **Stop**
+  to exit Play cleanly). Double-clicking a call-stack frame jumps directly to that file and line.
+- **Visual Scripts (`Visual Script` panel):** select any node and press <kbd>F9</kbd> (or
+  right-click → *Add/Remove Breakpoint*). When execution reaches that node, the graph pauses with
+  a golden highlight, displays live variable values in the debug bar, and lets you **Step Node**
+  or **Continue**.
+
+## Live UI hot-reload (`.lui`)
+
+Saving a `.lui` document in the **UI Editor** (or editing it externally on disk) automatically
+reloads any open screen instance in a running Play session while keeping its open state.
+
+## Animator controllers (`.lanim`)
 
 An Animator can pick its clip with a state machine instead of scripts calling `playAnimation`.
 *Content Browser → New → Animator Controller…* writes an example (Idle, Run and Jump). Choose it
 as the Animator's **Controller**.
 
 - **parameters** are numbers (`float`), booleans (`bool`) and one-shot `trigger`s. Scripts set
-  them with `setAnimFloat("speed", v)`, `setAnimBool`, `setAnimTrigger("jump")`, or the same
-  calls in Lua.
-- **states** name a clip, whether it loops and its speed.
+  them with `setAnimFloat("speed", v)`, `setAnimBool`, `setAnimTrigger("jump")`.
+- **states** name a clip (or a **blendTree**), whether it loops and its speed.
+- **blendTree** (optional per state): supports `"type": "1d"` (interpolates between child clips by
+  `threshold` using a float `parameter`) and `"type": "2d"` (inverse-distance-squared weighting
+  over `parameter` + `parameterY` with `[x, y]` positions per child).
+- **layers** (optional array): extra animation layers with `clip`, `weight`, `mode` (`"override"`
+  or `"additive"`), `loop`, `speed`, and `boneMask` (array of bone/node names or prefixes whose
+  subtrees are affected).
 - **transitions** go from a state (or `"*"`, any state) to another one when all their
   conditions hold (`>`, `<`, `>=`, `<=`, `==`, `!=`, `true`, `false`, `trigger`). The animator
   then crossfades over `duration` seconds. `exitTime` (0..1) waits until the clip has played that
   far. A trigger is used up by the transition it fires.
+- **Root motion:** `AnimationSystem::setRootMotion(entity, true, rootBoneName)` extracts
+  per-frame horizontal translation from the animated root bone, anchors the bone in-place, and
+  moves the entity's Transform automatically.
 
 `animState()` returns the current state's name.

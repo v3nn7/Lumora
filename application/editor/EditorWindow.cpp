@@ -5,7 +5,6 @@
 #include "common/Preferences.hpp"
 #include "common/ProjectUi.hpp"
 #include "common/GameExporter.hpp"
-#include "common/ScriptBuilder.hpp"
 #include "common/Snapshot.hpp"
 #include "common/Theme.hpp"
 #include "common/VulkanViewport.hpp"
@@ -14,7 +13,9 @@
 #include "editor/ConsolePanel.hpp"
 #include "editor/TimelinePanel.hpp"
 #include "editor/GraphEditorPanel.hpp"
+#include "editor/LandscapeEditorPanel.hpp"
 #include "editor/UiEditorPanel.hpp"
+#include "runtime/LuaScript.hpp"
 #include "runtime/VisualScript.hpp"
 #include "editor/CodeEditorPanel.hpp"
 #include "editor/ContentBrowserPanel.hpp"
@@ -77,6 +78,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QEventLoop>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QImage>
@@ -102,29 +104,7 @@ namespace {
 
 bool isScriptFile(const QString& file) {
     const QString suffix = QFileInfo(file).suffix().toLower();
-    return suffix == QLatin1String("cpp") || suffix == QLatin1String("cc") || suffix == QLatin1String("cxx") ||
-           suffix == QLatin1String("hpp") || suffix == QLatin1String("h") || suffix == QLatin1String("lua") ||
-           suffix == QLatin1String("lgraph");
-}
-
-/// Lua scripts and visual scripts run from their file: the behaviour is the file's path.
-bool isFileBehaviour(const QString& file) {
-    const QString suffix = QFileInfo(file).suffix().toLower();
-    return suffix == QLatin1String("lua") || suffix == QLatin1String("lgraph");
-}
-
-/// Classes a script file registers with LUMORA_BEHAVIOUR(Name), in order (comments skipped).
-QStringList behavioursIn(const QString& file) {
-    QFile f(file);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
-    QString text = QString::fromUtf8(f.readAll());
-    static const QRegularExpression comments(QStringLiteral(R"(//[^\n]*|/\*.*?\*/)"),
-                                             QRegularExpression::DotMatchesEverythingOption);
-    text.remove(comments);
-    static const QRegularExpression macro(QStringLiteral(R"(\bLUMORA_BEHAVIOUR\s*\(\s*([A-Za-z_]\w*)\s*\))"));
-    QStringList names;
-    for (auto it = macro.globalMatch(text); it.hasNext();) names << it.next().captured(1);
-    return names;
+    return suffix == QLatin1String("luau") || suffix == QLatin1String("lua") || suffix == QLatin1String("lgraph");
 }
 
 /// Compact dock title bar: panel icon + title, main-area/float/close buttons on the right.
@@ -186,6 +166,7 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     : QMainWindow(parent), app_(app), project_(std::move(project)), assets_(project_.rootDir()),
       client_(std::make_unique<EditorViewportClient>(ctx_)) {
     client_->assets = &assets_;
+    client_->projectRoot = project_.rootDir();
     setWindowIcon(app::theme::icon(QStringLiteral("logo")));
     setDockOptions(QMainWindow::AllowTabbedDocks | QMainWindow::AllowNestedDocks | QMainWindow::AnimatedDocks);
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
@@ -193,9 +174,14 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     resize(1600, 960);
 
     client_->onSimulate = [this](float dt) {
-        if (simulation_ && !paused_) {
+        if (simulation_ && !paused_ && !debugPaused_) {
             const std::uint64_t loads = simulation_->sceneLoads();
             simulation_->advance(dt);
+            if (debugStopRequested_) {
+                debugStopRequested_ = false;
+                QTimer::singleShot(0, this, &EditorWindow::stop);
+                return;
+            }
             if (simulation_->sceneLoads() != loads) {
                 // A script switched scenes: the hierarchy and inspector show the new one.
                 ctx_.setScene(playScene_.get(), true);
@@ -254,7 +240,6 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     buildStatusBar();
     defaultLayout_ = saveState();
     restoreLayout();
-    setUpScripts();
 
     connect(&ctx_, &EditorContext::dirtyChanged, this, &EditorWindow::updateTitle);
 
@@ -371,16 +356,15 @@ void EditorWindow::buildActions() {
     vsync_->setCheckable(true);
     vsync_->setChecked(app_.options().vsync.value_or(true));
     resetLayout_ = make(tr("Reset Layout"), QString());
-    newBehaviour_ = make(tr("New Behaviour…"), QStringLiteral("plus"));
-    buildScripts_ = make(tr("Build Scripts"), QString(), QKeySequence(Qt::CTRL | Qt::Key_B));
+    newLuaScript_ = make(tr("New Luau Script…"), QStringLiteral("code"));
+    newVisualScript_ = make(tr("New Visual Script…"), QStringLiteral("hierarchy"));
     openScripts_ = make(tr("Open Scripts Folder"), QStringLiteral("folder"));
-    connect(newBehaviour_, &QAction::triggered, this, &EditorWindow::newBehaviour);
-    connect(buildScripts_, &QAction::triggered, this, [this] {
-        if (scripts_) scripts_->build();
-    });
+    connect(newLuaScript_, &QAction::triggered, this, &EditorWindow::newLuaScript);
+    connect(newVisualScript_, &QAction::triggered, this, &EditorWindow::newVisualScript);
     connect(openScripts_, &QAction::triggered, this, [this] {
-        QDir().mkpath(scripts_->scriptsDir());
-        QDesktopServices::openUrl(QUrl::fromLocalFile(scripts_->scriptsDir()));
+        const QString scriptsDir = app::toQString(project_.rootDir() / "Scripts");
+        QDir().mkpath(scriptsDir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(scriptsDir));
     });
     // Gizmo tools. 1/2/3 are handled while the viewport has the keyboard (handleShortcut), so
     // they never collide with typing; WASDQE fly the camera.
@@ -529,15 +513,37 @@ void EditorWindow::buildDocks() {
         return std::nullopt;
     };
     uiEditor_ = new UiEditorPanel(app::toQString(project_.rootDir()), pickAsset);
+    connect(uiEditor_, &UiEditorPanel::saved, this, [this](const QString& file) {
+        if (simulation_ && simulation_->reloadUi(app::toPath(file))) {
+            statusBar()->showMessage(tr("Reloaded UI: %1").arg(QFileInfo(file).fileName()), 3000);
+        }
+    });
     uiEditorDock_ = makeDock(this, tr("UI Editor"), QStringLiteral("dock.uiEditor"), QStringLiteral("ui"), uiEditor_);
-    inspector_ = new InspectorPanel(ctx_, [this](QWidget* parent, const FieldDesc& field) {
+    inspector_ = new InspectorPanel(ctx_, [this](QWidget* parent, const FieldDesc& field) -> std::optional<std::string> {
+                     if (field.id == "behaviour") {
+                         const QString scriptsDir = app::toQString(project_.rootDir() / "Scripts");
+                         const QString startDir = QFileInfo::exists(scriptsDir) ? scriptsDir : app::toQString(project_.rootDir());
+                         const QString file = QFileDialog::getOpenFileName(
+                             parent, tr("Choose Script"), startDir, tr("Scripts (*.luau *.lua *.lgraph)"));
+                         if (file.isEmpty()) return std::nullopt;
+                         std::string relative = project_.relativePath(std::filesystem::absolute(app::toPath(file)));
+                         std::ranges::replace(relative, '\\', '/');
+                         if (relative.starts_with("..")) {
+                             QMessageBox::warning(parent, tr("Choose Script"), tr("Choose a script inside the project folder."));
+                             return std::nullopt;
+                         }
+                         return relative;
+                     }
                      if (field.id == "skyHdr") return pickHdrAsset(parent);
                      if (field.id == "audioClip") return pickAudioAsset(parent);
                      if (field.id == "material") return pickMaterialAsset(parent);
                      if (field.id == "timeline") return pickContentFile(parent, tr("Choose Timeline"), tr("Timelines (*.ltimeline)"));
                      if (field.id == "controller")
                          return pickContentFile(parent, tr("Choose Animator Controller"), tr("Animator Controllers (*.lanim)"));
-                     const bool image = field.id.ends_with("Texture") || field.id == "texture" || field.id == "heightmap";
+                     if (field.id == "paintedFile")
+                         return pickContentFile(parent, tr("Choose Painted Foliage"), tr("Painted Foliage (*.lfoliage)"));
+                     const bool image = field.id.ends_with("Texture") || field.id == "texture" || field.id == "heightmap" ||
+                                        field.id == "splatmap";
                      return image ? pickTextureAsset(parent) : pickMeshAsset(parent);
                  });
     inspector_->setProject(&assets_, app::toQString(project_.rootDir()));
@@ -561,9 +567,24 @@ void EditorWindow::buildDocks() {
         return &profilerStats_;
     });
     auto* profilerDock = makeDock(this, tr("Profiler"), QStringLiteral("dock.profiler"), QStringLiteral("chart"), profiler_);
+    landscape_ = new LandscapeEditorPanel(ctx_, project_.rootDir());
+    landscapeDock_ = makeDock(this, tr("Landscape"), QStringLiteral("dock.landscape"), QStringLiteral("grid"), landscape_);
+    client_->landscape = landscape_;
+    connect(landscape_, &LandscapeEditorPanel::textureFileChanged, this, [this](const QString& absPath) {
+        const std::filesystem::path file = app::toPath(absPath);
+        render::Renderer* frames = app_.renderer();
+        std::unique_lock<std::recursive_mutex> held;
+        if (frames != nullptr) held = frames->lock();
+        assets_.invalidateFile(file);
+        if (frames != nullptr) frames->invalidateAssetFile(file);
+    });
+    connect(landscape_, &LandscapeEditorPanel::statusMessage, this,
+            [this](const QString& text) { statusBar()->showMessage(text, 3500); });
 
     addDockWidget(Qt::LeftDockWidgetArea, hierarchy);
     addDockWidget(Qt::RightDockWidgetArea, inspector);
+    addDockWidget(Qt::RightDockWidgetArea, landscapeDock_);
+    tabifyDockWidget(inspector, landscapeDock_);
     addDockWidget(Qt::RightDockWidgetArea, profilerDock);
     tabifyDockWidget(inspector, profilerDock);
     inspector->raise();
@@ -643,17 +664,29 @@ void EditorWindow::buildDocks() {
         if (uiEditor_->open(path)) revealDock(uiEditorDock_);
     });
     connect(inspector_, &InspectorPanel::openMaterialGraphRequested, this, openMaterialGraph);
+    connect(inspector_, &InspectorPanel::openScriptRequested, this, [this](const QString& path) {
+        if (!QFileInfo::exists(path)) {
+            statusBar()->showMessage(tr("Script file not found: %1").arg(QFileInfo(path).fileName()), 5000);
+            return;
+        }
+        if (path.endsWith(QLatin1String(".lgraph"), Qt::CaseInsensitive)) {
+            if (graph_->isDirty() && QMessageBox::question(this, tr("Visual Script"),
+                                                           tr("Save the changes to %1?").arg(QFileInfo(graph_->file()).fileName())) ==
+                                         QMessageBox::Yes) {
+                graph_->save();
+            }
+            if (graph_->open(path)) revealDock(graphDock_);
+        } else {
+            openCode(path);
+        }
+    });
     connect(content, &ContentBrowserPanel::assetSelected, inspector_, &InspectorPanel::showAsset);
     connect(content, &ContentBrowserPanel::applyMaterialRequested, this, [this](const QString& path) {
         if (!assignMaterial(ctx_.selectedUuid(), path)) statusBar()->showMessage(tr("Select an object first"), 4000);
     });
-    connect(content, &ContentBrowserPanel::newBehaviourRequested, this, &EditorWindow::newBehaviour);
     connect(content, &ContentBrowserPanel::newSceneRequested, this, &EditorWindow::createSceneFile);
     connect(content, &ContentBrowserPanel::prefabFromSelectionRequested, this,
             [this](const QString& folder) { saveSelectionAsPrefab(folder); });
-    connect(code_, &CodeEditorPanel::buildRequested, this, [this] {
-        if (scripts_) scripts_->build();
-    });
     connect(viewport_, &app::VulkanViewport::frameRendered, this,
             [this] { profiler_->onFrame(viewport_->frameIntervalMs()); });
 }
@@ -762,7 +795,7 @@ void EditorWindow::buildMenus() {
                         &EditorWindow::bakeReflectionProbes);
 
     QMenu* scriptsMenu = menuBar()->addMenu(tr("&Scripts"));
-    scriptsMenu->addActions({newBehaviour_, buildScripts_});
+    scriptsMenu->addActions({newLuaScript_, newVisualScript_});
     scriptsMenu->addSeparator();
     scriptsMenu->addAction(openScripts_);
 
@@ -1016,9 +1049,9 @@ void EditorWindow::importModels(const QStringList& files, const QString& targetD
             addModelToScene(app::toQString(*imported));
             continue;
         }
-        // Scripts belong in Scripts/ (only those are compiled).
+        // Luau and visual scripts belong in Scripts/ by default.
         const std::string ext = source.extension().string();
-        const bool script = ext == ".cpp" || ext == ".hpp" || ext == ".h";
+        const bool script = ext == ".luau" || ext == ".lua" || ext == ".lgraph";
         const bool inScripts = targetInProject && project_.relativePath(target).starts_with("Scripts");
         auto copied = importFile(source, script && !inScripts ? project_.rootDir() / "Scripts" : destination("Textures"));
         if (!copied) {
@@ -1370,8 +1403,18 @@ QuickOpenDialog* EditorWindow::showQuickOpen() {
         if (suffix == QLatin1String("lscene")) {
             kind = tr("Scene");
             open = [this, path] { openScene(path); };
-        } else if (suffix == QLatin1String("cpp") || suffix == QLatin1String("hpp") || suffix == QLatin1String("h") ||
-                   suffix == QLatin1String("json") || suffix == QLatin1String("md") || suffix == QLatin1String("txt")) {
+        } else if (suffix == QLatin1String("lgraph")) {
+            kind = tr("Visual Script");
+            open = [this, path] {
+                if (graph_->open(path)) revealDock(graphDock_);
+            };
+        } else if (suffix == QLatin1String("lui")) {
+            kind = tr("UI Document");
+            open = [this, path] {
+                if (uiEditor_->open(path)) revealDock(uiEditorDock_);
+            };
+        } else if (suffix == QLatin1String("lua") || suffix == QLatin1String("json") || suffix == QLatin1String("md") ||
+                   suffix == QLatin1String("txt") || suffix == QLatin1String("lanim")) {
             open = [this, path] { openCode(path); };
         }
         items.push_back({relative, kind, QIcon(), std::move(open)});
@@ -1430,46 +1473,27 @@ bool EditorWindow::attachScript(Uuid id, const QString& scriptPath) {
     Scene* scene = ctx_.scene();
     const entt::entity target = scene != nullptr ? scene->findByUuid(id) : entt::entity{entt::null};
     if (target == entt::null) return false;
-    if (isFileBehaviour(scriptPath)) {
-        const std::filesystem::path absolute = std::filesystem::absolute(app::toPath(scriptPath));
-        std::string relative = project_.relativePath(absolute);
-        std::ranges::replace(relative, '\\', '/');
-        if (relative.starts_with("..")) {
-            statusBar()->showMessage(tr("%1 is not inside the project").arg(QFileInfo(scriptPath).fileName()), 6000);
-            return false;
-        }
-        ctx_.edit(tr("Attach Script"), [&](Scene& s) {
-            const entt::entity e = s.findByUuid(id);
-            if (e == entt::null) return;
-            auto& script = s.registry().get_or_emplace<ScriptComponent>(e);
-            if (script.behaviour != relative) script.parameters.clear();
-            script.behaviour = relative;
-        });
-        statusBar()->showMessage(tr("%1 now runs %2").arg(QString::fromStdString(scene->nameOf(target)), QString::fromStdString(relative)), 4000);
-        return true;
-    }
-    const QStringList behaviours = behavioursIn(scriptPath);
-    if (behaviours.isEmpty()) {
-        statusBar()->showMessage(tr("%1 registers no behaviour (LUMORA_BEHAVIOUR)").arg(QFileInfo(scriptPath).fileName()), 6000);
+    if (!isScriptFile(scriptPath)) {
+        statusBar()->showMessage(tr("%1 is not a Luau (.luau/.lua) or Visual Script (.lgraph) file").arg(QFileInfo(scriptPath).fileName()), 6000);
         return false;
     }
-    // The class named like the file, else the first one it registers.
-    const QString stem = QFileInfo(scriptPath).completeBaseName();
-    const std::string behaviour = (behaviours.contains(stem) ? stem : behaviours.front()).toStdString();
+    const std::filesystem::path absolute = std::filesystem::absolute(app::toPath(scriptPath));
+    std::string relative = project_.relativePath(absolute);
+    std::ranges::replace(relative, '\\', '/');
+    if (relative.starts_with("..")) {
+        statusBar()->showMessage(tr("%1 is not inside the project").arg(QFileInfo(scriptPath).fileName()), 6000);
+        return false;
+    }
     const auto* existing = scene->registry().try_get<ScriptComponent>(target);
-    if (existing != nullptr && existing->behaviour == behaviour) return true;
+    if (existing != nullptr && existing->behaviour == relative) return true;
     ctx_.edit(tr("Attach Script"), [&](Scene& s) {
         const entt::entity e = s.findByUuid(id);
         if (e == entt::null) return;
         auto& script = s.registry().get_or_emplace<ScriptComponent>(e);
-        if (script.behaviour != behaviour) script.parameters.clear();  // another class's parameters
-        script.behaviour = behaviour;
+        if (script.behaviour != relative) script.parameters.clear();
+        script.behaviour = relative;
     });
-    if (gameModule_ != nullptr && std::ranges::find(gameModule_->behaviours(), behaviour) == gameModule_->behaviours().end()) {
-        statusBar()->showMessage(tr("%1 is attached; build the scripts (Ctrl+B) to run it").arg(QString::fromStdString(behaviour)), 6000);
-    } else {
-        statusBar()->showMessage(tr("%1 now runs %2").arg(QString::fromStdString(scene->nameOf(target)), QString::fromStdString(behaviour)), 4000);
-    }
+    statusBar()->showMessage(tr("%1 now runs %2").arg(QString::fromStdString(scene->nameOf(target)), QString::fromStdString(relative)), 4000);
     return true;
 }
 
@@ -1689,6 +1713,11 @@ void EditorWindow::updateTitle() {
 // ---- Play mode ------------------------------------------------------------------------------
 
 void EditorWindow::play() {
+    if (debugPaused_ && debugLoop_ != nullptr) {
+        // Pressing Play / F5 while paused at a breakpoint continues execution.
+        debugLoop_->exit(0);
+        return;
+    }
     timeline_->setPreview(false);  // play from the scene as edited
     showScene();  // playing happens in the viewport
     if (simulation_) {
@@ -1702,8 +1731,62 @@ void EditorWindow::play() {
         return;
     }
     // Visual scripts report what runs, for the Visual Script panel's live view.
+    if (landscape_ != nullptr) landscape_->endStroke();
     visual::trace::clear();
     visual::trace::setEnabled(true);
+    debugStopRequested_ = false;
+    lua_debug::reset();
+    visual::debug::reset();
+    lua_debug::setHandler([this](const lua_debug::PauseState& state) -> lua_debug::Action {
+        if (debugStopRequested_) return lua_debug::Action::Stop;
+        debugPaused_ = true;
+        code_->setDebugPaused(state);
+        revealDock(codeDock_);
+        updatePlayState();
+        statusBar()->showMessage(tr("Debugger paused at %1:%2").arg(QFileInfo(QString::fromStdString(state.file)).fileName()).arg(state.line));
+        QEventLoop loop;
+        debugLoop_ = &loop;
+        auto chosen = lua_debug::Action::Continue;
+        auto conn = connect(code_, &CodeEditorPanel::debugActionRequested, &loop, [&](lua_debug::Action a) {
+            chosen = a;
+            loop.exit(1);
+        });
+        const int rc = loop.exec();
+        disconnect(conn);
+        debugLoop_ = nullptr;
+        debugPaused_ = false;
+        code_->clearDebugPaused();
+        updatePlayState();
+        if (debugStopRequested_) return lua_debug::Action::Stop;
+        return rc == 1 ? chosen : lua_debug::Action::Continue;
+    });
+    visual::debug::setHandler([this](const visual::debug::PauseState& state) -> visual::debug::Action {
+        if (debugStopRequested_) return visual::debug::Action::Stop;
+        debugPaused_ = true;
+        const QString file = QString::fromStdString(state.graphKey);
+        if (QFileInfo::exists(file) && QFileInfo(graph_->file()).absoluteFilePath() != QFileInfo(file).absoluteFilePath()) {
+            graph_->open(file);
+        }
+        graph_->setDebugPaused(state);
+        revealDock(graphDock_);
+        updatePlayState();
+        statusBar()->showMessage(tr("Visual Script paused at %1").arg(QString::fromStdString(state.nodeTitle)));
+        QEventLoop loop;
+        debugLoop_ = &loop;
+        auto chosen = visual::debug::Action::Continue;
+        auto conn = connect(graph_, &GraphEditorPanel::debugActionRequested, &loop, [&](visual::debug::Action a) {
+            chosen = a;
+            loop.exit(1);
+        });
+        const int rc = loop.exec();
+        disconnect(conn);
+        debugLoop_ = nullptr;
+        debugPaused_ = false;
+        graph_->clearDebugPaused();
+        updatePlayState();
+        if (debugStopRequested_) return visual::debug::Action::Stop;
+        return rc == 1 ? chosen : visual::debug::Action::Continue;
+    });
     playScene_ = std::move(*copy);
     simulation_ = std::make_unique<Simulation>(*playScene_);
     simulation_->setProjectRoot(project_.rootDir());
@@ -1716,7 +1799,7 @@ void EditorWindow::play() {
             log::warn("Editor", "{} - playing without sound", audio.error().message);
         }
     }
-    simulation_->setScripts(gameModule_, &viewport_->input());  // C++ library (if any), Lua and graphs
+    simulation_->setScripts(&viewport_->input());  // Lua and visual scripts
     client_->hud = &simulation_->hud();
     client_->debug = &simulation_->debugDraw();
     paused_ = false;
@@ -1734,6 +1817,16 @@ void EditorWindow::togglePause() {
 
 void EditorWindow::stop() {
     if (!simulation_) return;
+    if (debugPaused_ && debugLoop_ != nullptr) {
+        // Exit the nested debugger loop first; onSimulate will invoke stop() once the step unwinds.
+        debugStopRequested_ = true;
+        debugLoop_->exit(0);
+        return;
+    }
+    lua_debug::setHandler({});
+    visual::debug::setHandler({});
+    code_->clearDebugPaused();
+    graph_->clearDebugPaused();
     log::info("Editor", "play mode stopped after {:.2f} s simulated", simulation_->simulatedSeconds());
     client_->hud = nullptr;
     client_->debug = nullptr;
@@ -1743,18 +1836,21 @@ void EditorWindow::stop() {
     ctx_.setScene(editScene_.get(), false);
     playScene_.reset();
     paused_ = false;
+    debugPaused_ = false;
+    debugStopRequested_ = false;
     updatePlayState();
 }
 
 void EditorWindow::updatePlayState() {
     const bool playing = simulation_ != nullptr;
-    play_->setEnabled(!playing || paused_);
-    pause_->setEnabled(playing);
+    const bool effectivelyPaused = paused_ || debugPaused_;
+    play_->setEnabled(!playing || effectivelyPaused);
+    pause_->setEnabled(playing && !debugPaused_);
     pause_->setText(paused_ ? tr("Resume") : tr("Pause"));
     stop_->setEnabled(playing);
-    const char* border = !playing ? "#121316" : (paused_ ? "#e8b84a" : "#5fcf8a");
-    const char* chipText = !playing ? "EDITING" : (paused_ ? "PAUSED" : "PLAYING");
-    const char* chipColor = !playing ? "#7c8494" : (paused_ ? "#e8b84a" : "#5fcf8a");
+    const char* border = !playing ? "#121316" : (effectivelyPaused ? "#e8b84a" : "#5fcf8a");
+    const char* chipText = !playing ? "EDITING" : (debugPaused_ ? "DEBUG" : (paused_ ? "PAUSED" : "PLAYING"));
+    const char* chipColor = !playing ? "#7c8494" : (effectivelyPaused ? "#e8b84a" : "#5fcf8a");
     modeChip_->setText(QString::fromLatin1(chipText));
     modeChip_->setStyleSheet(QStringLiteral("color: %1; font-weight: 700; font-size: 8pt; letter-spacing: 1.2px;"
                                             "border: 1px solid %1; border-radius: 9px; padding: 2px 9px;")
@@ -2017,65 +2113,44 @@ void EditorWindow::updateRemoteMarkers() {
 
 // ---- Gameplay scripts ------------------------------------------------------------------------
 
-void EditorWindow::setUpScripts() {
-    scripts_ = std::make_unique<app::ScriptBuilder>(app::toQString(project_.rootDir()), this);
-    connect(scripts_.get(), &app::ScriptBuilder::buildStarted, this, [this] {
-        statusBar()->showMessage(tr("Building scripts…"));
-        code_->setBuilding();
-    });
-    connect(scripts_.get(), &app::ScriptBuilder::buildFinished, code_, &CodeEditorPanel::setBuildResult);
-    connect(scripts_.get(), &app::ScriptBuilder::buildFinished, this, &EditorWindow::onScriptsBuilt);
-    scripts_->setWatching(true);  // saving a script rebuilds and reloads the game
-    if (!scripts_->hasScripts()) return;
-    // Load the last build right away; rebuild in the background in case scripts changed since.
-    if (QFileInfo::exists(scripts_->libraryPath())) {
-        auto module = ScriptModule::load(app::toPath(scripts_->libraryPath()), app::toPath(scripts_->loadDir()));
-        if (module) {
-            gameModule_ = std::move(*module);
-        } else {
-            log::warn("Script", "{}", module.error().message);
-        }
-    }
-    scripts_->build();
-}
-
-void EditorWindow::onScriptsBuilt(bool ok, const QString& output) {
-    if (!ok) {
-        statusBar()->showMessage(tr("Script build failed - see the Console"), 8000);
-        const QString summary = output.trimmed().right(1500);
-        log::error("Script", "build failed:\n{}", summary.toStdString());
-        return;
-    }
-    auto module = ScriptModule::load(app::toPath(scripts_->libraryPath()), app::toPath(scripts_->loadDir()));
-    if (!module) {
-        statusBar()->showMessage(tr("Scripts built but could not be loaded - see the Console"), 8000);
-        log::error("Script", "{}", module.error().message);
-        return;
-    }
-    gameModule_ = std::move(*module);
-    if (simulation_) {
-        simulation_->setScripts(gameModule_, &viewport_->input());  // hot reload while playing
-        statusBar()->showMessage(tr("Scripts reloaded (%1 behaviours running)").arg(simulation_->scriptInstances()), 4000);
-    } else {
-        statusBar()->showMessage(tr("Scripts built: %1 behaviours").arg(gameModule_->behaviours().size()), 4000);
-    }
-}
-
-void EditorWindow::newBehaviour() {
+void EditorWindow::newLuaScript() {
     bool accepted = false;
-    const QString name = QInputDialog::getText(this, tr("New Behaviour"), tr("Class name (C++ identifier):"),
-                                               QLineEdit::Normal, QStringLiteral("MyBehaviour"), &accepted)
+    const QString name = QInputDialog::getText(this, tr("New Luau Script"), tr("Script name:"),
+                                               QLineEdit::Normal, QStringLiteral("Player"), &accepted)
                              .trimmed();
     if (!accepted || name.isEmpty()) return;
-    QString error;
-    if (!scripts_->createBehaviour(name, &error)) {
-        QMessageBox::warning(this, tr("New Behaviour"), error);
+    const QString scriptsDir = app::toQString(project_.rootDir() / "Scripts");
+    QDir().mkpath(scriptsDir);
+    const QString previous = content_->currentFolder();
+    content_->navigate(scriptsDir);
+    const QString file = content_->createLuaScript(name);
+    if (file.isEmpty()) {
+        content_->navigate(previous);
+        QMessageBox::warning(this, tr("New Luau Script"), tr("Could not create %1 (does it exist already?).").arg(name));
         return;
     }
-    const QString file = QDir(scripts_->scriptsDir()).filePath(name + QStringLiteral(".cpp"));
     log::info("Script", "created {}", file.toStdString());
     openCode(file);
-    scripts_->build();
+}
+
+void EditorWindow::newVisualScript() {
+    bool accepted = false;
+    const QString name = QInputDialog::getText(this, tr("New Visual Script"), tr("Script name:"),
+                                               QLineEdit::Normal, QStringLiteral("Logic"), &accepted)
+                             .trimmed();
+    if (!accepted || name.isEmpty()) return;
+    const QString scriptsDir = app::toQString(project_.rootDir() / "Scripts");
+    QDir().mkpath(scriptsDir);
+    const QString previous = content_->currentFolder();
+    content_->navigate(scriptsDir);
+    const QString file = content_->createVisualScript(name);
+    if (file.isEmpty()) {
+        content_->navigate(previous);
+        QMessageBox::warning(this, tr("New Visual Script"), tr("Could not create %1 (does it exist already?).").arg(name));
+        return;
+    }
+    log::info("Script", "created {}", file.toStdString());
+    if (graph_->open(file)) revealDock(graphDock_);
 }
 
 void EditorWindow::exportGameDialog() {
@@ -2129,10 +2204,6 @@ void EditorWindow::exportGameDialog() {
     const QString folder = folderEdit->text().trimmed();
     if (target.empty()) return;
 
-    if (target == app::hostPlatform() && scripts_ && scripts_->hasScripts() && !QFileInfo::exists(scripts_->libraryPath())) {
-        QMessageBox::warning(this, tr("Export Game"), tr("Build the scripts first (Scripts > Build Scripts)."));
-        return;
-    }
     std::vector<std::string> warnings;
     app::GameExport request{project_.rootDir(), project_.name(), app::toPath(folder), {}, target, &warnings};
     for (const app::ExportTarget& t : targets) {

@@ -137,6 +137,9 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
         if (gpuMesh == nullptr) continue;
         LandscapeEntry& entry = landscapeEntry(e, 1);
         entry.look.baseColor = terrain.grassColor;
+        entry.look.emissive = terrain.sandColor;
+        entry.look.emissiveStrength = 1.0f;
+        entry.look.emissiveTexture = terrain.splatmap;
         entry.look.roughness = 0.92f;
         entry.look.baseColorTexture = terrain.texture;
         auto channel = [](float c) { return static_cast<std::uint32_t>(std::lround(std::sqrt(std::clamp(c, 0.0f, 1.0f)) * 255.0f)); };
@@ -147,7 +150,7 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
     for (auto [e, foliage] : reg.view<FoliageComponent>().each()) {
         LandscapeEntry& entry = landscapeEntry(e, 2);
         const std::uint64_t key = foliageKey(scene, e, projectRoot);
-        if (entry.key != key || entry.worlds.empty() != (foliage.count == 0)) {
+        if (entry.key != key || (entry.worlds.empty() && (foliage.count > 0 || !foliage.paintedFile.empty()))) {
             entry.key = key;
             entry.worlds = foliageInstances(scene, e, projectRoot);
         }
@@ -364,6 +367,11 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
             obj.attenuation = surface->attenuation;
             transmissive = surface->transmissive;
             transparent = transparent || transmissive;
+        }
+        if (candidates[i].pattern == 3.0f) {
+            if (const auto* terrain = reg.try_get<TerrainComponent>(candidates[i].entity)) {
+                obj.sheen = glm::vec4(terrain->snowColor, 0.0f);
+            }
         }
         if (lmat != nullptr && lmat->program) {
             // A material graph: its programs, and the bindless indices of its textures.

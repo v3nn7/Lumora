@@ -140,6 +140,10 @@ struct ParticleEmitterComponent {
     float intensity = 1.0f;       // brightness (> 1 glows with bloom)
     ParticleBlend blend = ParticleBlend::Alpha;
     bool worldSpace = true;       // false: particles move with the entity
+    bool gpuSimulation = false;   // true: compute shader simulation, depth collision & GPU sort
+    bool depthCollision = true;   // GPU particles bounce off scene depth buffer geometry
+    float bounce = 0.45f;         // restitution on depth collision (0 = stick, 1 = elastic)
+    bool sortBackToFront = true;  // GPU bitonic depth sort for alpha-blended particles
 };
 
 /// Projects a texture down the entity's local -Y axis onto the surfaces inside its box (the
@@ -162,6 +166,9 @@ struct TerrainComponent {
     float hillSize = 60.0f;       // metres across a typical hill (generated)
     glm::vec3 grassColor{0.28f, 0.42f, 0.16f};
     glm::vec3 rockColor{0.40f, 0.38f, 0.35f};
+    glm::vec3 sandColor{0.76f, 0.68f, 0.46f};
+    glm::vec3 snowColor{0.92f, 0.94f, 0.97f};
+    std::string splatmap;         // project-relative RGBA PNG (R=grass, G=rock, B=sand, A=snow)
     std::string texture;          // tiling ground texture, multiplied (optional)
     float textureTiling = 4.0f;   // metres per repeat
 };
@@ -221,6 +228,7 @@ struct FoliageComponent {
     bool randomRotation = true;
     bool onTerrain = true;  // snap to a Terrain below
     float maxSlope = 35.0f; // degrees; steeper ground stays bare (on a terrain)
+    std::string paintedFile; // project-relative .lfoliage JSON file with brush-painted copies
 };
 
 /// Plays a timeline (.ltimeline: a cutscene or scripted sequence) moving and showing entities,
@@ -305,9 +313,9 @@ struct OscillatorComponent {
     float phase = 0.0f;                  // 0..1, where in the cycle it starts
 };
 
-/// Runs a C++ behaviour from the project's game library (Scripts/) while the simulation runs.
+/// Runs a Luau script (Scripts/Player.luau / .lua) or Visual Script (Content/Logic.lgraph) while the simulation runs.
 struct ScriptComponent {
-    std::string behaviour;   // class name registered with LUMORA_BEHAVIOUR
+    std::string behaviour;   // project-relative path to a .luau, .lua, or .lgraph file
     std::string parameters;  // "speed=4, jump=6": numbers the behaviour reads with param()
 };
 
@@ -335,6 +343,7 @@ struct AudioSourceComponent {
     float minDistance = 1.0f;   // full volume up to here (metres)
     float maxDistance = 50.0f;  // no further attenuation beyond
     AudioBus bus = AudioBus::Sfx;  // mixer group; scripts set each bus's volume
+    bool stream = false;           // true: stream directly from disk (music tracks)
 };
 
 /// Plays a glTF model's animation clip on the entities instantiated from that model (the

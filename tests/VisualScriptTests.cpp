@@ -33,7 +33,7 @@ struct GraphWorld {
     void start() {
         sim = std::make_unique<Simulation>(scene);
         sim->setProjectRoot(dir.path());
-        sim->setScripts(nullptr, nullptr);
+        sim->setScripts(nullptr);
     }
     glm::vec3 position(entt::entity e) { return scene.registry().get<TransformComponent>(e).position; }
 };
@@ -244,4 +244,136 @@ TEST(VisualScript, UiDocumentAndWidgetNodes) {
     }
     EXPECT_TRUE(status) << "Set UI Text wrote the slider's value into the open document";
     EXPECT_TRUE(fast) << "the checkbox is drawn";
+}
+
+TEST(VisualScript, DebuggerBreakpointsAndStepping) {
+    GraphWorld w;
+    const json graph = {
+        {"version", 1},
+        {"variables", {{{"name", "count"}, {"type", "number"}, {"value", 5}}}},
+        {"nodes",
+         {node(1, "event.start"), node(2, "var.add", {{"name", "count"}, {"amount", 3}}),
+          node(3, "debug.log", {{"message", "done"}})}},
+        {"links", {link(1, "exec", 2, "in"), link(2, "then", 3, "in")}}};
+    w.add("Runner", graph, "Content/DebugGraph.lgraph");
+
+    struct Guard {
+        ~Guard() {
+            visual::debug::setHandler({});
+            visual::debug::clearBreakpoints();
+            visual::debug::reset();
+        }
+    } guard;
+
+    const std::string key = visual::trace::keyOf(w.dir.path() / "Content" / "DebugGraph.lgraph");
+    visual::debug::setBreakpoints(key, {2});
+    std::vector<int> visited;
+    std::string countAtNode2, countAtNode3;
+    visual::debug::setHandler([&](const visual::debug::PauseState& s) -> visual::debug::Action {
+        visited.push_back(s.nodeId);
+        if (s.nodeId == 2 && s.variables.contains("count")) countAtNode2 = s.variables.at("count");
+        if (s.nodeId == 3 && s.variables.contains("count")) countAtNode3 = s.variables.at("count");
+        return visited.size() == 1 ? visual::debug::Action::Step : visual::debug::Action::Continue;
+    });
+
+    w.start();
+    w.sim->step();
+
+    ASSERT_EQ(visited.size(), 2u);
+    EXPECT_EQ(visited[0], 2);
+    EXPECT_EQ(visited[1], 3);
+    EXPECT_EQ(countAtNode2, "5");
+    EXPECT_EQ(countAtNode3, "8");
+}
+
+TEST(AnimatorStateMachine, BlendTrees1DAnd2DAndLayers) {
+    const json doc = json::parse(R"({
+      "parameters": [
+        { "name": "speed", "type": "float", "value": 0 },
+        { "name": "moveX", "type": "float", "value": 0 },
+        { "name": "moveY", "type": "float", "value": 0 },
+        { "name": "strafe", "type": "bool", "value": false }
+      ],
+      "entry": "Locomotion",
+      "states": [
+        {
+          "name": "Locomotion",
+          "blendTree": {
+            "type": "1d",
+            "parameter": "speed",
+            "children": [
+              { "clip": "Idle", "threshold": 0.0 },
+              { "clip": "Walk", "threshold": 2.0 },
+              { "clip": "Run",  "threshold": 6.0 }
+            ]
+          }
+        },
+        {
+          "name": "Strafe2D",
+          "blendTree": {
+            "type": "2d",
+            "parameterX": "moveX",
+            "parameterY": "moveY",
+            "children": [
+              { "clip": "Fwd",   "pos": [0, 1] },
+              { "clip": "Back",  "pos": [0, -1] },
+              { "clip": "Right", "pos": [1, 0] },
+              { "clip": "Left",  "pos": [-1, 0] }
+            ]
+          }
+        }
+      ],
+      "transitions": [
+        { "from": "Locomotion", "to": "Strafe2D", "duration": 0.2,
+          "conditions": [ { "parameter": "strafe", "op": "true" } ] }
+      ],
+      "layers": [
+        { "name": "UpperBody", "clip": "Wave", "weight": 0.75, "additive": true, "boneMask": ["Spine", "Arm"] }
+      ]
+    })");
+    auto parsed = AnimatorStateMachine::parse(doc);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    AnimatorStateMachine m = std::move(*parsed);
+
+    // 1D blend tree: clamped at 0 -> Idle 100%, midpoint 1.0 -> Idle 50% + Walk 50%, 4.0 -> Walk 50% + Run 50%.
+    auto w0 = m.currentBlend();
+    ASSERT_EQ(w0.size(), 1u);
+    EXPECT_EQ(w0[0].clip, "Idle");
+    EXPECT_FLOAT_EQ(w0[0].weight, 1.0f);
+
+    m.setParameter("speed", 0, 1.0f);
+    auto w1 = m.currentBlend();
+    ASSERT_EQ(w1.size(), 2u);
+    EXPECT_EQ(w1[0].clip, "Idle");
+    EXPECT_NEAR(w1[0].weight, 0.5f, 1e-4f);
+    EXPECT_EQ(w1[1].clip, "Walk");
+    EXPECT_NEAR(w1[1].weight, 0.5f, 1e-4f);
+
+    m.setParameter("speed", 0, 10.0f);
+    auto wMax = m.currentBlend();
+    ASSERT_EQ(wMax.size(), 1u);
+    EXPECT_EQ(wMax[0].clip, "Run");
+
+    // Transition to 2D blend tree and test exact match + diagonal blend.
+    m.setParameter("strafe", 1, 1.0f);
+    ASSERT_TRUE(m.update(0.5f, false).has_value());
+    EXPECT_EQ(m.current()->name, "Strafe2D");
+    m.setParameter("moveX", 0, 0.0f);
+    m.setParameter("moveY", 0, 1.0f);
+    auto wFwd = m.currentBlend();
+    ASSERT_EQ(wFwd.size(), 1u);
+    EXPECT_EQ(wFwd[0].clip, "Fwd");
+
+    m.setParameter("moveX", 0, 1.0f);
+    m.setParameter("moveY", 0, 1.0f);
+    auto wDiag = m.currentBlend();
+    float sum = 0.0f;
+    for (const auto& c : wDiag) sum += c.weight;
+    EXPECT_NEAR(sum, 1.0f, 1e-4f);
+
+    // Layers parsed properly.
+    ASSERT_EQ(m.layers().size(), 1u);
+    EXPECT_EQ(m.layers()[0].name, "UpperBody");
+    EXPECT_TRUE(m.layers()[0].additive);
+    EXPECT_EQ(m.layers()[0].boneMask.size(), 2u);
 }

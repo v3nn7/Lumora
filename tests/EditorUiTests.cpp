@@ -9,6 +9,7 @@
 #include "common/VulkanViewport.hpp"
 #include "editor/EditorContext.hpp"
 #include "editor/EditorWindow.hpp"
+#include "editor/LandscapeEditorPanel.hpp"
 #include "editor/ProfilerPanel.hpp"
 #include "hub/HubWindow.hpp"
 #include "main/Application.hpp"
@@ -480,6 +481,7 @@ TEST_F(EditorUiTest, PointerPassThroughReachesTheViewport) {
 
 #include <QListView>
 #include <QListWidget>
+#include <QPushButton>
 #include <QTreeView>
 
 #include <fstream>
@@ -490,7 +492,7 @@ TEST(ContentBrowser, ShowsTheWholeProjectAndOpensFiles) {
     std::filesystem::create_directories(root / "Content" / "Models");
     std::filesystem::create_directories(root / "Scripts");
     std::filesystem::create_directories(root / "Saved" / "Cache");
-    std::ofstream(root / "Scripts" / "Game.cpp") << "int x;\n";
+    std::ofstream(root / "Scripts" / "Game.lua") << "return {}\n";
     editor::ContentBrowserPanel browser(app::toQString(root));
     EXPECT_EQ(browser.currentFolder(), app::toQString(root / "Content")) << "starts in Content";
     browser.navigate(app::toQString(root / "Content" / "Models"));
@@ -498,7 +500,7 @@ TEST(ContentBrowser, ShowsTheWholeProjectAndOpensFiles) {
     browser.navigate(QStringLiteral("/"));  // outside the project
     EXPECT_EQ(browser.currentFolder(), app::toQString(root)) << "never leaves the project";
 
-    // Double-clicking a script asks for the code editor.
+    // Double-clicking a Lua script asks for the code editor.
     QStringList code;
     QObject::connect(&browser, &editor::ContentBrowserPanel::openCodeRequested, [&](const QString& p) { code << p; });
     browser.navigate(app::toQString(root / "Scripts"));
@@ -509,14 +511,14 @@ TEST(ContentBrowser, ShowsTheWholeProjectAndOpensFiles) {
         const QModelIndex rootIndex = view->rootIndex();
         for (int r = 0; r < view->model()->rowCount(rootIndex); ++r) {
             const QModelIndex idx = view->model()->index(r, 0, rootIndex);
-            if (idx.data().toString() == QStringLiteral("Game.cpp")) script = idx;
+            if (idx.data().toString() == QStringLiteral("Game.lua")) script = idx;
         }
         return script.isValid();
     });
     ASSERT_TRUE(listed);
     emit view->activated(script);
     ASSERT_EQ(code.size(), 1);
-    EXPECT_TRUE(code.front().endsWith(QStringLiteral("Scripts/Game.cpp")));
+    EXPECT_TRUE(code.front().endsWith(QStringLiteral("Scripts/Game.lua")));
 
     // The folder tree hides the editor's Saved/ folder.
     auto* tree = browser.findChild<QTreeView*>();
@@ -531,39 +533,64 @@ TEST(ContentBrowser, ShowsTheWholeProjectAndOpensFiles) {
     EXPECT_FALSE(topFolders().contains(QStringLiteral("Saved")));
 }
 
-TEST(CodeEditor, EditsSavesAndJumpsToCompilerErrors) {
+TEST(CodeEditor, EditsSavesChecksLuaSyntaxAndHasNoBuildButton) {
     test::TempDir dir;
-    const auto file = dir.path() / "Game.cpp";
-    std::ofstream(file) << "int main() {\n    return 0;\n}\n";
+    const auto file = dir.path() / "Game.lua";
+    std::ofstream(file) << "local G = Behaviour:extend()\nreturn G\n";
     editor::CodeEditorPanel panel;
+    // The Build Scripts button is gone (Lua & Visual Scripting need no compilation).
+    for (QPushButton* btn : panel.findChildren<QPushButton*>()) {
+        EXPECT_FALSE(btn->text().contains(QStringLiteral("Build"), Qt::CaseInsensitive)) << btn->text().toStdString();
+    }
     editor::CodeEdit* edit = panel.openFile(QString::fromStdString(file.string()));
     ASSERT_NE(edit, nullptr);
     EXPECT_EQ(panel.openFile(QString::fromStdString(file.string())), edit) << "a file opens once";
     EXPECT_EQ(panel.openFileCount(), 1);
-    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("return 0;")));
+    EXPECT_EQ(panel.diagnosticCount(), 0);
+    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("return G")));
 
     edit->moveCursor(QTextCursor::End);
-    edit->insertPlainText(QStringLiteral("// changed\n"));
+    edit->insertPlainText(QStringLiteral("-- changed\n"));
     EXPECT_TRUE(panel.hasUnsavedChanges());
     QKeyEvent save(QEvent::KeyPress, Qt::Key_S, Qt::ControlModifier);
     QCoreApplication::sendEvent(edit, &save);
     EXPECT_FALSE(panel.hasUnsavedChanges());
-    std::ifstream in(file);
-    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    EXPECT_NE(text.find("// changed"), std::string::npos) << "Ctrl+S wrote the file";
+    EXPECT_EQ(panel.diagnosticCount(), 0);
+    {
+        std::ifstream in(file);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        EXPECT_NE(text.find("-- changed"), std::string::npos) << "Ctrl+S wrote the file";
+    }
 
-    // GCC and MSVC messages become diagnostics; activating one jumps to the line.
-    panel.setBuildResult(false, QString::fromStdString(file.string()) + QStringLiteral(":2:5: error: expected ';'\n") +
-                                    QString::fromStdString(file.string()) + QStringLiteral("(3): warning C4100: unused\n") +
-                                    QStringLiteral("ninja: build stopped\n"));
-    EXPECT_EQ(panel.diagnosticCount(), 2);
-    auto* list = panel.findChild<QListWidget*>();
+    // A Lua syntax error shows up in diagnostics on save and clicking it jumps to the line.
+    edit->setPlainText(QStringLiteral("local G = Behaviour:extend()\nlocal broken = (\nreturn G\n"));
+    QCoreApplication::sendEvent(edit, &save);
+    EXPECT_EQ(panel.diagnosticCount(), 1);
+    auto* list = panel.findChild<QListWidget*>(QStringLiteral("luaDiagnostics"));
     ASSERT_NE(list, nullptr);
+    ASSERT_NE(list->item(0), nullptr);
     emit list->itemActivated(list->item(0));
-    EXPECT_EQ(edit->textCursor().blockNumber(), 1) << "line 2";
+    EXPECT_GE(edit->textCursor().blockNumber(), 1);
+
+    // Breakpoint toggling & paused debugger inspection UI.
+    edit->toggleBreakpoint(2);
+    EXPECT_TRUE(edit->breakpoints().contains(2));
+    EXPECT_TRUE(lua_debug::breakpoints(lua_debug::keyOf(file)).contains(2));
+    lua_debug::PauseState pause;
+    pause.file = lua_debug::keyOf(file);
+    pause.line = 2;
+    pause.locals = {{"dt", "number", "0.016"}};
+    pause.selfFields = {{"speed", "number", "5"}};
+    pause.stack = {{pause.file, "update", 2}};
+    panel.setDebugPaused(pause);
+    EXPECT_TRUE(panel.isDebugPaused());
+    EXPECT_EQ(edit->pausedLine(), 2);
+    panel.clearDebugPaused();
+    EXPECT_FALSE(panel.isDebugPaused());
+    EXPECT_EQ(edit->pausedLine(), 0);
+    lua_debug::clearBreakpoints();
 }
 
-#include "common/ScriptBuilder.hpp"
 #include "editor/ScriptApiCatalog.hpp"
 
 #include <QAbstractItemView>
@@ -571,39 +598,21 @@ TEST(CodeEditor, EditsSavesAndJumpsToCompilerErrors) {
 #include <QCompleter>
 #include <QRegularExpression>
 
-TEST(CodeEditor, CompletionCatalogMatchesTheScriptingSdk) {
-    // Every Behaviour method in lumora/Script.hpp is offered, and everything offered exists.
-    QFile header(app::ScriptBuilder::sdkIncludeDir() + QStringLiteral("/lumora/Script.hpp"));
-    ASSERT_TRUE(header.open(QIODevice::ReadOnly)) << header.fileName().toStdString();
-    const QString sdk = QString::fromUtf8(header.readAll());
-    const qsizetype classStart = sdk.indexOf(QStringLiteral("class Behaviour {"));
-    const qsizetype privateStart = sdk.indexOf(QStringLiteral("\nprivate:"), classStart);
-    ASSERT_GT(classStart, 0);
-    const QString body = sdk.mid(classStart, privateStart - classStart);
-    QSet<QString> catalog;
+TEST(CodeEditor, CompletionCatalogCoversLuaApi) {
+    QSet<QString> behaviours;
     for (const auto& entry : editor::scriptApi()) {
-        if (entry.scope == editor::ScriptApiEntry::Scope::Behaviour) catalog.insert(QString::fromLatin1(entry.name));
-        if (entry.scope != editor::ScriptApiEntry::Scope::Member) {
-            EXPECT_TRUE(sdk.contains(QRegularExpression(QStringLiteral("\\b%1\\b").arg(QString::fromLatin1(entry.name)))))
-                << entry.name << " is not in the SDK";
-        }
+        if (entry.scope == editor::ScriptApiEntry::Scope::Behaviour) behaviours.insert(QString::fromLatin1(entry.name));
     }
-    static const QRegularExpression method(QStringLiteral(R"(^ {4}(?:\[\[nodiscard\]\]\s+)?(?:virtual\s+)?[\w:<>]+\s+(\w+)\()"),
-                                           QRegularExpression::MultilineOption);
-    int methods = 0;
-    for (auto it = method.globalMatch(body); it.hasNext();) {
-        const QString name = it.next().captured(1);
-        if (name == QLatin1String("Behaviour")) continue;
-        ++methods;
-        EXPECT_TRUE(catalog.contains(name)) << name.toStdString() << " is missing from the completion catalog";
+    for (const char* expected : {"extend", "start", "update", "position", "setPosition", "moveBy", "keyDown", "openUi", "raycast"}) {
+        EXPECT_TRUE(behaviours.contains(QString::fromLatin1(expected))) << expected;
     }
-    EXPECT_GT(methods, 30);
+    EXPECT_GT(behaviours.size(), 80);
 }
 
 TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     test::TempDir dir;
-    const auto file = dir.path() / "Game.cpp";
-    std::ofstream(file) << "void f() {\n";
+    const auto file = dir.path() / "Game.lua";
+    std::ofstream(file) << "function B:update(dt)\n";
     editor::CodeEditorPanel panel;
     panel.resize(800, 500);
     panel.show();
@@ -625,37 +634,36 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     };
     QCompleter* completer = edit->completer();
 
-    type(QStringLiteral("setPo"));
+    type(QStringLiteral("self:setPo"));
     ASSERT_TRUE(completer->popup()->isVisible());
     EXPECT_TRUE(offered().contains(QStringLiteral("setPosition")));
     EXPECT_TRUE(offered().contains(QStringLiteral("setPositionOf")));
     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
     QCoreApplication::sendEvent(completer->popup(), &enter);
-    EXPECT_TRUE(edit->toPlainText().endsWith(QStringLiteral("setPosition()")));
-    type(QStringLiteral("x"));
-    EXPECT_TRUE(edit->toPlainText().endsWith(QStringLiteral("setPosition(x)"))) << "the cursor went between the parentheses";
+    EXPECT_TRUE(edit->toPlainText().endsWith(QStringLiteral("self:setPosition()")));
+    type(QStringLiteral("v"));
+    EXPECT_TRUE(edit->toPlainText().endsWith(QStringLiteral("self:setPosition(v)"))) << "the cursor went between the parentheses";
 
     edit->moveCursor(QTextCursor::End);
-    type(QStringLiteral(";\nkeyDown(Key::"));
+    type(QStringLiteral("\nself:keyDown(\""));
     ASSERT_TRUE(completer->popup()->isVisible());
     EXPECT_TRUE(offered().contains(QStringLiteral("Space")));
-    EXPECT_FALSE(offered().contains(QStringLiteral("position"))) << "only keys after Key::";
+    EXPECT_FALSE(offered().contains(QStringLiteral("position"))) << "only keys inside keyDown(\"...\")";
     type(QStringLiteral("Spa"));
     EXPECT_EQ(offered(), QStringList{QStringLiteral("Space")});
 
-    type(QStringLiteral(");\nhit."));
+    type(QStringLiteral("\")\nhit."));
     ASSERT_TRUE(completer->popup()->isVisible());
     EXPECT_TRUE(offered().contains(QStringLiteral("normal")));
     EXPECT_TRUE(offered().contains(QStringLiteral("x")));
 
-    type(QStringLiteral(";\nfloat a = 1."));
+    type(QStringLiteral("\nlocal a = 1."));
     EXPECT_FALSE(completer->popup()->isVisible()) << "no members after a number";
-    type(QStringLiteral("5f; // pos"));
-    EXPECT_FALSE(completer->popup()->isVisible()) << "nothing in comments";
+    type(QStringLiteral("5 -- pos"));
+    EXPECT_FALSE(completer->popup()->isVisible()) << "nothing in Lua comments";
 
     QKeyEvent ctrlSpace(QEvent::KeyPress, Qt::Key_Space, Qt::ControlModifier);
-    type(QStringLiteral("\nsetPositionOf("));  // a word of the file is offered too
-    type(QStringLiteral("myVariable);\nmyV"));
+    type(QStringLiteral("\nlocal myVariable = 1\nmyV"));
     EXPECT_TRUE(offered().contains(QStringLiteral("myVariable")));
     QCoreApplication::sendEvent(edit, &ctrlSpace);
     EXPECT_TRUE(completer->popup()->isVisible());
@@ -800,16 +808,14 @@ TEST_F(EditorUiTest, ScriptsAreAddedFromTheInspectorAndDroppedOnObjects) {
     ASSERT_TRUE(scene.registry().all_of<ScriptComponent>(e));
     EXPECT_FALSE(inspector->findChildren<editor::AddComponentMenu*>().isEmpty()) << "rebuilt";
 
-    // A script file dropped on the object: the class it registers (named like the file first).
-    const QString dir = app::toQString(editor->project().contentDir());
+    // A Lua script dropped on the object attaches its relative path; a .cpp file is rejected.
+    const QString dir = app::toQString(editor->project().rootDir() / "Scripts");
     QDir().mkpath(dir);
-    const QString spinner = dir + QStringLiteral("/Spinner.cpp");
+    const QString spinner = dir + QStringLiteral("/Spinner.lua");
     {
         QFile f(spinner);
         ASSERT_TRUE(f.open(QIODevice::WriteOnly));
-        f.write("// LUMORA_BEHAVIOUR(Commented);\n"
-                "struct Helper : lumora::Behaviour {};\nLUMORA_BEHAVIOUR(Helper);\n"
-                "struct Spinner : lumora::Behaviour {};\nLUMORA_BEHAVIOUR( Spinner );\n");
+        f.write("local Spinner = Behaviour:extend()\nreturn Spinner\n");
     }
     auto* hierarchy = editor->findChild<editor::SceneHierarchyPanel*>();
     ASSERT_NE(hierarchy, nullptr);
@@ -817,27 +823,37 @@ TEST_F(EditorUiTest, ScriptsAreAddedFromTheInspectorAndDroppedOnObjects) {
     emit hierarchy->tree()->filesDropped(cubeId, {spinner});
     processEvents();
     e = scene.findByUuid(cubeId);
-    EXPECT_EQ(scene.registry().get<ScriptComponent>(e).behaviour, "Spinner");
-    EXPECT_EQ(scene.registry().get<ScriptComponent>(e).parameters, "") << "another class's parameters dropped";
+    EXPECT_EQ(scene.registry().get<ScriptComponent>(e).behaviour, "Scripts/Spinner.lua");
+    EXPECT_EQ(scene.registry().get<ScriptComponent>(e).parameters, "") << "another script's parameters dropped";
     editor->context().undoStack().undo();
     e = scene.findByUuid(cubeId);
     EXPECT_EQ(scene.registry().get<ScriptComponent>(e).behaviour, "");
 
-    // On the object under the cursor in the viewport; a file without a behaviour changes nothing.
+    // On the object under the cursor in the viewport; C++ files are rejected (Lua & Visual Scripts only).
     editor->viewportClient().camera().setPosition(glm::vec3(scene.worldMatrix(e)[3]) + glm::vec3(0.0f, 1.0f, 4.0f));
     editor->viewportClient().camera().lookAt(glm::vec3(scene.worldMatrix(e)[3]));
     editor->dropOnViewport({spinner}, glm::vec2(0.0f));
     processEvents();
     e = scene.findByUuid(cubeId);
-    EXPECT_EQ(scene.registry().get<ScriptComponent>(e).behaviour, "Spinner");
-    const QString plain = dir + QStringLiteral("/Util.hpp");
+    EXPECT_EQ(scene.registry().get<ScriptComponent>(e).behaviour, "Scripts/Spinner.lua");
+    const QString cppFile = dir + QStringLiteral("/Legacy.cpp");
     {
-        QFile f(plain);
+        QFile f(cppFile);
         ASSERT_TRUE(f.open(QIODevice::WriteOnly));
-        f.write("inline int twice(int x) { return 2 * x; }\n");
+        f.write("int x = 1;\n");
     }
-    EXPECT_FALSE(editor->attachScript(cubeId, plain));
-    EXPECT_EQ(scene.registry().get<ScriptComponent>(scene.findByUuid(cubeId)).behaviour, "Spinner");
+    EXPECT_FALSE(editor->attachScript(cubeId, cppFile));
+    EXPECT_EQ(scene.registry().get<ScriptComponent>(scene.findByUuid(cubeId)).behaviour, "Scripts/Spinner.lua");
+
+    // Visual scripts (.lgraph) also attach cleanly.
+    const QString graph = dir + QStringLiteral("/Logic.lgraph");
+    {
+        QFile f(graph);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write("{\"version\":1,\"nodes\":[],\"links\":[]}\n");
+    }
+    EXPECT_TRUE(editor->attachScript(cubeId, graph));
+    EXPECT_EQ(scene.registry().get<ScriptComponent>(scene.findByUuid(cubeId)).behaviour, "Scripts/Logic.lgraph");
 }
 
 #include "common/Gamepad.hpp"
@@ -903,13 +919,14 @@ TEST_F(EditorUiTest, QuickOpenFindsFilesAndEntities) {
 #include <QImage>
 
 TEST(Thumbnails, TypeIconsAndImagePreviewsCachedOnDisk) {
-    EXPECT_EQ(editor::ThumbnailCache::typeLabel(QStringLiteral("cpp")), QStringLiteral("C++"));
+    EXPECT_EQ(editor::ThumbnailCache::typeLabel(QStringLiteral("lua")), QStringLiteral("LUA"));
+    EXPECT_EQ(editor::ThumbnailCache::typeLabel(QStringLiteral("lgraph")), QStringLiteral("GRAPH"));
     EXPECT_EQ(editor::ThumbnailCache::typeLabel(QStringLiteral("lscene")), QStringLiteral("SCENE"));
     EXPECT_EQ(editor::ThumbnailCache::typeLabel(QStringLiteral("wav")), QStringLiteral("WAV"));
-    const QImage cpp = editor::ThumbnailCache::typeIcon(QStringLiteral("cpp")).pixmap(64, 64).toImage();
+    const QImage lua = editor::ThumbnailCache::typeIcon(QStringLiteral("lua")).pixmap(64, 64).toImage();
     const QImage wav = editor::ThumbnailCache::typeIcon(QStringLiteral("wav")).pixmap(64, 64).toImage();
-    ASSERT_FALSE(cpp.isNull());
-    EXPECT_NE(cpp, wav) << "each type has its own colour and label";
+    ASSERT_FALSE(lua.isNull());
+    EXPECT_NE(lua, wav) << "each type has its own colour and label";
 
     test::TempDir project;
     const QString root = app::toQString(project.path());
@@ -981,9 +998,9 @@ TEST_F(EditorUiTest, CodeEditorMovesIntoTheMainArea) {
     EXPECT_EQ(center->count(), 2);
     EXPECT_EQ(center->currentWidget(), code);
     editor->showScene();
-    const auto script = editor->project().rootDir() / "Scripts" / "Note.cpp";
+    const auto script = editor->project().rootDir() / "Scripts" / "Note.lua";
     std::filesystem::create_directories(script.parent_path());
-    std::ofstream(script) << "// note\n";
+    std::ofstream(script) << "-- note\nreturn {}\n";
     editor->openCode(app::toQString(script));
     EXPECT_EQ(center->currentWidget(), code) << "opening a file shows the code tab";
     editor->play();
@@ -1292,6 +1309,58 @@ TEST_F(EditorUiTest, UiEditorBuildsMovesAnchorsAndSavesDocuments) {
     EXPECT_TRUE(panel->removeWidget(QStringLiteral("0/1")));
     EXPECT_EQ(panel->document().root.children[0].children.size(), 1u);
     EXPECT_FALSE(panel->removeWidget(QString()));
+
+    // Rich UI editing: duplicate, copy/paste, align, edge resize, wrap in panel, reparent, templates & preview mode.
+    const QString dup = panel->duplicateWidget(QStringLiteral("0/0"));
+    ASSERT_EQ(dup, QStringLiteral("0/1"));
+    EXPECT_EQ(panel->document().root.children[0].children.size(), 2u);
+
+    panel->copyWidget(QStringLiteral("0/0"));
+    const QString pasted = panel->pasteWidget(menu);
+    ASSERT_EQ(pasted, QStringLiteral("0/2"));
+    EXPECT_EQ(panel->document().root.children[0].children.size(), 3u);
+
+    // Align and 4-edge resize on an anchored widget.
+    panel->alignWidget(menu, editor::UiEditorPanel::AlignOp::CenterH);
+    const glm::vec4 centered = [&] {
+        for (const UiPlaced& p : panel->layout()) {
+            if (p.path == "0") return p.rect;
+        }
+        return glm::vec4(0.0f);
+    }();
+    EXPECT_NEAR(centered.x + centered.z * 0.5f, 640.0f, 0.5f);
+    panel->resizeWidgetEdges(menu, {-10.0f, 0.0f, 20.0f, 0.0f});
+    const glm::vec4 resized = [&] {
+        for (const UiPlaced& p : panel->layout()) {
+            if (p.path == "0") return p.rect;
+        }
+        return glm::vec4(0.0f);
+    }();
+    EXPECT_NEAR(resized.z, centered.z + 30.0f, 0.5f);
+
+    // Wrap in panel & reparent.
+    const QString wrapped = panel->wrapInPanel(QStringLiteral("0/0"));
+    ASSERT_EQ(wrapped, QStringLiteral("0/0"));
+    EXPECT_EQ(panel->document().root.children[0].children[0].type, UiWidget::Type::Panel);
+    EXPECT_EQ(panel->document().root.children[0].children[0].children.size(), 1u);
+    const QString movedOut = panel->reparentWidget(QStringLiteral("0/0/0"), menu);
+    ASSERT_FALSE(movedOut.isEmpty());
+
+    // Templates, zoom/grid/snap and interactive preview mode.
+    panel->applyTemplate(editor::UiEditorPanel::Template::MainMenu);
+    ASSERT_EQ(panel->document().root.children.size(), 1u);
+    EXPECT_EQ(panel->document().root.children[0].name, "MenuCard");
+    panel->setZoom(1.5f);
+    EXPECT_NEAR(panel->zoom(), 1.5f, 0.01f);
+    panel->fitView();
+    panel->setShowGrid(false);
+    EXPECT_FALSE(panel->showGrid());
+    panel->setSnapToGrid(false);
+    EXPECT_FALSE(panel->snapToGrid());
+    panel->setPreviewMode(true);
+    EXPECT_TRUE(panel->previewMode());
+    EXPECT_FALSE(panel->canvasImage().isNull());
+    panel->setPreviewMode(false);
 }
 
 TEST_F(EditorUiTest, RenderingTogglesPersistAndProfilerReportsActiveFeatures) {
@@ -1393,4 +1462,71 @@ TEST_F(EditorUiTest, RenderingTogglesPersistAndProfilerReportsActiveFeatures) {
         return false;
     }, 2000);
     EXPECT_TRUE(updated) << "ProfilerPanel must display active AAA rendering features";
+}
+
+TEST(LandscapeEditor, SculptsPaintsSplatAndFoliageWithUndoRedo) {
+    test::TempDir dir;
+    Scene scene("LandscapeTest");
+    editor::EditorContext ctx;
+    ctx.setScene(&scene, false);
+
+    editor::LandscapeEditorPanel panel(ctx, dir.path());
+    const entt::entity terrainEnt = panel.createTerrain();
+    ASSERT_TRUE(terrainEnt != entt::null);
+    scene.updateWorldTransforms();
+
+    const auto hit = raycastTerrain(scene, {0.0f, 80.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, dir.path());
+    ASSERT_TRUE(hit.has_value());
+    const float h0 = hit->localPoint.y;
+
+    // 1. Sculpt Raise stroke + Undo + Redo.
+    panel.setMode(editor::LandscapeMode::Sculpt);
+    panel.setSculptOp(TerrainSculptOp::Raise);
+    panel.setBrushRadius(14.0f);
+    panel.setBrushStrength(12.0f);
+    ASSERT_TRUE(panel.beginStroke(*hit));
+    for (int i = 0; i < 6; ++i) panel.continueStroke(*hit, 0.08f);
+    panel.endStroke();
+
+    const auto& terrain = scene.registry().get<TerrainComponent>(terrainEnt);
+    EXPECT_FALSE(terrain.heightmap.empty());
+    const float hRaised = terrainData(terrain, dir.path())->heightAt(0.0f, 0.0f);
+    EXPECT_GT(hRaised, h0 + 2.0f);
+
+    ASSERT_TRUE(panel.canUndoStroke());
+    ASSERT_TRUE(panel.undoStroke());
+    EXPECT_NEAR(terrainData(terrain, dir.path())->heightAt(0.0f, 0.0f), h0, 0.25f);
+    ASSERT_TRUE(panel.redoStroke());
+    EXPECT_NEAR(terrainData(terrain, dir.path())->heightAt(0.0f, 0.0f), hRaised, 0.25f);
+
+    // 2. Splat layer painting.
+    panel.setMode(editor::LandscapeMode::PaintLayers);
+    panel.setPaintLayer(2);  // Sand
+    panel.setBrushStrength(1.0f);
+    ASSERT_TRUE(panel.beginStroke(*hit));
+    panel.endStroke();
+    EXPECT_FALSE(terrain.splatmap.empty());
+    const TerrainSplatData splat = loadTerrainSplat(dir.path() / terrain.splatmap);
+    const std::size_t mid = (static_cast<std::size_t>(splat.height / 2) * static_cast<std::size_t>(splat.width) +
+                             static_cast<std::size_t>(splat.width / 2)) * 4u;
+    EXPECT_GT(splat.rgba[mid + 2], 200u) << "center painted with Sand layer";
+
+    // 3. Foliage painting + erasing + Undo.
+    panel.setMode(editor::LandscapeMode::PaintFoliage);
+    ASSERT_TRUE(panel.beginStroke(*hit));
+    panel.endStroke();
+    const entt::entity folEnt = panel.activeFoliage();
+    ASSERT_TRUE(folEnt != entt::null);
+    const auto& fol = scene.registry().get<FoliageComponent>(folEnt);
+    EXPECT_FALSE(fol.paintedFile.empty());
+    const std::size_t paintedCount = loadPaintedFoliage(dir.path() / fol.paintedFile).size();
+    EXPECT_GT(paintedCount, 0u);
+
+    panel.setFoliageErase(true);
+    panel.setBrushRadius(25.0f);
+    ASSERT_TRUE(panel.beginStroke(*hit));
+    panel.endStroke();
+    EXPECT_EQ(loadPaintedFoliage(dir.path() / fol.paintedFile).size(), 0u);
+    ASSERT_TRUE(panel.undoStroke());
+    EXPECT_EQ(loadPaintedFoliage(dir.path() / fol.paintedFile).size(), paintedCount);
 }

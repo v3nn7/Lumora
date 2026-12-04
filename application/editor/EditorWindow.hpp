@@ -21,6 +21,7 @@
 #include <string>
 
 class QAction;
+class QEventLoop;
 class QLabel;
 class QFrame;
 class QStackedWidget;
@@ -28,14 +29,12 @@ class QTabWidget;
 
 namespace lumora {
 class Scene;
-class ScriptModule;
 class Simulation;
 }
 
 namespace lumora::app {
 class AppContext;
 class DiscordPresence;
-class ScriptBuilder;
 class VulkanViewport;
 }
 
@@ -79,7 +78,7 @@ public:
     entt::entity addModelToScene(const QString& absolutePath, std::optional<glm::vec3> where = std::nullopt);
     /// Gives an entity (and its children's Mesh Renderers) a material asset; one undo step.
     bool assignMaterial(Uuid entity, const QString& materialPath);
-    /// Gives an entity the behaviour a script file registers (LUMORA_BEHAVIOUR); one undo step.
+    /// Gives an entity a Lua (.lua) or Visual Script (.lgraph) behaviour; one undo step.
     bool attachScript(Uuid entity, const QString& scriptPath);
     /// Opens Config/Input.json in the code editor (written with the defaults first).
     void openInputSettings();
@@ -171,9 +170,8 @@ private:
     void updateRemoteMarkers();
     void showControls();
     void onRenderFailed(const QString& message);
-    void setUpScripts();
-    void onScriptsBuilt(bool ok, const QString& output);
-    void newBehaviour();
+    void newLuaScript();
+    void newVisualScript();
     void exportGameDialog();
     void saveSelectionAsPrefab(const QString& folder = {});
     void createSceneFile(const QString& path);
@@ -189,14 +187,14 @@ private:
     std::unique_ptr<Scene> editScene_;
     std::unique_ptr<Scene> playScene_;
     std::unique_ptr<Simulation> simulation_;
-    // Gameplay scripts: Scripts/*.cpp built into the game library, reloaded when they change.
-    std::unique_ptr<app::ScriptBuilder> scripts_;
     // Discord Rich Presence (null when off in Hub > Settings or the build has no application id).
     std::unique_ptr<app::DiscordPresence> discord_;
     QDateTime openedAt_ = QDateTime::currentDateTimeUtc();
     QString discordDetails_;  // first line: the project's name, or a neutral text
-    std::shared_ptr<ScriptModule> gameModule_;
     bool paused_ = false;
+    bool debugPaused_ = false;
+    bool debugStopRequested_ = false;
+    QEventLoop* debugLoop_ = nullptr;
     QString scenePath_;
     EditorContext ctx_;
     std::unique_ptr<EditorViewportClient> client_;
@@ -215,6 +213,8 @@ private:
     QDockWidget* materialGraphDock_ = nullptr;
     class UiEditorPanel* uiEditor_ = nullptr;  // game UI documents (.lui)
     QDockWidget* uiEditorDock_ = nullptr;
+    class LandscapeEditorPanel* landscape_ = nullptr;  // terrain sculpting, splat painting & foliage brush
+    QDockWidget* landscapeDock_ = nullptr;
     QByteArray defaultLayout_;
 
     QAction* newScene_ = nullptr;
@@ -265,8 +265,8 @@ private:
     void watchContent();
     QDockWidget* codeDock_ = nullptr;
     QAction* savePrefab_ = nullptr;
-    QAction* newBehaviour_ = nullptr;
-    QAction* buildScripts_ = nullptr;
+    QAction* newLuaScript_ = nullptr;
+    QAction* newVisualScript_ = nullptr;
     QAction* openScripts_ = nullptr;
     QAction* hostSession_ = nullptr;
     QAction* joinSession_ = nullptr;

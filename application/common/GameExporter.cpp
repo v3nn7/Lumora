@@ -83,7 +83,6 @@ std::vector<ExportTarget> exportTargets(const fs::path& editorRoot) {
 Result<fs::path> exportGame(const GameExport& request) {
     std::error_code ec;
     const std::string platform = request.platform.empty() ? hostPlatform() : request.platform;
-    const bool cross = platform != hostPlatform();
     fs::path runtime = request.runtimeRoot;
     if (runtime.empty()) {
         for (const ExportTarget& t : exportTargets()) {
@@ -97,10 +96,6 @@ Result<fs::path> exportGame(const GameExport& request) {
     }
     const fs::path player = runtime / playerExecutable(platform);
     if (!fs::is_regular_file(player, ec)) return makeError("no {} runtime at {}", platform, runtime.string());
-    auto warn = [&](std::string message) {
-        log::warn("Export", "{}", message);
-        if (request.warnings != nullptr) request.warnings->push_back(std::move(message));
-    };
     if (fs::exists(request.output, ec) && !fs::is_empty(request.output, ec)) {
         return makeError("{} is not empty: choose an empty or new folder", request.output.string());
     }
@@ -108,7 +103,7 @@ Result<fs::path> exportGame(const GameExport& request) {
         return makeError("export into a folder outside the project");
     }
 
-    // Runtime: everything the player needs; not the scripting SDK headers.
+    // Runtime: everything the player needs.
     for (const char* dir : {"bin", "lib", "plugins"}) {
         if (!fs::is_directory(runtime / dir, ec)) continue;
         if (auto copied = copyTree(runtime / dir, request.output / dir, {}); !copied) return std::unexpected(copied.error());
@@ -117,38 +112,18 @@ Result<fs::path> exportGame(const GameExport& request) {
         if (fs::is_regular_file(runtime / file, ec)) fs::copy_file(runtime / file, request.output / file, ec);
     }
 
-    // The project, without editor state: Saved/ holds caches, thumbnails and the script build
-    // tree; only the built game library goes along.
-    // C++ sources stay behind (the built library goes along); Lua scripts run from source.
+    // The project, without editor state: Saved/ holds caches and thumbnails; Luau (.luau/.lua) and
+    // visual scripts (.lgraph) run directly from source on every platform.
     auto copied = copyTree(request.projectRoot, request.output / "Game", [&](const fs::path& relative) {
         const std::string first = relative.begin()->string();
         if (first == "Saved" || first == ".git" || first == "Cooked") return true;
         if (first != "Scripts") return false;
         std::error_code e;
         if (fs::is_directory(request.projectRoot / relative, e)) return false;
-        return relative.extension() != ".lua";
+        const auto ext = relative.extension();
+        return ext != ".luau" && ext != ".lua" && ext != ".lgraph";
     });
     if (!copied) return std::unexpected(copied.error());
-    const fs::path library = request.projectRoot / "Saved" / "ScriptBuild" / "bin";
-    bool hasCpp = false;
-    for (auto it = fs::recursive_directory_iterator(request.projectRoot / "Scripts", ec);
-         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        const auto ext = it->path().extension();
-        hasCpp |= ext == ".cpp" || ext == ".cc" || ext == ".cxx";
-    }
-    ec.clear();
-    if (cross) {
-        // Built for the editor's platform: it would not load on the target.
-        if (hasCpp) {
-            warn(std::format("C++ behaviours are not included: they are compiled for {}, not {}. Lua and visual "
-                             "scripts work; to ship C++ behaviours, export from an editor on {}.",
-                             hostPlatform(), platform, platform));
-        }
-    } else if (fs::is_directory(library, ec)) {
-        if (auto lib = copyTree(library, request.output / "Game" / "Saved" / "ScriptBuild" / "bin", {}); !lib) {
-            return std::unexpected(lib.error());
-        }
-    }
 
     // Textures, compressed once here instead of on every player's first run.
     render::TextureCooking cooking{request.projectRoot, request.output / "Game", request.progress, request.warnings};

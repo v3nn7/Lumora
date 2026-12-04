@@ -158,6 +158,7 @@ struct AudioWorld::Impl {
         std::string clip;
         bool started = false;
         AudioBus bus = AudioBus::Sfx;
+        bool streaming = false;
     };
     std::unordered_map<entt::entity, Voice> voices;
     std::unordered_map<std::string, bool> reported;  // clips that failed to load (logged once)
@@ -304,7 +305,8 @@ struct AudioWorld::Impl {
         const std::filesystem::path file = root / relative;
         std::error_code ec;
         const auto size = std::filesystem::file_size(file, ec);
-        ma_uint32 flags = ec || size > kStreamAboveBytes ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE;
+        const bool streaming = source.stream || source.bus == AudioBus::Music || ec || size > kStreamAboveBytes;
+        ma_uint32 flags = streaming ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE;
         std::unique_ptr<VoiceDsp> dsp;
         if (channels == 2u) {
             dsp = std::make_unique<VoiceDsp>();
@@ -351,7 +353,7 @@ struct AudioWorld::Impl {
             reported[source.clip] = true;
             return false;
         }
-        Voice voice{std::move(sound), std::move(dsp), source.clip, false, source.bus};
+        Voice voice{std::move(sound), std::move(dsp), source.clip, false, source.bus, streaming};
         apply(voice, source);
         voices.emplace(e, std::move(voice));
         return true;
@@ -621,6 +623,11 @@ bool AudioWorld::isPlaying(entt::entity entity) const {
     ma_sound* sound = it->second.sound.get();
     // A finished non-looping sound reports "at end" before its playing flag settles.
     return ma_sound_is_playing(sound) == MA_TRUE && ma_sound_at_end(sound) == MA_FALSE;
+}
+
+bool AudioWorld::isStreaming(entt::entity entity) const {
+    const auto it = impl_->voices.find(entity);
+    return it != impl_->voices.end() && it->second.streaming;
 }
 
 float AudioWorld::cursorSeconds(entt::entity entity) const {

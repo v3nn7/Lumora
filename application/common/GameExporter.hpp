@@ -36,9 +36,8 @@ struct ExportTarget {
 ///   <out>/Game/Cooked/Textures/       cooked textures (render::cookTextures)
 ///
 /// The runtime and launcher are those of the target platform, so a Linux editor can export a
-/// Windows game and back. C++ behaviours are compiled for the editor's platform: exporting for
-/// another one leaves the game library out (a warning says so); Lua and visual scripts run
-/// everywhere. The output directory must be empty or not exist. Returns the launcher's path.
+/// Windows game and back. Lua and visual scripts run everywhere without compilation. The output
+/// directory must be empty or not exist. Returns the launcher's path.
 struct GameExport {
     std::filesystem::path projectRoot;
     std::string name;                 // the game's name (launcher file on Windows)

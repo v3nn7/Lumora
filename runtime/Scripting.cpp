@@ -21,20 +21,10 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <charconv>
 #include <format>
 #include <system_error>
-
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#include <unistd.h>
-#endif
 
 namespace lumora {
 
@@ -46,46 +36,6 @@ static_assert(static_cast<int>(Key::W) == static_cast<int>(script::Key::W) &&
               "lumora::script::Key must list the engine's keys in the same order");
 
 namespace {
-
-void* openLibrary(const std::filesystem::path& path, std::string& error) {
-#if defined(_WIN32)
-    HMODULE handle = LoadLibraryW(path.wstring().c_str());
-    if (handle == nullptr) error = std::system_category().message(static_cast<int>(GetLastError()));
-    return reinterpret_cast<void*>(handle);
-#else
-    // RTLD_LOCAL: two generations of the library never resolve each other's symbols.
-    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (handle == nullptr) {
-        const char* message = dlerror();
-        error = message != nullptr ? message : "dlopen failed";
-    }
-    return handle;
-#endif
-}
-
-void* symbol(void* handle, const char* name) {
-#if defined(_WIN32)
-    return reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(handle), name));
-#else
-    return dlsym(handle, name);
-#endif
-}
-
-void closeLibrary(void* handle) {
-#if defined(_WIN32)
-    FreeLibrary(reinterpret_cast<HMODULE>(handle));
-#else
-    dlclose(handle);
-#endif
-}
-
-unsigned long processId() {
-#if defined(_WIN32)
-    return GetCurrentProcessId();
-#else
-    return static_cast<unsigned long>(getpid());
-#endif
-}
 
 entt::entity toEntity(script::Entity e) {
     return static_cast<entt::entity>(static_cast<std::underlying_type_t<entt::entity>>(e));
@@ -819,74 +769,9 @@ int apiNetValue(void* c, script::Entity entity, int command, const char* key, co
 
 } // namespace
 
-// ---- ScriptModule ------------------------------------------------------------------------------
-
-Result<std::shared_ptr<ScriptModule>> ScriptModule::load(const std::filesystem::path& library,
-                                                         const std::filesystem::path& loadDir) {
-    static std::atomic<unsigned> generation{0};
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(library, ec)) {
-        return makeError("game library {} does not exist (build the scripts first)", library.string());
-    }
-    std::filesystem::create_directories(loadDir, ec);
-    const auto copy = loadDir / std::format("{}-{}-{}{}", library.stem().string(), processId(), ++generation,
-                                            library.extension().string());
-    std::filesystem::copy_file(library, copy, std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec) return makeError("cannot copy {} to {}: {}", library.string(), copy.string(), ec.message());
-
-    std::shared_ptr<ScriptModule> module(new ScriptModule());
-    module->copy_ = copy;
-    std::string error;
-    module->handle_ = openLibrary(copy, error);
-    if (module->handle_ == nullptr) return makeError("cannot load {}: {}", library.string(), error);
-
-    using AbiFn = std::uint32_t (*)();
-    using CountFn = std::uint32_t (*)();
-    using NameFn = const char* (*)(std::uint32_t);
-    auto abi = reinterpret_cast<AbiFn>(symbol(module->handle_, "lumora_script_abi"));
-    auto count = reinterpret_cast<CountFn>(symbol(module->handle_, "lumora_script_count"));
-    auto name = reinterpret_cast<NameFn>(symbol(module->handle_, "lumora_script_name"));
-    module->create = reinterpret_cast<CreateFn>(symbol(module->handle_, "lumora_script_create"));
-    module->start = reinterpret_cast<StepFn>(symbol(module->handle_, "lumora_script_start"));
-    module->update = reinterpret_cast<UpdateFn>(symbol(module->handle_, "lumora_script_update"));
-    module->destroy = reinterpret_cast<DestroyFn>(symbol(module->handle_, "lumora_script_destroy"));
-    module->collision = reinterpret_cast<CollisionFn>(symbol(module->handle_, "lumora_script_collision"));
-    module->network = reinterpret_cast<NetworkFn>(symbol(module->handle_, "lumora_script_network"));
-    module->lastError = reinterpret_cast<ErrorFn>(symbol(module->handle_, "lumora_script_last_error"));
-    if (abi == nullptr || count == nullptr || name == nullptr || module->create == nullptr || module->start == nullptr ||
-        module->update == nullptr || module->destroy == nullptr || module->lastError == nullptr ||
-        module->collision == nullptr || module->network == nullptr) {
-        return makeError("{} is not a Lumora game library (entry points missing)", library.string());
-    }
-    if (abi() != LUMORA_SCRIPT_ABI) {
-        return makeError("{} uses scripting ABI {}, this editor {} - rebuild the scripts", library.string(), abi(),
-                         LUMORA_SCRIPT_ABI);
-    }
-    for (std::uint32_t i = 0, n = count(); i < n; ++i) {
-        const char* behaviour = name(i);
-        module->names_.emplace_back(behaviour != nullptr ? behaviour : "");
-    }
-    log::info("Script", "loaded {} ({} behaviours)", library.filename().string(), module->names_.size());
-    return module;
-}
-
-ScriptModule::~ScriptModule() {
-    if (handle_ != nullptr) closeLibrary(handle_);
-    std::error_code ec;
-    if (!copy_.empty()) std::filesystem::remove(copy_, ec);
-}
-
-int ScriptModule::find(std::string_view name) const noexcept {
-    for (std::size_t i = 0; i < names_.size(); ++i) {
-        if (names_[i] == name) return static_cast<int>(i);
-    }
-    return -1;
-}
-
 // ---- ScriptRunner ----------------------------------------------------------------------------
 
-ScriptRunner::ScriptRunner(Scene& scene, std::shared_ptr<ScriptModule> module, const InputState* input)
-    : scene_(scene), module_(std::move(module)) {
+ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene) {
     context_.scene = &scene_;
     context_.input = input;
     api_.abi = LUMORA_SCRIPT_ABI;
@@ -950,9 +835,9 @@ ScriptRunner::ScriptRunner(Scene& scene, std::shared_ptr<ScriptModule> module, c
 ScriptRunner::~ScriptRunner() { destroyInstances(); }
 
 ScriptRunner::Kind ScriptRunner::kindOf(std::string_view behaviour) noexcept {
-    if (behaviour.ends_with(".lua")) return Kind::Lua;
+    if (behaviour.ends_with(".luau") || behaviour.ends_with(".lua")) return Kind::Lua;
     if (behaviour.ends_with(".lgraph")) return Kind::Graph;
-    return Kind::Native;
+    return Kind::Unsupported;
 }
 
 ScriptRunner::Instance::Instance(std::uint64_t e, std::string b, Kind k) : entity(e), behaviour(std::move(b)), kind(k) {}
@@ -964,10 +849,9 @@ std::string ScriptRunner::errorOf(const Instance& instance) const {
     switch (instance.kind) {
         case Kind::Lua: return instance.lua ? instance.lua->error() : std::string("?");
         case Kind::Graph: return instance.graph ? instance.graph->error() : std::string("?");
-        case Kind::Native: break;
+        case Kind::Unsupported: break;
     }
-    const char* message = module_ ? module_->lastError() : nullptr;
-    return message != nullptr ? message : "?";
+    return "unsupported script type (use .luau, .lua, or .lgraph)";
 }
 
 void ScriptRunner::reportFailure(const Instance& instance, const char* phase) {
@@ -980,7 +864,7 @@ bool ScriptRunner::callStart(Instance& instance) {
     switch (instance.kind) {
         case Kind::Lua: return instance.lua->start();
         case Kind::Graph: return instance.graph->start();
-        case Kind::Native: return module_->start(instance.object) == 0;
+        case Kind::Unsupported: return false;
     }
     return false;
 }
@@ -989,7 +873,7 @@ bool ScriptRunner::callUpdate(Instance& instance, float dt) {
     switch (instance.kind) {
         case Kind::Lua: return instance.lua->update(dt);
         case Kind::Graph: return instance.graph->update(dt);
-        case Kind::Native: return module_->update(instance.object, dt) == 0;
+        case Kind::Unsupported: return false;
     }
     return false;
 }
@@ -998,7 +882,7 @@ bool ScriptRunner::callCollision(Instance& instance, std::uint64_t other) {
     switch (instance.kind) {
         case Kind::Lua: return instance.lua->collision(other);
         case Kind::Graph: return instance.graph->collision(other);
-        case Kind::Native: return module_->collision(instance.object, other) == 0;
+        case Kind::Unsupported: return false;
     }
     return false;
 }
@@ -1007,16 +891,12 @@ bool ScriptRunner::callNetwork(Instance& instance, const net::NetScriptEvent& ev
     switch (instance.kind) {
         case Kind::Lua: return instance.lua->network(event);
         case Kind::Graph: return instance.graph->network(event);
-        case Kind::Native:
-            return module_->network(instance.object, static_cast<int>(event.kind), static_cast<int>(event.peer),
-                                    event.name.c_str(), event.data.data(), static_cast<std::uint32_t>(event.data.size())) == 0;
+        case Kind::Unsupported: return false;
     }
     return false;
 }
 
 void ScriptRunner::release(Instance& instance) {
-    if (instance.kind == Kind::Native && instance.object != nullptr && module_) module_->destroy(instance.object);
-    instance.object = nullptr;
     instance.lua.reset();
     instance.graph.reset();
 }
@@ -1066,24 +946,10 @@ bool ScriptRunner::createInstance(entt::entity e, const ScriptComponent& script)
             instance.graph = std::make_unique<visual::GraphInstance>(std::move(g), &api_, id);
             break;
         }
-        case Kind::Native: {
-            if (!module_) {
-                log::warn("Script", "'{}' (entity '{}') is a C++ behaviour, but the project has no compiled game library",
-                          script.behaviour, entityName());
-                return false;
-            }
-            const int index = module_->find(script.behaviour);
-            if (index < 0) {
-                log::warn("Script", "no behaviour named '{}' in the game library (entity '{}')", script.behaviour, entityName());
-                return false;
-            }
-            instance.object = module_->create(static_cast<std::uint32_t>(index), &api_, id);
-            if (instance.object == nullptr) {
-                log::error("Script", "creating {} failed: {}", script.behaviour, module_->lastError());
-                return false;
-            }
-            break;
-        }
+        case Kind::Unsupported:
+            log::warn("Script", "'{}' (entity '{}') is not a Luau (.luau/.lua) or Visual Script (.lgraph) file",
+                      script.behaviour, entityName());
+            return false;
     }
     instances_.push_back(std::move(instance));
     return true;
@@ -1211,6 +1077,7 @@ void ScriptRunner::restartBehaviour(const std::string& behaviour) {
 void ScriptRunner::checkScriptFiles(double now) {
     if (now < nextFileCheck_) return;
     nextFileCheck_ = now + 0.5;
+    context_.screens.reloadModified();
     std::vector<std::string> changed;
     if (lua_) changed = lua_->changedFiles();
     for (auto it = graphs_.begin(); it != graphs_.end();) {
@@ -1263,12 +1130,7 @@ void ScriptRunner::update(float dt, double simulatedSeconds) {
 void ScriptRunner::setProjectRoot(std::filesystem::path root) {
     if (root != context_.projectRoot) {
         // Lua classes and graphs are cached per project.
-        std::erase_if(instances_, [&](Instance& instance) {
-            if (instance.kind == Kind::Native) return false;
-            release(instance);
-            scripted_.erase(instance.entity);
-            return true;
-        });
+        destroyInstances();
         lua_.reset();
         graphs_.clear();
     }
@@ -1287,14 +1149,6 @@ void ScriptRunner::restart() {
     context_.pendingDestroy.clear();
     context_.pendingScene.clear();
     created_ = false;
-}
-
-void ScriptRunner::reload(std::shared_ptr<ScriptModule> module) {
-    destroyInstances();  // with the old library still loaded: its code runs the destructors
-    module_ = std::move(module);
-    created_ = false;
-    createInstances();
-    log::info("Script", "reloaded: {} behaviour instances", instances_.size());
 }
 
 } // namespace lumora

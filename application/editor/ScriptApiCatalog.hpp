@@ -6,20 +6,19 @@
 
 namespace lumora::editor {
 
-/// What the code editor offers while typing a gameplay script: Lumora's scripting API
-/// (lumora/Script.hpp), so completions and the SDK cannot drift apart (a test checks every
-/// Behaviour method is listed here).
+/// What the code editor offers while typing a Lua gameplay script: Lumora's Lua API
+/// (runtime/LuaPrelude.lua), so completions and the runtime cannot drift apart.
 struct ScriptApiEntry {
     enum class Scope {
-        Behaviour,    // methods callable inside a behaviour: position(), move(v), ...
-        Type,         // Vec3, Entity, LUMORA_BEHAVIOUR, ...
-        Key,          // Key::W ...
-        MouseButton,  // MouseButton::Left ...
-        Member,       // after '.': Vec3 and RayHit fields
+        Behaviour,    // methods callable on self: self:position(), self:move(v), ...
+        Global,       // Behaviour, vec3, print, require, ...
+        Key,          // "W", "Space", ...
+        MouseButton,  // "Left", "Right", "Middle"
+        Member,       // after '.' or ':': vec3 and raycast hit fields/methods
     };
     Scope scope;
     const char* name;       // what is typed and matched
-    const char* signature;  // shown in the list, e.g. "setPosition(Vec3 v)"
+    const char* signature;  // shown in the list, e.g. "setPosition(v)"
     const char* doc;        // one line, shown as the tooltip and in the list
 };
 

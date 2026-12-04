@@ -310,7 +310,11 @@ public:
     void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override {
         p->setRenderHint(QPainter::Antialiasing);
         const QRectF body(0, 0, width_, height_);
-        if (glow_ > 0.0f) {
+        if (paused_) {
+            p->setPen(QPen(QColor(246, 200, 68), 3.5));
+            p->setBrush(Qt::NoBrush);
+            p->drawRoundedRect(body.adjusted(-4, -4, 4, 4), 9, 9);
+        } else if (glow_ > 0.0f) {
             QColor halo = kLive;
             halo.setAlphaF(0.85f * glow_);
             p->setPen(QPen(halo, 3));
@@ -330,6 +334,21 @@ public:
         QPainterPath header;
         header.addRoundedRect(QRectF(0, 0, width_, kHeader), 6, 6);
         p->fillPath(header, categoryColor(def_.category));
+        if (breakpoint_) {
+            p->setPen(QPen(QColor(255, 230, 230), 1.2));
+            p->setBrush(QColor(230, 58, 58));
+            p->drawEllipse(QPointF(width_ - 12, kHeader * 0.5), 5.5, 5.5);
+        }
+        if (paused_) {
+            QPainterPath arrow;
+            arrow.moveTo(width_ - 26, kHeader * 0.5 - 5);
+            arrow.lineTo(width_ - 18, kHeader * 0.5);
+            arrow.lineTo(width_ - 26, kHeader * 0.5 + 5);
+            arrow.closeSubpath();
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(246, 200, 68));
+            p->drawPath(arrow);
+        }
         p->setPen(Qt::white);
         QFont f = p->font();
         f.setBold(true);
@@ -357,6 +376,17 @@ public:
         glow_ = glow;
         values_ = std::move(values);
         if (!same) update();
+    }
+    void setBreakpoint(bool on) {
+        if (breakpoint_ == on) return;
+        breakpoint_ = on;
+        update();
+    }
+    [[nodiscard]] bool hasBreakpoint() const noexcept { return breakpoint_; }
+    void setPaused(bool on) {
+        if (paused_ == on) return;
+        paused_ = on;
+        update();
     }
     [[nodiscard]] float glow() const { return glow_; }
     [[nodiscard]] QString value(int pin) const {
@@ -512,6 +542,8 @@ private:
     bool compact_ = false;
     qreal width_ = kNodeWidth;
     float glow_ = 0.0f;
+    bool breakpoint_ = false;
+    bool paused_ = false;
     std::map<int, QString> values_;  // output pin index -> live value
     qreal height_ = 0.0;
     std::vector<GraphPinItem*> inputs_;
@@ -944,6 +976,31 @@ GraphEditorPanel::GraphEditorPanel(QString projectRoot, GraphKind kind, QWidget*
     bar->addWidget(fit);
     bar->addWidget(saveButton);
     layout->addLayout(bar);
+
+    // Visual Script Debugger bar (visible while paused on a node breakpoint / step).
+    debugBar_ = new QWidget;
+    debugBar_->setStyleSheet(QStringLiteral(
+        "QWidget { background: #2b2416; border: 1px solid #6b5320; border-radius: 5px; }"
+        "QLabel { border: none; color: #f6d365; font-weight: 600; }"
+        "QToolButton { background: #3a301d; border: 1px solid #755b26; border-radius: 4px; padding: 3px 8px; color: #f4f6f9; }"
+        "QToolButton:hover { background: #4c3f24; }"));
+    auto* dbLayout = new QHBoxLayout(debugBar_);
+    dbLayout->setContentsMargins(8, 4, 8, 4);
+    dbLayout->setSpacing(6);
+    debugLabel_ = new QLabel(tr("Paused"));
+    dbLayout->addWidget(debugLabel_, 1);
+    auto* contBtn = new QToolButton;
+    contBtn->setText(tr("▶ Continue"));
+    contBtn->setToolTip(tr("Resume execution until next breakpoint (F5)"));
+    connect(contBtn, &QToolButton::clicked, this, [this] { emit debugActionRequested(visual::debug::Action::Continue); });
+    auto* stepBtn = new QToolButton;
+    stepBtn->setText(tr("↷ Step Node"));
+    stepBtn->setToolTip(tr("Execute this node and pause at the next node (F10)"));
+    connect(stepBtn, &QToolButton::clicked, this, [this] { emit debugActionRequested(visual::debug::Action::Step); });
+    dbLayout->addWidget(contBtn);
+    dbLayout->addWidget(stepBtn);
+    debugBar_->hide();
+    layout->addWidget(debugBar_);
     connect(undoButton, &QToolButton::clicked, this, &GraphEditorPanel::undo);
     connect(redoButton, &QToolButton::clicked, this, &GraphEditorPanel::redo);
     connect(comment, &QToolButton::clicked, this, &GraphEditorPanel::commentSelection);
@@ -1072,6 +1129,11 @@ GraphEditorPanel::GraphEditorPanel(QString projectRoot, GraphKind kind, QWidget*
         });
     } else {
         liveTimer_->start();
+        auto* bpShortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
+        bpShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(bpShortcut, &QShortcut::activated, this, [this] {
+            for (int id : selectedNodes()) toggleBreakpoint(id);
+        });
     }
     setEnabled(true);
 }
@@ -1400,6 +1462,51 @@ void GraphEditorPanel::refreshLive() {
     }
 }
 
+void GraphEditorPanel::toggleBreakpoint(int nodeId) {
+    if (kind_ != GraphKind::VisualScript || liveKey_.empty()) return;
+    const auto it = nodes_.find(nodeId);
+    if (it == nodes_.end() || it->second->def().pure) return;
+    std::set<int> bps = visual::debug::breakpoints(liveKey_);
+    const bool enable = !bps.contains(nodeId);
+    if (enable) bps.insert(nodeId);
+    else bps.erase(nodeId);
+    visual::debug::setBreakpoints(liveKey_, bps);
+    it->second->setBreakpoint(enable);
+}
+
+std::set<int> GraphEditorPanel::breakpoints() const {
+    return liveKey_.empty() ? std::set<int>{} : visual::debug::breakpoints(liveKey_);
+}
+
+void GraphEditorPanel::setDebugPaused(const visual::debug::PauseState& state) {
+    clearDebugPaused();
+    if (kind_ != GraphKind::VisualScript) return;
+    pausedNodeId_ = state.nodeId;
+    if (const auto it = nodes_.find(state.nodeId); it != nodes_.end()) {
+        it->second->setPaused(true);
+        view_->centerOn(it->second);
+    }
+    QString details = tr("Paused at %1").arg(QString::fromStdString(state.nodeTitle));
+    if (!state.entityName.empty()) details += tr(" (%1)").arg(QString::fromStdString(state.entityName));
+    if (!state.variables.empty()) {
+        QStringList vars;
+        for (const auto& [k, v] : state.variables) {
+            vars << QStringLiteral("%1=%2").arg(QString::fromStdString(k), QString::fromStdString(v));
+        }
+        details += QStringLiteral("   ·   ") + vars.join(QStringLiteral(", "));
+    }
+    debugLabel_->setText(details);
+    debugBar_->show();
+}
+
+void GraphEditorPanel::clearDebugPaused() {
+    if (pausedNodeId_ != 0) {
+        if (const auto it = nodes_.find(pausedNodeId_); it != nodes_.end()) it->second->setPaused(false);
+        pausedNodeId_ = 0;
+    }
+    if (debugBar_ != nullptr) debugBar_->hide();
+}
+
 float GraphEditorPanel::nodeGlow(int id) const {
     const auto it = nodes_.find(id);
     return it != nodes_.end() ? it->second->glow() : 0.0f;
@@ -1640,6 +1747,11 @@ QMenu* GraphEditorPanel::contextMenuAt(QPointF scenePosition, QWidget* parent) {
                 ->setShortcut(QKeySequence::Delete);
         }
         menu->addAction(app::theme::icon(QStringLiteral("plus")), tr("Duplicate"), [this, id] { duplicateNode(id); });
+        if (kind_ == GraphKind::VisualScript && !nodeItem->def().pure) {
+            const bool hasBp = nodeItem->hasBreakpoint();
+            menu->addAction(hasBp ? tr("Remove Breakpoint (F9)") : tr("Add Breakpoint (F9)"),
+                            [this, id] { toggleBreakpoint(id); });
+        }
         const bool hasLinks = std::ranges::any_of(links_, [id](const Link& l) { return l.fromNode == id || l.toNode == id; });
         menu->addAction(app::theme::icon(QStringLiteral("close")), tr("Break All Links"), [this, id] { disconnectNode(id); })
             ->setEnabled(hasLinks);
@@ -1929,6 +2041,10 @@ bool GraphEditorPanel::open(const QString& path) {
     file_ = path;
     liveKey_ = visual::trace::keyOf(std::filesystem::path(path.toStdU16String()));
     loadDocument(doc);
+    if (kind_ == GraphKind::VisualScript) {
+        const std::set<int> bps = visual::debug::breakpoints(liveKey_);
+        for (const auto& [id, item] : nodes_) item->setBreakpoint(bps.contains(id));
+    }
     undo_.clear();
     redo_.clear();
     commitTimer_->stop();

@@ -26,6 +26,10 @@ public:
     bool open(const std::filesystem::path& projectRoot, const std::string& key);
     /// Closes a document; an empty key closes all.
     void close(const std::string& key);
+    /// Reloads any open document whose .lui file changed on disk; returns how many reloaded.
+    int reloadModified();
+    /// Immediately reloads an open document matching `file` (e.g. saved in the UI Editor).
+    bool reload(const std::filesystem::path& file);
     [[nodiscard]] bool isOpen(const std::string& key) const;
     [[nodiscard]] std::size_t openCount() const noexcept { return open_.size(); }
 
@@ -42,6 +46,8 @@ public:
 private:
     struct Open {
         std::string key;
+        std::filesystem::path file;
+        std::filesystem::file_time_type modified{};
         UiDocument document;
         std::map<std::string, float> scroll;  // scrolled panels, by path
     };

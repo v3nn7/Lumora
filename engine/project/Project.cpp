@@ -25,7 +25,7 @@ constexpr std::array kTemplates{
     ProjectTemplateInfo{ProjectTemplate::PhysicsPlayground, "physics", "Physics Playground",
                         "Rigid bodies on Jolt Physics: a tower of crates, rolling balls and a spinning paddle. Press Play."},
     ProjectTemplateInfo{ProjectTemplate::Platformer, "platformer", "Platformer",
-                        "A small game: run and jump with WASD and Space, collect the coins. C++ scripts included."},
+                        "A small game: run and jump with WASD and Space, collect the coins. Lua scripts included."},
 };
 } // namespace
 

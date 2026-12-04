@@ -147,7 +147,7 @@ TEST(UiDocument, OpenedByScriptsClickedChangedAndRetold) {
     InputState input;
     Simulation sim(scene);
     sim.setProjectRoot(dir.path());
-    sim.setScripts(nullptr, &input);
+    sim.setScripts(&input);
     sim.hud().screenSize = {800.0f, 600.0f};
     sim.step();  // opens the document (and draws it next step)
     sim.step();
@@ -207,4 +207,29 @@ TEST(UiDocument, ScreensOpenInOrderAndCloseByKey) {
     EXPECT_TRUE(screens.isOpen("B.lui"));
     screens.close("");
     EXPECT_EQ(screens.openCount(), 0u);
+}
+
+TEST(UiDocument, HotReloadsOpenDocumentsWhenSaved) {
+    test::TempDir dir;
+    const auto file = dir.path() / "Content" / "UI" / "Menu.lui";
+    UiDocument doc = menuDocument();
+    ASSERT_TRUE(saveUiDocument(doc, file).has_value());
+    UiScreens screens;
+    ASSERT_TRUE(screens.open(dir.path(), "Content/UI/Menu.lui"));
+    ASSERT_NE(screens.widget("Title"), nullptr);
+    EXPECT_EQ(screens.widget("Title")->text, "Title");
+
+    // Edit the file on disk and bump its timestamp: reloadModified() picks it up live.
+    findUiWidget(doc.root, "Title")->text = "Updated Title";
+    ASSERT_TRUE(saveUiDocument(doc, file).has_value());
+    std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now() + std::chrono::seconds(2));
+    EXPECT_EQ(screens.reloadModified(), 1);
+    EXPECT_EQ(screens.widget("Title")->text, "Updated Title");
+    EXPECT_EQ(screens.reloadModified(), 0) << "already up to date";
+
+    // Explicit reload(file) refreshes immediately without waiting for timestamp changes.
+    findUiWidget(doc.root, "Title")->text = "Instant Reload";
+    ASSERT_TRUE(saveUiDocument(doc, file).has_value());
+    EXPECT_TRUE(screens.reload(file));
+    EXPECT_EQ(screens.widget("Title")->text, "Instant Reload");
 }

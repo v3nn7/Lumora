@@ -5,9 +5,12 @@
 #include "editor/TransformGizmo.hpp"
 #include "renderer/Overlay.hpp"
 #include "scene/Camera.hpp"
+#include "scene/Landscape.hpp"
 #include "scene/Picking.hpp"
 
+#include <filesystem>
 #include <functional>
+#include <optional>
 
 namespace lumora {
 struct HudCanvas;
@@ -17,6 +20,7 @@ class AssetLibrary;
 namespace lumora::editor {
 
 class EditorContext;
+class LandscapeEditorPanel;
 
 /// Editor behaviour for the 3D viewport: fly camera, click selection, play-mode camera and
 /// forwarding of editor shortcuts that arrive while the native viewport has focus.
@@ -54,6 +58,8 @@ public:
     glm::vec2 viewportPixels{0.0f};     // the viewport's size in target pixels (set by the window)
     float pixelRatio = 1.0f;            // target pixels per window pixel
     AssetLibrary* assets = nullptr;  // project asset library (meshes for rendering and picking)
+    LandscapeEditorPanel* landscape = nullptr;  // active terrain/foliage brush panel
+    std::filesystem::path projectRoot;
     const HudCanvas* hud = nullptr;  // the game's HUD while playing
     const DebugDraw* debug = nullptr;  // behaviours' debug shapes (play mode)
     bool pilotSceneCamera = true;  // in play mode, look through the scene's primary camera
@@ -83,6 +89,8 @@ private:
     void drawRemoteMarkers(const Scene& scene);
     /// Range sphere, cone or direction of the selected light (editing only).
     void drawLightOf(const Scene& scene, entt::entity e);
+    /// Live 3D terrain brush ring when Landscape Sculpt / Paint / Foliage mode is active.
+    void drawLandscapeBrush(const Scene& scene);
 
     EditorContext& ctx_;
     FlyCameraController camera_;
@@ -101,6 +109,9 @@ private:
     TransformGizmo gizmo_;
     render::OverlayGeometry overlay_;
     Uuid dragTarget_;
+    std::optional<TerrainRayHit> brushHover_;
+    bool brushDragging_ = false;
+    Qt::KeyboardModifiers brushModifiers_;
 };
 
 } // namespace lumora::editor

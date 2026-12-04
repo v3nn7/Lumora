@@ -4,17 +4,20 @@
 
 #include "runtime/ScriptNames.hpp"
 
-extern "C" {
-#include <lauxlib.h>
 #include <lua.h>
+#include <luacode.h>
 #include <lualib.h>
-}
+#include <Luau/CodeGen.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <system_error>
 
@@ -30,19 +33,25 @@ constexpr const char kPrelude[] =
 using script::Entity;
 using script::kNoEntity;
 
-LuaHost& hostOf(lua_State* L) { return **static_cast<LuaHost**>(lua_getextraspace(L)); }
+LuaHost& hostOf(lua_State* L) { return *static_cast<LuaHost*>(lua_callbacks(L)->userdata); }
 const script::EngineApi& api(lua_State* L) { return *hostOf(L).api(); }
 void* ctx(lua_State* L) { return hostOf(L).api()->context; }
 
+int takeRef(lua_State* L) {
+    const int ref = lua_ref(L, -1);
+    lua_pop(L, 1);
+    return ref;
+}
+
 Entity checkEntity(lua_State* L, int index) {
     if (lua_isnoneornil(L, index)) return kNoEntity;
-    return static_cast<Entity>(luaL_checkinteger(L, index));
+    return static_cast<Entity>(luaL_checknumber(L, index));
 }
 void pushEntity(lua_State* L, Entity e) {
     if (e == kNoEntity) {
         lua_pushnil(L);
     } else {
-        lua_pushinteger(L, static_cast<lua_Integer>(e));
+        lua_pushnumber(L, static_cast<double>(e));
     }
 }
 float num(lua_State* L, int index) { return static_cast<float>(luaL_checknumber(L, index)); }
@@ -79,7 +88,7 @@ int lFindAll(lua_State* L) {
     }
     lua_createtable(L, total, 0);
     for (int i = 0; i < total; ++i) {
-        lua_pushinteger(L, static_cast<lua_Integer>(out[static_cast<std::size_t>(i)]));
+        lua_pushnumber(L, static_cast<double>(out[static_cast<std::size_t>(i)]));
         lua_rawseti(L, -2, i + 1);
     }
     return 1;
@@ -507,22 +516,71 @@ bool safeRelative(std::string_view relative) {
     return std::none_of(p.begin(), p.end(), [](const std::filesystem::path& part) { return part == ".."; });
 }
 
-/// require("util.math") loads Scripts/util/math.lua once and returns what it returned.
+/// Compiles Luau source text into bytecode and pushes the chunk onto the stack.
+bool compileAndLoad(lua_State* L, std::string_view code, const std::string& chunkName, int envIdx, bool compileNative,
+                    std::string& error) {
+    lua_CompileOptions opts{};
+    opts.optimizationLevel = compileNative ? 2 : 1;
+    opts.debugLevel = 2;
+    opts.typeInfoLevel = 1;
+    std::size_t bcSize = 0;
+    char* bc = luau_compile(code.data(), code.size(), &opts, &bcSize);
+    if (bc == nullptr) {
+        error = "out of memory compiling Luau script";
+        return false;
+    }
+    if (bcSize > 0 && bc[0] == 0) {
+        std::string msg(bc + 1, bcSize - 1);
+        std::free(bc);
+        if (!chunkName.empty()) {
+            const std::string_view display =
+                (chunkName[0] == '@' || chunkName[0] == '=') ? std::string_view(chunkName).substr(1) : std::string_view(chunkName);
+            if (!display.empty() && msg.find(display) == std::string::npos) {
+                error = std::string(display) + msg;
+                return false;
+            }
+        }
+        error = std::move(msg);
+        return false;
+    }
+    const int status = luau_load(L, chunkName.c_str(), bc, bcSize, envIdx);
+    std::free(bc);
+    if (status != LUA_OK) {
+        const char* msg = lua_tostring(L, -1);
+        error = msg != nullptr ? msg : "failed to load Luau chunk";
+        lua_pop(L, 1);
+        return false;
+    }
+    if (compileNative) {
+        Luau::CodeGen::compile(L, -1, 0);
+    }
+    return true;
+}
+
+/// require("util.math") loads Scripts/util/math.luau (or .lua) once and returns what it returned.
 int lRequire(lua_State* L) {
     std::string name = luaL_checkstring(L, 1);
     lua_getfield(L, LUA_REGISTRYINDEX, "lumora.modules");
     lua_getfield(L, -1, name.c_str());
     if (!lua_isnil(L, -1)) return 1;
     lua_pop(L, 1);
-    std::string relative = name;
-    std::replace(relative.begin(), relative.end(), '.', '/');
-    relative = "Scripts/" + relative + ".lua";
+    std::string base = name;
+    std::replace(base.begin(), base.end(), '.', '/');
+    std::string relative = "Scripts/" + base + ".luau";
     if (!safeRelative(relative)) return luaL_error(L, "require: invalid module name '%s'", name.c_str());
     bool ok = false;
-    const std::string code = readFile(hostOf(L).projectRoot() / relative, ok);
+    std::string code = readFile(hostOf(L).projectRoot() / relative, ok);
+    if (!ok) {
+        relative = "Scripts/" + base + ".lua";
+        code = readFile(hostOf(L).projectRoot() / relative, ok);
+    }
     if (!ok) return luaL_error(L, "require: %s not found", relative.c_str());
     const std::string chunk = "@" + relative;
-    if (luaL_loadbufferx(L, code.data(), code.size(), chunk.c_str(), "t") != LUA_OK) return lua_error(L);
+    std::string err;
+    if (!compileAndLoad(L, code, chunk, 0, hostOf(L).nativeCodeGenActive(), err)) {
+        lua_pushlstring(L, err.data(), err.size());
+        return lua_error(L);
+    }
     lua_call(L, 0, 1);
     if (lua_isnil(L, -1)) {
         lua_pop(L, 1);
@@ -536,18 +594,233 @@ int lRequire(lua_State* L) {
 int traceback(lua_State* L) {
     const char* message = lua_tostring(L, 1);
     if (message == nullptr) {
-        if (luaL_callmeta(L, 1, "__tostring") && lua_type(L, -1) == LUA_TSTRING) return 1;
-        message = lua_pushfstring(L, "(error object is a %s value)", luaL_typename(L, 1));
+        if (luaL_callmeta(L, 1, "__tostring") && lua_type(L, -1) == LUA_TSTRING) {
+            message = lua_tostring(L, -1);
+        } else {
+            message = lua_pushfstring(L, "(error object is a %s value)", luaL_typename(L, 1));
+        }
     }
-    luaL_traceback(L, L, message, 1);
+    const char* trace = lua_debugtrace(L);
+    std::string full = message != nullptr ? message : "unknown Luau error";
+    if (trace != nullptr && trace[0] != '\0') {
+        full += "\nstack traceback:\n";
+        full += trace;
+    }
+    lua_pushlstring(L, full.data(), full.size());
     return 1;
 }
 
-void watchdog(lua_State* L, lua_Debug*) {
+void watchdogInterrupt(lua_State* L, int gc) {
+    if (gc >= 0) return;  // GC step, not a script safepoint
     if (hostOf(L).overDeadline()) luaL_error(L, "the script ran for too long (an endless loop?)");
 }
 
-/// lua_Alloc with a budget: growing past the limit fails (Lua raises "not enough memory" in the
+// ---- Luau Debugger state & single-step callback ----------------------------------------------
+
+struct LuaDebugState {
+    std::mutex mutex;
+    std::unordered_map<std::string, std::set<int>> breakpoints;
+    lua_debug::PauseHandler handler;
+    lua_debug::Action stepMode = lua_debug::Action::Continue;
+    int stepDepth = 0;
+    std::string stepOutOriginFile;
+    int stepOutOriginLine = 0;
+    std::string lastFile;
+    int lastLine = 0;
+    int lastDepth = -1;
+    bool stopped = false;
+};
+
+LuaDebugState& debugState() {
+    static LuaDebugState s;
+    return s;
+}
+
+bool debuggerActive() {
+    auto& d = debugState();
+    std::scoped_lock lock(d.mutex);
+    if (!d.handler || d.stopped) return false;
+    return !d.breakpoints.empty() || d.stepMode != lua_debug::Action::Continue;
+}
+
+std::string formatLuaValue(lua_State* L, int idx) {
+    const int absIdx = lua_absindex(L, idx);
+    const int t = lua_type(L, absIdx);
+    switch (t) {
+        case LUA_TNIL: return "nil";
+        case LUA_TBOOLEAN: return lua_toboolean(L, absIdx) ? "true" : "false";
+        case LUA_TNUMBER: {
+            const double v = lua_tonumber(L, absIdx);
+            if (std::isfinite(v) && std::floor(v) == v && std::abs(v) < 1e15) {
+                return std::to_string(static_cast<long long>(v));
+            }
+            return std::format("{:.4g}", v);
+        }
+        case LUA_TVECTOR: {
+            const float* v = lua_tovector(L, absIdx);
+            return std::format("vector({:.3g}, {:.3g}, {:.3g})", v[0], v[1], v[2]);
+        }
+        case LUA_TSTRING: {
+            std::size_t len = 0;
+            const char* s = lua_tolstring(L, absIdx, &len);
+            std::string out(s, std::min<std::size_t>(len, 80));
+            if (len > 80) out += "...";
+            return "\"" + out + "\"";
+        }
+        case LUA_TFUNCTION: return "function";
+        case LUA_TTABLE: {
+            // Detect vec3 tables ({ x, y, z } numbers) for readable display.
+            lua_getfield(L, absIdx, "x");
+            lua_getfield(L, absIdx, "y");
+            lua_getfield(L, absIdx, "z");
+            const bool isVec = lua_isnumber(L, -3) && lua_isnumber(L, -2) && lua_isnumber(L, -1);
+            if (isVec) {
+                const double x = lua_tonumber(L, -3), y = lua_tonumber(L, -2), z = lua_tonumber(L, -1);
+                lua_pop(L, 3);
+                return std::format("vec3({:.3g}, {:.3g}, {:.3g})", x, y, z);
+            }
+            lua_pop(L, 3);
+            const int n = lua_objlen(L, absIdx);
+            return n > 0 ? std::format("table[{}]", n) : std::string("table");
+        }
+        default: return lua_typename(L, t);
+    }
+}
+
+void debugStepCallback(lua_State* L, lua_Debug*) {
+    if (hostOf(L).overDeadline()) luaL_error(L, "the script ran for too long (an endless loop?)");
+    lua_Debug info{};
+    if (!lua_getinfo(L, 0, "snl", &info)) return;
+    if (info.source == nullptr || info.source[0] != '@' || info.currentline <= 0) return;
+
+    LuaHost& host = hostOf(L);
+    const std::string fileKey = lua_debug::keyOf(host.projectRoot() / (info.source + 1));
+    const int line = info.currentline;
+    const int depth = lua_stackdepth(L);
+
+    lua_debug::PauseHandler handler;
+    bool shouldPause = false;
+    {
+        auto& d = debugState();
+        std::scoped_lock lock(d.mutex);
+        if (!d.handler || d.stopped) return;
+        // Deduplicate multiple bytecode instructions belonging to the same source line.
+        if (fileKey == d.lastFile && line == d.lastLine && depth == d.lastDepth) return;
+        d.lastFile = fileKey;
+        d.lastLine = line;
+        d.lastDepth = depth;
+
+        const auto bpIt = d.breakpoints.find(fileKey);
+        const bool hitBp = bpIt != d.breakpoints.end() && bpIt->second.contains(line);
+        bool hitStep = false;
+        if (d.stepMode == lua_debug::Action::StepInto) {
+            hitStep = true;
+        } else if (d.stepMode == lua_debug::Action::StepOver && depth <= d.stepDepth) {
+            hitStep = true;
+        } else if (d.stepMode == lua_debug::Action::StepOut && depth < d.stepDepth) {
+            // Skip any remaining return-value store on the caller's call line so StepOut lands on the next line.
+            if (!(fileKey == d.stepOutOriginFile && line == d.stepOutOriginLine)) {
+                hitStep = true;
+            }
+        }
+        if (hitBp || hitStep) {
+            shouldPause = true;
+            handler = d.handler;
+        }
+    }
+    if (!shouldPause) return;
+
+    // Build PauseState: stack trace, local variables, and `self` fields.
+    lua_debug::PauseState state;
+    state.file = fileKey;
+    state.line = line;
+    for (int level = 0; level < 32; ++level) {
+        lua_Debug f{};
+        if (!lua_getinfo(L, level, "snl", &f)) break;
+        lua_debug::StackFrame sf;
+        if (f.source != nullptr && f.source[0] == '@') {
+            sf.file = lua_debug::keyOf(host.projectRoot() / (f.source + 1));
+        } else {
+            sf.file = f.short_src;
+        }
+        sf.function = (f.name != nullptr && f.name[0] != '\0') ? f.name : "<chunk>";
+        sf.line = f.currentline;
+        state.stack.push_back(std::move(sf));
+    }
+    for (int i = 1; i <= 64; ++i) {
+        const char* name = lua_getlocal(L, 0, i);
+        if (name == nullptr) break;
+        if (name[0] != '(') {  // skip internal temporaries
+            const int t = lua_type(L, -1);
+            state.locals.push_back({name, lua_typename(L, t), formatLuaValue(L, -1)});
+            if (std::string_view(name) == "self" && t == LUA_TTABLE) {
+                lua_pushnil(L);
+                int count = 0;
+                while (lua_next(L, -2) != 0 && count < 64) {
+                    if (lua_type(L, -2) == LUA_TSTRING) {
+                        const char* k = lua_tostring(L, -2);
+                        if (k != nullptr && k[0] != '_') {
+                            state.selfFields.push_back(
+                                {k, lua_typename(L, lua_type(L, -1)), formatLuaValue(L, -1)});
+                            ++count;
+                        }
+                    }
+                    lua_pop(L, 1);  // value
+                }
+                if (count >= 64) lua_pop(L, 1);  // remaining key
+                std::sort(state.selfFields.begin(), state.selfFields.end(),
+                          [](const lua_debug::LocalVar& a, const lua_debug::LocalVar& b) { return a.name < b.name; });
+            }
+        }
+        lua_pop(L, 1);
+    }
+
+    // Suspend watchdog while paused at the breakpoint.
+    const auto pauseStart = std::chrono::steady_clock::now();
+    const lua_debug::Action action = handler(state);
+    host.extendDeadline(std::chrono::steady_clock::now() - pauseStart);
+
+    // Record caller's line if stepping out so we land on the line AFTER the call.
+    std::string callerFile;
+    int callerLine = 0;
+    if (action == lua_debug::Action::StepOut) {
+        lua_Debug caller{};
+        if (lua_getinfo(L, 1, "sl", &caller) && caller.source != nullptr && caller.source[0] == '@') {
+            callerFile = lua_debug::keyOf(host.projectRoot() / (caller.source + 1));
+            callerLine = caller.currentline;
+        }
+    }
+
+    auto& d = debugState();
+    std::scoped_lock lock(d.mutex);
+    d.stepOutOriginFile.clear();
+    d.stepOutOriginLine = 0;
+    switch (action) {
+        case lua_debug::Action::Continue:
+            d.stepMode = lua_debug::Action::Continue;
+            break;
+        case lua_debug::Action::StepInto:
+            d.stepMode = lua_debug::Action::StepInto;
+            d.stepDepth = depth;
+            break;
+        case lua_debug::Action::StepOver:
+            d.stepMode = lua_debug::Action::StepOver;
+            d.stepDepth = depth;
+            break;
+        case lua_debug::Action::StepOut:
+            d.stepMode = lua_debug::Action::StepOut;
+            d.stepDepth = depth;
+            d.stepOutOriginFile = std::move(callerFile);
+            d.stepOutOriginLine = callerLine;
+            break;
+        case lua_debug::Action::Stop:
+            d.stepMode = lua_debug::Action::Continue;
+            d.stopped = true;
+            break;
+    }
+}
+
+/// lua_Alloc with a budget: growing past the limit fails (Luau raises "not enough memory" in the
 /// script); shrinking and freeing always work.
 void* limitedAlloc(void* ud, void* ptr, std::size_t osize, std::size_t nsize) {
     auto& memory = *static_cast<LuaHost::Memory*>(ud);
@@ -563,30 +836,38 @@ void* limitedAlloc(void* ud, void* ptr, std::size_t osize, std::size_t nsize) {
     return grown;
 }
 
-int panic(lua_State* L) {
+void panic(lua_State* L, int) {
     const char* message = lua_tostring(L, -1);
-    std::fprintf(stderr, "Lua: unprotected error: %s\n", message != nullptr ? message : "(not a string)");
-    return 0;  // Lua aborts
+    std::fprintf(stderr, "Luau: unprotected error: %s\n", message != nullptr ? message : "(not a string)");
 }
 
-/// load() for source text only: bytecode can corrupt the interpreter and leave the sandbox.
+/// Sandboxed load(source [, chunkname [, mode [, env]]]): source text only, rejects binary chunks.
 int lLoad(lua_State* L) {
-    const int n = lua_gettop(L);
-    lua_pushvalue(L, lua_upvalueindex(1));  // the standard load
-    lua_pushvalue(L, 1);
-    if (n >= 2) {
-        lua_pushvalue(L, 2);
-    } else {
+    std::size_t len = 0;
+    const char* src = luaL_checklstring(L, 1, &len);
+    const char* chunk = luaL_optstring(L, 2, "=(load)");
+    // Reject binary chunks unconditionally (even if caller passed mode "b").
+    if (len > 0 && static_cast<unsigned char>(src[0]) == 27u) {
         lua_pushnil(L);
+        lua_pushliteral(L, "attempt to load a binary chunk (mode is 't')");
+        return 2;
     }
-    lua_pushliteral(L, "t");
-    int args = 3;
-    if (n >= 4) {  // an environment, even nil, only when given (load tells "none" from nil)
-        lua_pushvalue(L, 4);
-        args = 4;
+    if (lua_isstring(L, 3)) {
+        const char* mode = lua_tostring(L, 3);
+        if (mode != nullptr && std::strchr(mode, 't') == nullptr) {
+            lua_pushnil(L);
+            lua_pushliteral(L, "attempt to load a binary chunk (mode is 't')");
+            return 2;
+        }
     }
-    lua_call(L, args, LUA_MULTRET);
-    return lua_gettop(L) - n;
+    const int envIdx = (lua_gettop(L) >= 4 && lua_istable(L, 4)) ? 4 : 0;
+    std::string err;
+    if (!compileAndLoad(L, std::string_view(src, len), chunk, envIdx, false, err)) {
+        lua_pushnil(L);
+        lua_pushlstring(L, err.data(), err.size());
+        return 2;
+    }
+    return 1;
 }
 
 } // namespace
@@ -596,59 +877,51 @@ int lLoad(lua_State* L) {
 LuaHost::LuaHost(const script::EngineApi* api, std::filesystem::path projectRoot) : api_(api), root_(std::move(projectRoot)) {
     L_ = lua_newstate(limitedAlloc, &memory_);
     if (L_ == nullptr) return;
-    lua_atpanic(L_, panic);
-    *static_cast<LuaHost**>(lua_getextraspace(L_)) = this;
+    lua_Callbacks* cb = lua_callbacks(L_);
+    cb->userdata = this;
+    cb->panic = panic;
+    cb->interrupt = watchdogInterrupt;
+    cb->debugstep = debugStepCallback;
 
-    // Safe standard libraries only.
-    const luaL_Reg libs[] = {{LUA_GNAME, luaopen_base},       {LUA_TABLIBNAME, luaopen_table}, {LUA_STRLIBNAME, luaopen_string},
-                             {LUA_MATHLIBNAME, luaopen_math}, {LUA_UTF8LIBNAME, luaopen_utf8}, {LUA_COLIBNAME, luaopen_coroutine},
-                             {LUA_OSLIBNAME, luaopen_os}};
-    for (const luaL_Reg& lib : libs) {
-        luaL_requiref(L_, lib.name, lib.func, 1);
-        lua_pop(L_, 1);
+    if (Luau::CodeGen::isSupported()) {
+        Luau::CodeGen::create(L_);
+        codeGenReady_ = true;
     }
-    // os: only the clock functions.
-    lua_getglobal(L_, "os");
-    for (const char* unsafe : {"execute", "exit", "getenv", "remove", "rename", "tmpname", "setlocale"}) {
-        lua_pushnil(L_);
-        lua_setfield(L_, -2, unsafe);
-    }
-    lua_pop(L_, 1);
-    for (const char* unsafe : {"dofile", "loadfile", "collectgarbage"}) {
-        lua_pushnil(L_);
-        lua_setglobal(L_, unsafe);
-    }
-    lua_getglobal(L_, "load");
-    lua_pushcclosure(L_, lLoad, 1);
-    lua_setglobal(L_, "load");
-    lua_getglobal(L_, "string");
+
+    // Luau's standard library is sandboxed by design (no io, package, dofile, loadfile, os.execute, string.dump).
+    luaL_openlibs(L_);
     lua_pushnil(L_);
-    lua_setfield(L_, -2, "dump");  // functions to bytecode: nothing may load it
-    lua_pop(L_, 1);
+    lua_setglobal(L_, "collectgarbage");
+    lua_pushcfunction(L_, lLoad, "load");
+    lua_setglobal(L_, "load");
     lua_newtable(L_);
     lua_setfield(L_, LUA_REGISTRYINDEX, "lumora.modules");
-    lua_pushcfunction(L_, lRequire);
+    lua_pushcfunction(L_, lRequire, "require");
     lua_setglobal(L_, "require");
-
-    lua_sethook(L_, watchdog, LUA_MASKCOUNT, 10000);
 
     // Prelude: returns the `lumora` table used to build classes and instances.
     std::string error;
-    lua_pushcfunction(L_, traceback);
-    if (luaL_loadbufferx(L_, kPrelude, sizeof kPrelude - 1, "=LuaPrelude.lua", "t") != LUA_OK) {
-        api_->log(api_->context, 2, lua_tostring(L_, -1));
-        lua_pop(L_, 2);
+    lua_pushcfunction(L_, traceback, "traceback");
+    if (!compileAndLoad(L_, std::string_view(kPrelude, sizeof kPrelude - 1), "=LuaPrelude.lua", 0, codeGenReady_, error)) {
+        api_->log(api_->context, 2, error.c_str());
+        lua_pop(L_, 1);
         return;
     }
-    luaL_newlib(L_, kEngine);
+    lua_newtable(L_);
+    luaL_register(L_, nullptr, kEngine);
     deadline_ = std::chrono::steady_clock::now() + timeLimit_;
     if (lua_pcall(L_, 1, 1, -3) != LUA_OK) {
-        api_->log(api_->context, 2, lua_tostring(L_, -1));
+        const char* msg = lua_tostring(L_, -1);
+        api_->log(api_->context, 2, msg != nullptr ? msg : "Luau prelude failed");
         lua_pop(L_, 2);
         return;
     }
     lua_setfield(L_, LUA_REGISTRYINDEX, "lumora.host");
     lua_pop(L_, 1);  // traceback
+
+    // Freeze standard libraries & globals for safe-env fastcall optimizations; give the thread its own global table.
+    luaL_sandbox(L_);
+    luaL_sandboxthread(L_);
     ready_ = true;
 }
 
@@ -657,14 +930,26 @@ LuaHost::~LuaHost() {
 }
 
 bool LuaHost::protectedCall(int args, int results, std::string& error) {
+    const bool debugging = debuggerActive();
+    if (codeGenReady_) Luau::CodeGen::setNativeExecutionEnabled(L_, !debugging);
+    if (debugging) {
+        auto& d = debugState();
+        std::scoped_lock lock(d.mutex);
+        d.lastFile.clear();
+        d.lastLine = 0;
+        d.lastDepth = -1;
+    }
+    lua_singlestep(L_, debugging ? 1 : 0);
+
     const int base = lua_gettop(L_) - args;  // the function's index
-    lua_pushcfunction(L_, traceback);
+    lua_pushcfunction(L_, traceback, "traceback");
     lua_insert(L_, base);
     deadline_ = std::chrono::steady_clock::now() + timeLimit_;
     const int status = lua_pcall(L_, args, results, base);
+    lua_singlestep(L_, 0);
     lua_remove(L_, base);
     if (status != LUA_OK) {
-        error = lua_tostring(L_, -1) != nullptr ? lua_tostring(L_, -1) : "unknown Lua error";
+        error = lua_tostring(L_, -1) != nullptr ? lua_tostring(L_, -1) : "unknown Luau error";
         lua_pop(L_, 1);
         return false;
     }
@@ -673,14 +958,10 @@ bool LuaHost::protectedCall(int args, int results, std::string& error) {
 
 bool LuaHost::run(const std::string& code, std::string& error) {
     if (L_ == nullptr) {
-        error = "Lua is not available";
+        error = "Luau is not available";
         return false;
     }
-    if (luaL_loadbufferx(L_, code.data(), code.size(), "=chunk", "t") != LUA_OK) {
-        error = lua_tostring(L_, -1);
-        lua_pop(L_, 1);
-        return false;
-    }
+    if (!compileAndLoad(L_, code, "=chunk", 0, codeGenReady_ && !debuggerActive(), error)) return false;
     return protectedCall(0, 0, error);
 }
 
@@ -701,9 +982,8 @@ int LuaHost::loadClass(const std::string& file, std::string& error) {
     const auto modified = std::filesystem::last_write_time(path, ec);
 
     const std::string chunk = "@" + file;
-    if (luaL_loadbufferx(L_, code.data(), code.size(), chunk.c_str(), "t") != LUA_OK) {
-        error = lua_tostring(L_, -1);
-        lua_pop(L_, 1);
+    const bool compileNative = codeGenReady_ && !debuggerActive();
+    if (!compileAndLoad(L_, code, chunk, 0, compileNative, error)) {
         classes_[file] = {LUA_NOREF, modified};  // remembered so the editor only reports it again after a change
         return LUA_NOREF;
     }
@@ -721,14 +1001,14 @@ int LuaHost::loadClass(const std::string& file, std::string& error) {
         classes_[file] = {LUA_NOREF, modified};
         return LUA_NOREF;
     }
-    const int ref = luaL_ref(L_, LUA_REGISTRYINDEX);
+    const int ref = takeRef(L_);
     classes_[file] = {ref, modified};
     return ref;
 }
 
 std::unique_ptr<LuaInstance> LuaHost::create(const std::string& file, Entity entity, std::string& error) {
     if (L_ == nullptr || !ready_) {
-        error = "Lua is not available";
+        error = "Luau is not available";
         return nullptr;
     }
     const bool cachedFailure = classes_.contains(file) && classes_[file].ref == LUA_NOREF;
@@ -740,10 +1020,10 @@ std::unique_ptr<LuaInstance> LuaHost::create(const std::string& file, Entity ent
     lua_getfield(L_, LUA_REGISTRYINDEX, "lumora.host");
     lua_getfield(L_, -1, "new");
     lua_remove(L_, -2);
-    lua_rawgeti(L_, LUA_REGISTRYINDEX, classRef);
+    lua_getref(L_, classRef);
     lua_pushinteger(L_, static_cast<lua_Integer>(entity));
     if (!protectedCall(2, 1, error)) return nullptr;
-    const int ref = luaL_ref(L_, LUA_REGISTRYINDEX);
+    const int ref = takeRef(L_);
     return std::unique_ptr<LuaInstance>(new LuaInstance(*this, ref, file));
 }
 
@@ -754,7 +1034,7 @@ std::vector<std::string> LuaHost::changedFiles() {
         const auto modified = std::filesystem::last_write_time(root_ / it->first, ec);
         if (!ec && modified != it->second.modified) {
             changed.push_back(it->first);
-            if (it->second.ref != LUA_NOREF) luaL_unref(L_, LUA_REGISTRYINDEX, it->second.ref);
+            if (it->second.ref != LUA_NOREF) lua_unref(L_, it->second.ref);
             it = classes_.erase(it);
         } else {
             ++it;
@@ -771,13 +1051,13 @@ std::vector<std::string> LuaHost::changedFiles() {
 // ---- LuaInstance ------------------------------------------------------------------------------
 
 LuaInstance::~LuaInstance() {
-    if (host_.L_ != nullptr) luaL_unref(host_.L_, LUA_REGISTRYINDEX, ref_);
+    if (host_.L_ != nullptr && ref_ != LUA_NOREF) lua_unref(host_.L_, ref_);
 }
 
 // kind: 0 no argument, 1 number, 2 entity
 bool LuaInstance::call(const char* method, int kind, double number) {
     lua_State* L = host_.L_;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, ref_);
+    lua_getref(L, ref_);
     lua_getfield(L, -1, method);
     if (!lua_isfunction(L, -1)) {
         lua_pop(L, 2);
@@ -805,7 +1085,7 @@ bool LuaInstance::update(float dt) {
 bool LuaInstance::network(const net::NetScriptEvent& event) {
     static constexpr const char* kMethods[] = {"onRpc", "onPlayerJoined", "onPlayerLeft", "onConnected", "onDisconnected"};
     lua_State* L = host_.L_;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, ref_);
+    lua_getref(L, ref_);
     lua_getfield(L, -1, kMethods[static_cast<int>(event.kind)]);
     if (!lua_isfunction(L, -1)) {
         lua_pop(L, 2);
@@ -838,5 +1118,91 @@ bool LuaInstance::collision(Entity other) {
     // Entity ids fit a double exactly (EnTT ids are 32-bit).
     return call("onCollision", 2, static_cast<double>(other));
 }
+
+bool LuaHost::checkSyntax(std::string_view code, std::string_view chunkName, std::string& error) {
+    error.clear();
+    lua_CompileOptions opts{};
+    opts.optimizationLevel = 1;
+    opts.debugLevel = 1;
+    std::size_t bcSize = 0;
+    char* bc = luau_compile(code.data(), code.size(), &opts, &bcSize);
+    if (bc == nullptr) {
+        error = "out of memory";
+        return false;
+    }
+    if (bcSize > 0 && bc[0] == 0) {
+        std::string msg(bc + 1, bcSize - 1);
+        std::free(bc);
+        const std::string_view label = chunkName.empty() ? std::string_view("script.luau") : chunkName;
+        if (!label.empty() && msg.find(label) == std::string::npos) {
+            error = std::string(label) + msg;
+        } else {
+            error = std::move(msg);
+        }
+        return false;
+    }
+    std::free(bc);
+    return true;
+}
+
+namespace lua_debug {
+
+std::string keyOf(const std::filesystem::path& file) {
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::weakly_canonical(file, ec);
+    if (ec) p = std::filesystem::absolute(file, ec).lexically_normal();
+    std::string s = p.generic_string();
+#if defined(_WIN32)
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#endif
+    return s;
+}
+
+void setBreakpoints(const std::string& fileKey, const std::set<int>& lines) {
+    auto& d = debugState();
+    std::scoped_lock lock(d.mutex);
+    if (lines.empty()) {
+        d.breakpoints.erase(fileKey);
+    } else {
+        d.breakpoints[fileKey] = lines;
+    }
+}
+
+std::set<int> breakpoints(const std::string& fileKey) {
+    auto& d = debugState();
+    std::scoped_lock lock(d.mutex);
+    if (const auto it = d.breakpoints.find(fileKey); it != d.breakpoints.end()) return it->second;
+    return {};
+}
+
+void clearBreakpoints() {
+    auto& d = debugState();
+    std::scoped_lock lock(d.mutex);
+    d.breakpoints.clear();
+}
+
+bool hasAnyBreakpoints() {
+    auto& d = debugState();
+    std::scoped_lock lock(d.mutex);
+    return !d.breakpoints.empty();
+}
+
+void setHandler(PauseHandler handler) {
+    auto& d = debugState();
+    std::scoped_lock lock(d.mutex);
+    d.handler = std::move(handler);
+    d.stepMode = Action::Continue;
+    d.stopped = false;
+}
+
+void reset() {
+    auto& d = debugState();
+    std::scoped_lock lock(d.mutex);
+    d.stepMode = Action::Continue;
+    d.stepDepth = 0;
+    d.stopped = false;
+}
+
+} // namespace lua_debug
 
 } // namespace lumora

@@ -75,7 +75,7 @@ TEST(GraphEditor, BuildSaveAndRunAGraph) {
     scene.registry().emplace<ScriptComponent>(e).behaviour = "Content/Spin.lgraph";
     Simulation sim(scene);
     sim.setProjectRoot(dir.path());
-    sim.setScripts(nullptr, nullptr);
+    sim.setScripts(nullptr);
     sim.step();
     EXPECT_FLOAT_EQ(scene.registry().get<TransformComponent>(e).position.y, 5.0f);
 
@@ -117,7 +117,7 @@ TEST(GraphEditor, ContentBrowserStarterScriptsRun) {
     scene.registry().emplace<ScriptComponent>(spinner).behaviour = QDir(root).relativeFilePath(graphFile).toStdString();
     Simulation sim(scene);
     sim.setProjectRoot(dir.path());
-    sim.setScripts(nullptr, nullptr);
+    sim.setScripts(nullptr);
     for (int i = 0; i < 10; ++i) sim.step();
     EXPECT_EQ(sim.scriptInstances(), 2u) << "both starter scripts load and run without errors";
     EXPECT_GT(scene.registry().get<TransformComponent>(spinner).rotationDeg.y, 1.0f) << "the starter graph spins";
@@ -323,7 +323,7 @@ TEST(GraphEditor, ReroutePointsKeepTheGraphWorking) {
     scene.registry().emplace<ScriptComponent>(spinner).behaviour = QDir(g.root).relativeFilePath(g.file).toStdString();
     Simulation sim(scene);
     sim.setProjectRoot(g.dir.path());
-    sim.setScripts(nullptr, nullptr);
+    sim.setScripts(nullptr);
     for (int i = 0; i < 10; ++i) sim.step();
     EXPECT_GT(scene.registry().get<TransformComponent>(spinner).rotationDeg.y, 1.0f);
 }
@@ -358,7 +358,7 @@ TEST(GraphEditor, LiveViewLightsWhatRunsWhilePlaying) {
     {
         Simulation sim(scene);
         sim.setProjectRoot(g.dir.path());
-        sim.setScripts(nullptr, nullptr);
+        sim.setScripts(nullptr);
         for (int i = 0; i < 5; ++i) sim.step();
         panel.refreshLive();
         EXPECT_TRUE(panel.isLive());
@@ -375,6 +375,22 @@ TEST(GraphEditor, LiveViewLightsWhatRunsWhilePlaying) {
     panel.refreshLive();
     EXPECT_FALSE(panel.isLive()) << "stopping clears the view";
     EXPECT_TRUE(panel.liveValue(7, "value").isEmpty());
+
+    // Node breakpoints & debugger pause banner.
+    panel.toggleBreakpoint(2);
+    EXPECT_TRUE(panel.breakpoints().contains(2));
+    visual::debug::PauseState ps;
+    ps.graphKey = visual::trace::keyOf(std::filesystem::path(g.file.toStdString()));
+    ps.nodeId = 2;
+    ps.nodeTitle = "Log";
+    ps.entityName = "Cube";
+    ps.variables["speed"] = "90";
+    panel.setDebugPaused(ps);
+    EXPECT_TRUE(panel.isDebugPaused());
+    panel.clearDebugPaused();
+    EXPECT_FALSE(panel.isDebugPaused());
+    panel.toggleBreakpoint(2);
+    EXPECT_FALSE(panel.breakpoints().contains(2));
 }
 
 TEST(GraphEditor, Snapshot) {
@@ -406,7 +422,7 @@ TEST(GraphEditor, Snapshot) {
     scene.registry().emplace<ScriptComponent>(spinner).behaviour = QDir(root).relativeFilePath(file).toStdString();
     Simulation sim(scene);
     sim.setProjectRoot(dir.path());
-    sim.setScripts(nullptr, nullptr);
+    sim.setScripts(nullptr);
     for (int i = 0; i < 5; ++i) sim.step();
     panel.refreshLive();
     panel.fitGraph();

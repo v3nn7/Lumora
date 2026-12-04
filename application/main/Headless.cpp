@@ -3,7 +3,6 @@
 #include "assets/AssetImport.hpp"
 #include "assets/AssetLibrary.hpp"
 #include "common/ProjectUi.hpp"
-#include "common/ScriptBuilder.hpp"
 #include "scene/ModelInstance.hpp"
 #include "core/Log.hpp"
 #include "core/Timer.hpp"
@@ -157,30 +156,10 @@ int runHeadless(const AppOptions& o) {
     if (o.validateProject) {
         out("Project '{}' OK: scene '{}', {} entities\n", project->name(), (*scene)->name(), (*scene)->entityCount());
     }
-    app::ScriptBuilder scripts(app::toQString(project->rootDir()));
-    if (o.buildScripts) {
-        QString buildLog;
-        const bool built = scripts.buildBlocking(&buildLog);
-        out("{}", buildLog.toStdString());
-        if (!built) {
-            log::error("Headless", "script build failed");
-            return 1;
-        }
-        out("Scripts built: {}\n", scripts.libraryPath().toStdString());
-    }
     if (o.simulateSeconds > 0.0) {
         Simulation sim(**scene);
         sim.setProjectRoot(project->rootDir());
-        std::shared_ptr<ScriptModule> gameLibrary;
-        if (std::filesystem::exists(app::toPath(scripts.libraryPath()))) {
-            auto module = ScriptModule::load(app::toPath(scripts.libraryPath()), app::toPath(scripts.loadDir()));
-            if (!module) {
-                log::error("Headless", "{}", module.error().message);
-                return 1;
-            }
-            gameLibrary = *module;
-        }
-        sim.setScripts(gameLibrary, nullptr);  // also runs Lua and visual scripts
+        sim.setScripts(nullptr);  // runs Lua and visual scripts
         const auto steps = static_cast<std::uint64_t>(std::ceil(o.simulateSeconds / sim.fixedStep()));
         Stopwatch timer;
         if (o.hostGamePort) {

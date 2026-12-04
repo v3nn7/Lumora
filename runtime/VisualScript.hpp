@@ -31,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -132,6 +133,29 @@ void setEnabled(bool enabled);
 void clear();
 } // namespace trace
 
+namespace debug {
+
+enum class Action { Continue, Step, Stop };
+
+struct PauseState {
+    std::string graphKey;
+    int nodeId = 0;
+    std::string nodeTitle;
+    std::string entityName;
+    std::map<std::string, std::string> variables;
+};
+
+using PauseHandler = std::function<Action(const PauseState&)>;
+
+void setBreakpoints(const std::string& graphKey, const std::set<int>& nodeIds);
+[[nodiscard]] std::set<int> breakpoints(const std::string& graphKey);
+void clearBreakpoints();
+[[nodiscard]] bool hasAnyBreakpoints();
+void setHandler(PauseHandler handler);
+void reset();
+
+} // namespace debug
+
 struct GraphVariable {
     std::string name;
     PinType type = PinType::Number;
@@ -197,6 +221,7 @@ public:
 private:
     friend class Exec;
     void runNode(int node);
+    void checkDebugPause(int node);
     void record(int node);
     bool fire(std::string_view eventType, const std::function<bool(int node)>& prepare);
 

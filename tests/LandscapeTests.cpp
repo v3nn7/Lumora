@@ -162,13 +162,136 @@ TEST(Water, DynamicBodiesFloat) {
 TEST(Landscape, ComponentsSerialize) {
     Scene scene;
     const entt::entity e = scene.createEntity("E");
-    scene.registry().emplace<TerrainComponent>(e).heightmap = "Content/h.png";
+    auto& t = scene.registry().emplace<TerrainComponent>(e);
+    t.heightmap = "Content/h.png";
+    t.splatmap = "Content/s.png";
     scene.registry().emplace<WaterComponent>(e).clarity = 9.0f;
-    scene.registry().emplace<FoliageComponent>(e).count = 1234;
+    auto& f = scene.registry().emplace<FoliageComponent>(e);
+    f.count = 1234;
+    f.paintedFile = "Content/f.lfoliage";
     auto cloned = SceneSerializer::clone(scene);
     ASSERT_TRUE(cloned.has_value());
     const entt::entity c = (*cloned)->findByUuid(scene.uuidOf(e));
     EXPECT_EQ((*cloned)->registry().get<TerrainComponent>(c).heightmap, "Content/h.png");
+    EXPECT_EQ((*cloned)->registry().get<TerrainComponent>(c).splatmap, "Content/s.png");
     EXPECT_FLOAT_EQ((*cloned)->registry().get<WaterComponent>(c).clarity, 9.0f);
     EXPECT_EQ((*cloned)->registry().get<FoliageComponent>(c).count, 1234);
+    EXPECT_EQ((*cloned)->registry().get<FoliageComponent>(c).paintedFile, "Content/f.lfoliage");
+}
+
+TEST(Landscape, SculptingRaiseLowerSmoothFlattenNoiseAndSavePng) {
+    test::TempDir dir;
+    TerrainData data;
+    data.resolution = 33;
+    data.size = 64.0f;
+    data.heights.assign(33u * 33u, 5.0f);
+
+    TerrainBrush raise;
+    raise.op = TerrainSculptOp::Raise;
+    raise.radius = 12.0f;
+    raise.strength = 10.0f;
+    raise.hardness = 0.0f;
+    raise.maxHeight = 25.0f;
+    ASSERT_TRUE(applyTerrainSculpt(data, 0.0f, 0.0f, raise, 0.5f));
+    EXPECT_GT(data.heightAt(0.0f, 0.0f), 9.0f);
+    EXPECT_NEAR(data.heightAt(30.0f, 30.0f), 5.0f, 1e-4f) << "vertices outside brush stay untouched";
+
+    const float peakBeforeSmooth = data.heightAt(0.0f, 0.0f);
+    TerrainBrush smooth = raise;
+    smooth.op = TerrainSculptOp::Smooth;
+    ASSERT_TRUE(applyTerrainSculpt(data, 0.0f, 0.0f, smooth, 0.5f));
+    EXPECT_LT(data.heightAt(0.0f, 0.0f), peakBeforeSmooth);
+
+    TerrainBrush flatten = raise;
+    flatten.op = TerrainSculptOp::Flatten;
+    flatten.targetHeight = 6.0f;
+    flatten.strength = 20.0f;
+    for (int i = 0; i < 6; ++i) applyTerrainSculpt(data, 0.0f, 0.0f, flatten, 0.1f);
+    EXPECT_NEAR(data.heightAt(0.0f, 0.0f), 6.0f, 0.3f);
+
+    // Round-trip save to PNG and reload via terrainData().
+    const auto png = dir.path() / "Content" / "Terrain" / "sculpted.png";
+    ASSERT_TRUE(saveTerrainHeightmap(data, 25.0f, png).has_value());
+    TerrainComponent comp;
+    comp.resolution = 33;
+    comp.size = 64.0f;
+    comp.height = 25.0f;
+    comp.heightmap = "Content/Terrain/sculpted.png";
+    const auto reloaded = terrainData(comp, dir.path());
+    EXPECT_NEAR(reloaded->heightAt(0.0f, 0.0f), 6.0f, 0.2f);
+}
+
+TEST(Landscape, SplatmapAutoGeneratePaintAndSave) {
+    test::TempDir dir;
+    TerrainData data;
+    data.resolution = 33;
+    data.size = 64.0f;
+    data.heights.resize(33u * 33u);
+    for (int z = 0; z < 33; ++z) {
+        for (int x = 0; x < 33; ++x) {
+            data.heights[static_cast<std::size_t>(z) * 33u + static_cast<std::size_t>(x)] =
+                static_cast<float>(x) / 32.0f * 25.0f;  // ramp 0..25m
+        }
+    }
+    TerrainSplatData splat = generateAutoTerrainSplat(data, 25.0f, 64);
+    ASSERT_EQ(splat.rgba.size(), 64u * 64u * 4u);
+    // Low edge (x=0) has Sand (B), high edge (x=63) has Snow (A).
+    const std::size_t lowIdx = (32u * 64u + 1u) * 4u;
+    const std::size_t highIdx = (32u * 64u + 62u) * 4u;
+    EXPECT_GT(splat.rgba[lowIdx + 2], splat.rgba[highIdx + 2]) << "lowlands favour sand";
+    EXPECT_GT(splat.rgba[highIdx + 3], splat.rgba[lowIdx + 3]) << "high peaks favour snow";
+
+    // Paint Rock (layer 1) in the middle.
+    ASSERT_TRUE(applyTerrainSplat(splat, 0.5f, 0.5f, 1, 0.25f, 1.0f, 0.5f));
+    const std::size_t midIdx = (32u * 64u + 32u) * 4u;
+    EXPECT_GT(splat.rgba[midIdx + 1], 240u);
+
+    const auto file = dir.path() / "Content" / "Terrain" / "splat.png";
+    ASSERT_TRUE(saveTerrainSplat(splat, file).has_value());
+    const TerrainSplatData reloaded = loadTerrainSplat(file);
+    EXPECT_EQ(reloaded.width, 64);
+    EXPECT_GT(reloaded.rgba[midIdx + 1], 240u);
+}
+
+TEST(Landscape, RaycastTerrainAndPaintedFoliageBrush) {
+    test::TempDir dir;
+    Scene scene;
+    const entt::entity ground = scene.createEntity("Ground");
+    auto& t = scene.registry().emplace<TerrainComponent>(ground);
+    t.size = 64.0f;
+    t.height = 10.0f;
+    t.resolution = 33;
+    scene.updateWorldTransforms();
+
+    const auto hit = raycastTerrain(scene, {0.0f, 40.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, dir.path());
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_EQ(hit->entity, ground);
+    const auto expected = terrainGroundAt(scene, 0.0f, 0.0f, dir.path());
+    ASSERT_TRUE(expected.has_value());
+    EXPECT_NEAR(hit->worldPoint.y, expected->height, 0.05f);
+
+    std::vector<PaintedFoliageInstance> painted;
+    FoliageBrush brush;
+    brush.radius = 10.0f;
+    brush.density = 24;
+    brush.minSpacing = 1.5f;
+    brush.maxSlopeDeg = 75.0f;
+    const int added = paintFoliageBrush(painted, scene, hit->worldPoint, brush, dir.path());
+    EXPECT_GT(added, 5);
+
+    const auto file = dir.path() / "Content" / "Terrain" / "trees.lfoliage";
+    ASSERT_TRUE(savePaintedFoliage(file, painted).has_value());
+
+    const entt::entity trees = scene.createEntity("Trees");
+    auto& f = scene.registry().emplace<FoliageComponent>(trees);
+    f.count = 0;
+    f.paintedFile = "Content/Terrain/trees.lfoliage";
+    scene.updateWorldTransforms();
+
+    const auto mats = foliageInstances(scene, trees, dir.path());
+    EXPECT_EQ(mats.size(), painted.size());
+
+    const int erased = eraseFoliageBrush(painted, hit->worldPoint, 15.0f);
+    EXPECT_EQ(erased, added);
+    EXPECT_TRUE(painted.empty());
 }

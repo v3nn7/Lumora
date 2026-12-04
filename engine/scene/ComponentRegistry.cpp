@@ -222,6 +222,7 @@ ComponentRegistry makeBuiltin() {
             ranged(R::field(&AudioSourceComponent::minDistance, "minDistance", "Min Distance", FieldKind::Float), 0.01f, 1000.0f, 0.1f),
             ranged(R::field(&AudioSourceComponent::maxDistance, "maxDistance", "Max Distance", FieldKind::Float), 0.1f, 10000.0f, 0.5f),
             enumerated(R::field(&AudioSourceComponent::bus, "bus", "Bus", FieldKind::Enum), {"Music", "SFX", "UI", "Voice", "Ambience"}),
+            R::field(&AudioSourceComponent::stream, "stream", "Stream Music", FieldKind::Bool),
         };
         reg.add(std::move(d));
     }
@@ -314,6 +315,9 @@ ComponentRegistry makeBuiltin() {
             ranged(R::field(&T::hillSize, "hillSize", "Hill Size", FieldKind::Float), 1.0f, 100000.0f, 1.0f),
             R::field(&T::grassColor, "grassColor", "Grass Color", FieldKind::Color),
             R::field(&T::rockColor, "rockColor", "Rock Color", FieldKind::Color),
+            R::field(&T::sandColor, "sandColor", "Sand Color", FieldKind::Color),
+            R::field(&T::snowColor, "snowColor", "Snow Color", FieldKind::Color),
+            R::field(&T::splatmap, "splatmap", "Splatmap", FieldKind::Asset),
             R::field(&T::texture, "texture", "Texture", FieldKind::Asset),
             ranged(R::field(&T::textureTiling, "textureTiling", "Texture Tiling", FieldKind::Float), 0.05f, 1000.0f, 0.1f),
         };
@@ -377,6 +381,7 @@ ComponentRegistry makeBuiltin() {
             R::field(&F::randomRotation, "randomRotation", "Random Rotation", FieldKind::Bool),
             R::field(&F::onTerrain, "onTerrain", "On Terrain", FieldKind::Bool),
             ranged(R::field(&F::maxSlope, "maxSlope", "Max Slope", FieldKind::Float), 0.0f, 90.0f, 1.0f),
+            R::field(&F::paintedFile, "paintedFile", "Painted Foliage", FieldKind::Asset),
         };
         reg.add(std::move(d));
     }
@@ -416,6 +421,10 @@ ComponentRegistry makeBuiltin() {
             ranged(R::field(&P::intensity, "intensity", "Intensity", FieldKind::Float), 0.0f, 1000.0f, 0.05f),
             enumerated(R::field(&P::blend, "blend", "Blend", FieldKind::Enum), {"Alpha", "Additive"}),
             R::field(&P::worldSpace, "worldSpace", "World Space", FieldKind::Bool),
+            R::field(&P::gpuSimulation, "gpuSimulation", "GPU Compute", FieldKind::Bool),
+            R::field(&P::depthCollision, "depthCollision", "Depth Collision", FieldKind::Bool),
+            ranged(R::field(&P::bounce, "bounce", "Bounce", FieldKind::Float), 0.0f, 1.0f, 0.05f),
+            R::field(&P::sortBackToFront, "sortBackToFront", "GPU Sort", FieldKind::Bool),
         };
         reg.add(std::move(d));
     }

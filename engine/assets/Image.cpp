@@ -4,6 +4,9 @@
 
 #include <basisu_transcoder.h>
 #include <stb_image.h>
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
 #include <tinyexr.h>
 #include <webp/decode.h>
 
@@ -218,6 +221,28 @@ Result<> saveHdrFile(const std::filesystem::path& file, const HdrImage& image) {
     }
     if (std::error_code ec; !std::filesystem::create_directories(file.parent_path(), ec) && ec) {
         return makeError("{}: {}", file.parent_path().string(), ec.message());
+    }
+    return fs::writeFileAtomic(file, bytes);
+}
+
+Result<> savePngFile(const std::filesystem::path& file, const ImageData& image) {
+    if (image.width == 0 || image.height == 0 ||
+        image.rgba.size() != static_cast<std::size_t>(image.width) * image.height * 4) {
+        return makeError("{}: invalid RGBA image", file.filename().string());
+    }
+    std::vector<std::byte> bytes;
+    auto write = [](void* ctx, void* data, int size) {
+        auto* out = static_cast<std::vector<std::byte>*>(ctx);
+        const auto* ptr = static_cast<const std::byte*>(data);
+        out->insert(out->end(), ptr, ptr + size);
+    };
+    const int ok = stbi_write_png_to_func(write, &bytes, static_cast<int>(image.width), static_cast<int>(image.height), 4,
+                                          image.rgba.data(), static_cast<int>(image.width * 4));
+    if (ok == 0 || bytes.empty()) return makeError("{}: PNG encoding failed", file.filename().string());
+    if (file.has_parent_path()) {
+        if (std::error_code ec; !std::filesystem::create_directories(file.parent_path(), ec) && ec) {
+            return makeError("{}: {}", file.parent_path().string(), ec.message());
+        }
     }
     return fs::writeFileAtomic(file, bytes);
 }

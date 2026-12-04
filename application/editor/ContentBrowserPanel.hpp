@@ -42,7 +42,6 @@ signals:
     /// Files from outside (dropped or chosen with Import) to bring into `targetDir`.
     void importRequested(const QStringList& files, const QString& targetDir);
     void newSceneRequested(const QString& path);
-    void newBehaviourRequested();
     void prefabFromSelectionRequested(const QString& folder);
     void openCodeRequested(const QString& path);
     /// A file was selected or opened (materials show in the Inspector).

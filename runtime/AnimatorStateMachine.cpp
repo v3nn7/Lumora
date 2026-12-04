@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 
@@ -33,6 +34,44 @@ Result<AnimatorStateMachine> AnimatorStateMachine::parse(const nlohmann::json& d
             state.clip = s.value("clip", state.name);
             state.loop = s.value("loop", true);
             state.speed = s.value("speed", 1.0f);
+            if (const auto bt = s.find("blendTree"); bt != s.end() && bt->is_object()) {
+                const std::string kind = bt->value("type", std::string("1d"));
+                state.blendTree.type = (kind == "2d" || kind == "2D") ? BlendTree::Type::TwoD : BlendTree::Type::OneD;
+                state.blendTree.parameterX = bt->value("parameterX", bt->value("parameter", std::string()));
+                state.blendTree.parameterY = bt->value("parameterY", std::string());
+                if (state.blendTree.parameterX.empty() || !m.params_.contains(state.blendTree.parameterX)) {
+                    return makeError("blendTree in state '{}' uses unknown parameter '{}'", state.name,
+                                     state.blendTree.parameterX);
+                }
+                if (state.blendTree.type == BlendTree::Type::TwoD &&
+                    (state.blendTree.parameterY.empty() || !m.params_.contains(state.blendTree.parameterY))) {
+                    return makeError("2D blendTree in state '{}' uses unknown parameterY '{}'", state.name,
+                                     state.blendTree.parameterY);
+                }
+                if (const auto ch = bt->find("children"); ch != bt->end() && ch->is_array()) {
+                    for (const auto& c : *ch) {
+                        if (!c.is_object() || !c.contains("clip") || !c["clip"].is_string()) continue;
+                        BlendChild child;
+                        child.clip = c["clip"].get<std::string>();
+                        child.threshold = c.value("threshold", 0.0f);
+                        if (c.contains("pos") && c["pos"].is_array() && c["pos"].size() >= 2 &&
+                            c["pos"][0].is_number() && c["pos"][1].is_number()) {
+                            child.pos = {c["pos"][0].get<float>(), c["pos"][1].get<float>()};
+                        } else {
+                            child.pos = {c.value("x", child.threshold), c.value("y", 0.0f)};
+                        }
+                        state.blendTree.children.push_back(std::move(child));
+                    }
+                }
+                if (state.blendTree.children.empty()) {
+                    return makeError("blendTree in state '{}' needs at least one child clip", state.name);
+                }
+                if (state.blendTree.type == BlendTree::Type::OneD) {
+                    std::sort(state.blendTree.children.begin(), state.blendTree.children.end(),
+                              [](const BlendChild& a, const BlendChild& b) { return a.threshold < b.threshold; });
+                }
+                if (!s.contains("clip")) state.clip = state.blendTree.children.front().clip;
+            }
             if (index.contains(state.name)) return makeError("animator state '{}' is defined twice", state.name);
             index[state.name] = static_cast<int>(m.states_.size());
             m.states_.push_back(std::move(state));
@@ -76,6 +115,24 @@ Result<AnimatorStateMachine> AnimatorStateMachine::parse(const nlohmann::json& d
             m.transitions_.push_back(std::move(tr));
         }
     }
+    if (const auto it = doc.find("layers"); it != doc.end() && it->is_array()) {
+        for (const auto& l : *it) {
+            if (!l.is_object()) continue;
+            LayerDef layer;
+            layer.name = l.value("name", std::string("Layer"));
+            layer.clip = l.value("clip", std::string());
+            layer.weight = std::clamp(l.value("weight", 1.0f), 0.0f, 1.0f);
+            layer.loop = l.value("loop", true);
+            layer.speed = l.value("speed", 1.0f);
+            layer.additive = l.value("additive", false);
+            if (const auto mask = l.find("boneMask"); mask != l.end() && mask->is_array()) {
+                for (const auto& b : *mask) {
+                    if (b.is_string()) layer.boneMask.push_back(b.get<std::string>());
+                }
+            }
+            m.layers_.push_back(std::move(layer));
+        }
+    }
     m.current_ = m.entry_;
     return m;
 }
@@ -111,6 +168,51 @@ bool AnimatorStateMachine::setParameter(std::string_view name, int kind, float v
 float AnimatorStateMachine::parameter(std::string_view name) const {
     const auto it = params_.find(std::string(name));
     return it != params_.end() ? it->second.value : 0.0f;
+}
+
+std::vector<AnimatorStateMachine::WeightedClip> AnimatorStateMachine::evaluateBlendTree(const State& state) const {
+    if (state.blendTree.type == BlendTree::Type::None || state.blendTree.children.empty()) {
+        return {{state.clip, 1.0f}};
+    }
+    const auto& children = state.blendTree.children;
+    if (children.size() == 1) return {{children[0].clip, 1.0f}};
+
+    if (state.blendTree.type == BlendTree::Type::OneD) {
+        const float x = parameter(state.blendTree.parameterX);
+        if (x <= children.front().threshold) return {{children.front().clip, 1.0f}};
+        if (x >= children.back().threshold) return {{children.back().clip, 1.0f}};
+        for (std::size_t i = 0; i + 1 < children.size(); ++i) {
+            const float a = children[i].threshold;
+            const float b = children[i + 1].threshold;
+            if (x >= a && x <= b) {
+                const float span = b - a;
+                const float t = span > 1e-6f ? std::clamp((x - a) / span, 0.0f, 1.0f) : 0.0f;
+                if (t <= 1e-5f) return {{children[i].clip, 1.0f}};
+                if (t >= 1.0f - 1e-5f) return {{children[i + 1].clip, 1.0f}};
+                return {{children[i].clip, 1.0f - t}, {children[i + 1].clip, t}};
+            }
+        }
+        return {{children.back().clip, 1.0f}};
+    }
+
+    // 2D Freeform Cartesian blend tree: inverse-distance-squared weighting.
+    const glm::vec2 pt(parameter(state.blendTree.parameterX), parameter(state.blendTree.parameterY));
+    std::vector<float> weights(children.size(), 0.0f);
+    float sum = 0.0f;
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        const glm::vec2 d = pt - children[i].pos;
+        const float dist2 = d.x * d.x + d.y * d.y;
+        if (dist2 < 1e-8f) return {{children[i].clip, 1.0f}};
+        weights[i] = 1.0f / dist2;
+        sum += weights[i];
+    }
+    std::vector<WeightedClip> out;
+    out.reserve(children.size());
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        const float w = sum > 0.0f ? weights[i] / sum : 0.0f;
+        if (w > 1e-4f) out.push_back({children[i].clip, w});
+    }
+    return out;
 }
 
 bool AnimatorStateMachine::holds(const Transition& t, float normalizedTime, bool finished) const {

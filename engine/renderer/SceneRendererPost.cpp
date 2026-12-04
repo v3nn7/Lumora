@@ -13,6 +13,7 @@
 #include "core/JobSystem.hpp"
 #include "core/Log.hpp"
 #include "renderer/FrameResources.hpp"
+#include "renderer/GpuParticles.hpp"
 #include "renderer/GpuTypes.hpp"
 #include "renderer/LightGrid.hpp"
 #include "renderer/LightProbes.hpp"
@@ -63,7 +64,7 @@ void SceneRenderer::addParticles(SceneFrame& f) {
         const glm::vec3 forward(-camera.view[0][2], -camera.view[1][2], -camera.view[2][2]);
         auto linear = [](const glm::vec3& srgb) { return glm::pow(glm::max(srgb, glm::vec3(0.0f)), glm::vec3(2.2f)); };
         for (auto [e, emitter, state] : reg.view<ParticleEmitterComponent, ParticleStateComponent>().each()) {
-            if (state.particles.empty()) continue;
+            if (emitter.gpuSimulation || state.particles.empty()) continue;
             const auto* worldTransform = reg.try_get<WorldTransformComponent>(e);
             const glm::mat4 world = worldTransform != nullptr ? worldTransform->matrix : glm::mat4(1.0f);
             const glm::vec3 c0 = linear(emitter.startColor) * emitter.intensity;
@@ -125,6 +126,48 @@ void SceneRenderer::addParticles(SceneFrame& f) {
                         ctx.cmd->draw(nvrhi::DrawArguments().setVertexCount(additiveVertices).setStartVertexLocation(alphaVertices));
                     }
                 });
+        }
+    }
+
+    // ---- GPU Compute Particles: compute simulation + depth collisions + GPU bitonic sort + DrawIndirect.
+    bool hasGpuEmitters = false;
+    for (auto [e, emitter] : reg.view<ParticleEmitterComponent>().each()) {
+        if (emitter.gpuSimulation) {
+            hasGpuEmitters = true;
+            break;
+        }
+    }
+    if (hasGpuEmitters) {
+        if (GpuParticleSystem* gp = ensureGpuParticles()) {
+            const float dt = gpuParticlesLastTime_ < 0.0
+                                 ? (1.0f / 60.0f)
+                                 : static_cast<float>(std::clamp(f.timeSeconds - gpuParticlesLastTime_, 0.0, 0.1));
+            gpuParticlesLastTime_ = f.timeSeconds;
+            auto gpuEmitters = std::make_shared<std::vector<GpuParticleSystem::ActiveEmitter>>(
+                gp->prepare(f.scene, camera, dt > 0.0f ? dt : (1.0f / 60.0f), UINT32_MAX, frameCounter_));
+            if (!gpuEmitters->empty()) {
+                for (const auto& em : *gpuEmitters) stats.particles += em.capacity;
+                graph.addComputePass(
+                    "GpuParticlesSim",
+                    [&](PassBuilder& b) {
+                        b.sample(depth);
+                        b.keepAlways();
+                    },
+                    [gp, depth, gpuEmitters](PassContext& ctx) {
+                        const std::uint32_t depthIdx = ctx.bindlessIndex(depth);
+                        for (auto& em : *gpuEmitters) em.constants.cameraRight.w = std::bit_cast<float>(depthIdx);
+                        gp->dispatchCompute(ctx.cmd, ctx.frameBindings(), *gpuEmitters);
+                    });
+                graph.addRasterPass(
+                    "GpuParticlesDraw",
+                    [&](PassBuilder& b) {
+                        b.writeColor(hdr, LoadOp::Load);
+                        b.readDepth(depth);
+                    },
+                    [gp, gpuEmitters](PassContext& ctx) {
+                        gp->draw(ctx.cmd, ctx.framebuffer, ctx.viewport(), ctx.frameBindings(), *gpuEmitters);
+                    });
+            }
         }
     }
 }

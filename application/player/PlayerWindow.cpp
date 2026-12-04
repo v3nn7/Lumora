@@ -2,7 +2,6 @@
 
 #include "common/AppContext.hpp"
 #include "common/ProjectUi.hpp"
-#include "common/ScriptBuilder.hpp"
 #include "common/Theme.hpp"
 #include "core/Log.hpp"
 #include "runtime/AudioWorld.hpp"
@@ -49,18 +48,8 @@ PlayerWindow::PlayerWindow(AppContext& app, Project project, std::unique_ptr<Sce
             log::warn("Player", "{} - playing without sound", audio.error().message);
         }
     }
-    // The game's behaviours, as last built by the editor (the player does not compile).
-    const ScriptBuilder scripts(toQString(project_.rootDir()));
-    std::shared_ptr<ScriptModule> gameLibrary;
-    if (QFileInfo::exists(scripts.libraryPath())) {
-        auto module = ScriptModule::load(toPath(scripts.libraryPath()), toPath(scripts.loadDir()));
-        if (module) {
-            gameLibrary = *module;
-        } else {
-            log::error("Player", "{}", module.error().message);
-        }
-    }
-    simulation_->setScripts(gameLibrary, &window_->input());  // also runs Lua and visual scripts
+    // Run Lua (.lua) and visual script (.lgraph) behaviours directly from project files.
+    simulation_->setScripts(&window_->input());
     // A network game from the command line (games usually host and join from their menus).
     std::error_code ec;
     const auto startScene = std::filesystem::relative(project_.defaultScenePath(), project_.rootDir(), ec);

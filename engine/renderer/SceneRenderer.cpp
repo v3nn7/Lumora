@@ -13,6 +13,7 @@
 #include "core/Log.hpp"
 #include "renderer/FrameResources.hpp"
 #include "renderer/GpuCulling.hpp"
+#include "renderer/GpuParticles.hpp"
 #include "renderer/GpuTypes.hpp"
 #include "renderer/LightGrid.hpp"
 #include "renderer/LightProbes.hpp"
@@ -376,6 +377,7 @@ SceneRenderer::~SceneRenderer() {
     sdfGiOutput_ = nullptr;
     restir_.reset();
     sdfGi_.reset();
+    gpuParticles_.reset();
     gpuCulling_.reset();
     for (auto& [file, volume] : probeVolumes_) ctx_.bindless().releaseTexture(volume.index);
 }
@@ -405,6 +407,11 @@ RestirPass* SceneRenderer::restir() noexcept { return ensureRestir(); }
 GpuOcclusionCuller* SceneRenderer::ensureGpuCulling() {
     return lazyInitPass(gpuCulling_, gpuCullingFailed_, "GPU occlusion culling",
                         [this] { return std::make_unique<GpuOcclusionCuller>(ctx_); });
+}
+
+GpuParticleSystem* SceneRenderer::ensureGpuParticles() {
+    return lazyInitPass(gpuParticles_, gpuParticlesFailed_, "GPU compute particles",
+                        [this] { return std::make_unique<GpuParticleSystem>(ctx_); });
 }
 
 SdfGiPass* SceneRenderer::ensureSdfGi() {

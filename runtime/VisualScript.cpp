@@ -1157,6 +1157,66 @@ void clear() {
 }
 } // namespace trace
 
+// ---- Debugger ------------------------------------------------------------------------------------
+
+namespace debug {
+namespace {
+struct State {
+    std::mutex mutex;
+    std::unordered_map<std::string, std::set<int>> breakpoints;
+    PauseHandler handler;
+    bool stepping = false;
+    bool stopped = false;
+};
+State& state() {
+    static State s;
+    return s;
+}
+} // namespace
+
+void setBreakpoints(const std::string& graphKey, const std::set<int>& nodeIds) {
+    auto& s = state();
+    std::scoped_lock lock(s.mutex);
+    if (nodeIds.empty()) s.breakpoints.erase(graphKey);
+    else s.breakpoints[graphKey] = nodeIds;
+}
+
+std::set<int> breakpoints(const std::string& graphKey) {
+    auto& s = state();
+    std::scoped_lock lock(s.mutex);
+    if (const auto it = s.breakpoints.find(graphKey); it != s.breakpoints.end()) return it->second;
+    return {};
+}
+
+void clearBreakpoints() {
+    auto& s = state();
+    std::scoped_lock lock(s.mutex);
+    s.breakpoints.clear();
+}
+
+bool hasAnyBreakpoints() {
+    auto& s = state();
+    std::scoped_lock lock(s.mutex);
+    return !s.breakpoints.empty();
+}
+
+void setHandler(PauseHandler handler) {
+    auto& s = state();
+    std::scoped_lock lock(s.mutex);
+    s.handler = std::move(handler);
+    s.stepping = false;
+    s.stopped = false;
+}
+
+void reset() {
+    auto& s = state();
+    std::scoped_lock lock(s.mutex);
+    s.stepping = false;
+    s.stopped = false;
+}
+
+} // namespace debug
+
 std::vector<int> Graph::events(std::string_view type) const {
     std::vector<int> out;
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
@@ -1219,6 +1279,37 @@ void GraphInstance::fail(std::string message) {
     failed_ = true;
 }
 
+void GraphInstance::checkDebugPause(int node) {
+    if (graph_->source().empty()) return;
+    const Graph::Node& n = graph_->nodes()[static_cast<std::size_t>(node)];
+    if (n.def == nullptr || n.def->pure) return;
+
+    debug::PauseHandler handler;
+    {
+        auto& s = debug::state();
+        std::scoped_lock lock(s.mutex);
+        if (!s.handler || s.stopped) return;
+        const auto bp = s.breakpoints.find(graph_->source());
+        const bool hitBp = bp != s.breakpoints.end() && bp->second.contains(n.id);
+        if (!hitBp && !s.stepping) return;
+        handler = s.handler;
+    }
+
+    debug::PauseState pause;
+    pause.graphKey = graph_->source();
+    pause.nodeId = n.id;
+    pause.nodeTitle = std::string(n.def->title);
+    const char* ename = api_ != nullptr && api_->name != nullptr ? api_->name(api_->context, self_) : nullptr;
+    pause.entityName = ename != nullptr ? ename : "";
+    for (const auto& [k, v] : variables_) pause.variables[k] = v.asString();
+
+    const debug::Action action = handler(pause);
+    auto& s = debug::state();
+    std::scoped_lock lock(s.mutex);
+    s.stepping = (action == debug::Action::Step);
+    if (action == debug::Action::Stop) s.stopped = true;
+}
+
 void GraphInstance::runNode(int node) {
     if (failed_) return;
     if (++budget_ > kStepBudget) {
@@ -1229,6 +1320,7 @@ void GraphInstance::runNode(int node) {
         fail("execution nested too deeply (a node triggers itself?)");
         return;
     }
+    checkDebugPause(node);
     ++depth_;
     Exec x(*this, node);
     const NodeDef& def = *graph_->nodes()[static_cast<std::size_t>(node)].def;
@@ -1276,6 +1368,7 @@ bool GraphInstance::fire(std::string_view eventType, const std::function<bool(in
         if (failed_) break;
         budget_ = 0;
         if (prepare && !prepare(node)) continue;
+        checkDebugPause(node);
         if (trace_) record(node);  // events start here, not through runNode
         runExec(node, 0);
     }

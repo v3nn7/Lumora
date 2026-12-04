@@ -116,6 +116,7 @@ lumora_engine_module(renderer
         renderer/Sprites.cpp
         renderer/VirtualShadowMap.cpp
         renderer/GpuCulling.cpp
+        renderer/GpuParticles.cpp
         renderer/SdfGi.cpp
         renderer/RestirLighting.cpp
     DEPS lumora_scene Vulkan::Vulkan nvrhi_vk nvrhi)

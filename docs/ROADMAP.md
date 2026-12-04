@@ -36,9 +36,9 @@ Przygotowanie pod D3D12 i WebGPU.
   `FrameResources`, `GpuProfiler`, `EnvironmentCache`, `TextureCache.hpp`; `ShaderLibrary` (tylko `.spv`).
 - **Jak:** własne typy `rhi::Extent`, `rhi::Format`, `rhi::GpuError`; Vulkan tylko w `renderer/vulkan/`.
 
-### 0.4 Poprawka uploadu formatów blokowych (S)
-`RenderContext::createTexture` liczy pitch jako `w * bytesPerBlock` (źle dla BC/ASTC).
-Warunek dla kompresji tekstur (1.7).
+### 0.4 Poprawka uploadu formatów blokowych (S): zrobione
+- **Stan: zrobione.** `RenderContext::createTexture` liczy pitch w blokach
+  `((w + info.blockSize - 1) / info.blockSize) * info.bytesPerBlock` (poprawnie dla BC1/BC5/BC7/ASTC).
 
 ---
 
@@ -230,12 +230,15 @@ i `volume` (z 1.2), drugi zestaw UV, morph targets (dziś pomijane). Nowe pola w
   odległości SDF tworzonych na żądanie (wbudowany DejaVu Sans: łacina z rozszerzeniami, greka,
   cyrylica; czcionki projektu .ttf/.otf; brakujące znaki z wbudowanej), przycinanie w HUD.
   Dokumenty UI `.lui` (`runtime/UiDocument`, `UiScreens`): drzewo widżetów z kotwicami, kolumnami,
-  wierszami, siatką, przewijaniem i tekstami `@klucz` z lokalizacji; skrypty (od ABI 5: C++, Lua, węzły)
-  otwierają je i pytają o widżety po nazwie. Edytor UI (dok „UI Editor”): drzewo, płótno w wybranej
-  rozdzielczości z przeciąganiem i uchwytem rozmiaru, presety kotwic zachowujące położenie, cofanie,
-  zapis. Wiązania: Lua `audioBus`, węzły UI Checkbox / UI Slider, parametry i stan animatora, szyny audio.
-  Brakuje: CJK we wbudowanej czcionce (działa z czcionką projektu), przeładowania otwartego `.lui`
-  w działającej grze po zapisie.
+  wierszami, siatką, przewijaniem i tekstami `@klucz` z lokalizacji; skrypty (Lua i grafy wizualne)
+  otwierają je i pytają o widżety po nazwie, z **gorącym przeładowaniem (hot-reload)** otwartych
+  ekranów `.lui` po zapisie (`UiScreens::reload` / `reloadModified`, spięte z `EditorWindow` i
+  `ScriptRunner`). Rozbudowany Edytor UI (`UiEditorPanel`): przeciągana paleta widżetów,
+  wyszukiwalne drzewo z przełącznikami widoczności, 8 uchwytów skalowania, zoom/pan, przyciąganie
+  do siatki i inteligentne prowadnice wyrównania, wizualny selektor kotwic 3×3 + rozciąganie,
+  edycja tekstu w miejscu, szablony UI, pasek wyrównania i tryb interaktywnego podglądu.
+  Wiązania: Lua `audioBus`, węzły UI Checkbox / UI Slider, parametry i stan animatora, szyny audio.
+  Brakuje: CJK we wbudowanej czcionce (działa z czcionką projektu).
 Jest: `runtime/GameUi` (przycisk, pole wyboru, suwak, panel, etykieta, nawigacja padem),
 `runtime/GameMenu`. Brakuje:
 - **Obrazki** w HUD: `HudCanvas::images` z indeksem tekstury bindless; potok HUD ma już tryb
@@ -272,34 +275,69 @@ Jest: `runtime/GameUi` (przycisk, pole wyboru, suwak, panel, etykieta, nawigacja
   Adresy jak w collab (w tym tunele playit).
 - **Sprawdzenie:** test dwóch symulacji w jednym procesie przez loopback: ruch hosta widać u klienta.
 
-### 3.3 Debugger skryptów (L)
-- **Lua:** hooki linii (`lua_sethook` z `LUA_MASKLINE`; dziś tylko licznik watchdoga), pułapki
-  w marginesie `CodeEditorPanel`, krokowanie, zmienne lokalne i obserwowane (`lua_getlocal`).
-- **Grafy:** pułapki na węzłach, pauza i krok (rozszerzenie `visual::GraphTrace`).
-- **Pauza:** symulacja chodzi na wątku GUI (`EditorWindow.cpp`), więc pauza na pułapce przez
-  zagnieżdżoną pętlę zdarzeń albo symulację na osobnym wątku.
-- **C++:** przycisk „podepnij debugger” (gdb/Visual Studio) do procesu gry.
+### 3.3 Debugger i runtime skryptów (L): zrobione
+- **Stan: zrobione (Luau 0.748 + Native CodeGen JIT + Visual Scripting; skrypty C++ usunięte z silnika).**
+- **Luau (`runtime/LuaScript`, `CodeEditorPanel`):** migracja z Lua 5.4 na **Luau 0.748** z
+  kompilacją natywną (`Luau::CodeGen`, x64/ARM64), sandboxem (`luaL_sandbox`), obsługą `.luau` i
+  `.lua` (typy opcjonalne, `continue`, `+=`, interpolacja napisów, natywne `vector`/`buffer`),
+  watchdogiem przez `lua_callbacks->interrupt`, hookami kroków debuggera (`debugstep` +
+  `lua_singlestep`), pułapkami (<kbd>F9</kbd> / klik), krokowaniem (Continue, Step Over, Step Into,
+  Step Out), podglądem zmiennych lokalnych i `self` oraz stosu wywołań.
+- **Grafy wizualne (`runtime/VisualScript`, `GraphEditorPanel`):** pułapki na węzłach
+  (<kbd>F9</kbd> / menu kontekstowe), złote podświetlenie aktywnego węzła, krokowanie po węzłach
+  (Continue, Step Node) i podgląd zmiennych na żywo.
+- **Pauza w edytorze (`EditorWindow`):** bezpieczna względem re-entrancy zagnieżdżona pętla
+  zdarzeń (`QEventLoop`) z czystym wyjściem przy Stop i ponownym uruchomieniu Play.
 
-### 3.4 Animacja (L)
-Drzewa mieszania 1D/2D, warstwy i maski kości, IK (dwie kości, patrzenie), root motion.
-Gdzie: `runtime/AnimationSystem`, `AnimatorStateMachine` (format `.lanim`).
-- **Stan IK i aktywny ragdoll: zrobione.** Solver IK (`runtime/ProceduralIk.{hpp,cpp}`: 2-kościowy,
-  FABRIK z ograniczeniami kątowymi, stawianie stóp, look-at) oraz aktywny ragdoll z regulatorami PID
+### 3.4 Animacja (L): zrobione
+- **Stan: zrobione.**
+- **Drzewa mieszania 1D/2D (`runtime/AnimatorStateMachine`, `AnimationSystem`):** format `.lanim`
+  obsługuje `blendTree` typu `1d` (interpolacja liniowa po progach) i `2d` (ważenie odwrotnością
+  kwadratu odległości) z synchronizacją faz klipów.
+- **Warstwy i maski kości (`runtime/AnimatorStateMachine`, `AnimationSystem`):** warstwy
+  `override` i `additive` definiowane w `.lanim` lub przez API (`setLayer`, `setLayerWeight`,
+  `removeLayer`) z rekurencyjnymi maskami poddrzew kości.
+- **Root motion (`runtime/AnimationSystem`):** `setRootMotion` / `takeRootMotionDelta` wyciąga
+  poziomy ruch korzenia z animacji, kotwiczy kość w miejscu i automatycznie przesuwa `Transform`
+  encji.
+- **IK i aktywny ragdoll:** solver IK (`runtime/ProceduralIk.{hpp,cpp}`: 2-kościowy, FABRIK z
+  ograniczeniami kątowymi, stawianie stóp, look-at) oraz aktywny ragdoll z regulatorami PID
   i kontrolą równowagi (`runtime/ActiveRagdoll.{hpp,cpp}`, spięty z `PhysicsWorld::driveActiveRagdoll`).
 
-### 3.5 Audio (M)
-Strefy pogłosu (węzły miniaudio), tłumienie przez przeszkody (raycast fizyki, filtr dolnoprzepustowy),
-efekt Dopplera, strumieniowanie muzyki. Gdzie: `runtime/AudioWorld.cpp`.
-- **Stan akustyki przestrzennej: zrobione.** `runtime/SpatialAcoustics.{hpp,cpp}` (okluzja przez
-  raycast `PhysicsWorld`, efekt Dopplera, strefy pogłosu, filtry `BiquadLowPassFilter` i
+### 3.5 Audio (M): zrobione
+- **Stan: zrobione.**
+- **Akustyka przestrzenna:** `runtime/SpatialAcoustics.{hpp,cpp}` (okluzja przez raycast
+  `PhysicsWorld`, efekt Dopplera, strefy pogłosu, filtry `BiquadLowPassFilter` i
   `SchroederReverbDsp` zasilane lock-free przez `SpscRingBuffer` w `AudioWorld`).
+- **Strumieniowanie muzyki:** `AudioWorld` automatycznie strumieniuje z dysku (`MA_SOUND_FLAG_STREAM`)
+  długie pliki, szynę `AudioBus::Music` oraz źródła z flagą `AudioSourceComponent::stream`
+  (sprawdzalne przez `AudioWorld::isStreaming`).
 
-### 3.6 Edytor terenu i roślinności (L)
-Rzeźbienie, wygładzanie, malowanie warstw (splat), malowanie roślinności pędzlem.
-Dziś teren to plik wysokości lub generator, roślinność tylko losowo (`Landscape.cpp`).
+### 3.6 Edytor terenu i roślinności (L): zrobione
+- **Stan: zrobione.**
+- **Rzeźbienie terenu (`engine/scene/Landscape.{hpp,cpp}`, `LandscapeEditorPanel`):** interaktywne
+  narzędzia pędzla 3D w viewporcie (`Raise`, `Lower`, `Smooth`, `Flatten`, `Noise`, `Plateau`) z
+  konfigurowalnym promieniem (`[` / `]`), siłą, twardością, inwersją (`Shift`), podglądem na żywo
+  60 FPS w pamięci oraz zapisem mapy wysokości do PNG (`saveTerrainHeightmap`).
+- **Malowanie warstw terenu (splatmap 4-warstwowy):** `TerrainComponent::splatmap` (RGBA PNG:
+  Grass/Rock/Sand/Snow + kolory `sandColor` / `snowColor`) renderowany w czasie rzeczywistym w
+  `shaders/mesh.hlsl` i `SceneRendererObjects.cpp` z natychmiastowym odświeżaniem tekstury GPU
+  oraz generatorem *Auto-Paint by Slope & Altitude*.
+- **Pędzel roślinności (Foliage Brush):** malowanie i wymazywanie instancji na terenie z
+  minimalnym odstępem, zakresem skali i limitem nachylenia (`FoliageComponent::paintedFile`,
+  format `.lfoliage`) oraz pełnym stosem cofania/ponawiania pociągnięć pędzla (`Undo` / `Redo`).
 
-### 3.7 Cząsteczki na GPU (M), zależy od 0.1
-Symulacja compute (dziś CPU w `engine/scene/Particles.cpp`), kolizje z głębią, sortowanie na GPU.
+### 3.7 Cząsteczki na GPU (M): zrobione
+- **Stan: zrobione.**
+- **Symulacja compute + kolizje z buforem głębi (`engine/renderer/GpuParticles.{hpp,cpp}`,
+  `shaders/gpu_particles.hlsl`):** trwałe bufory `RWStructuredBuffer<GpuParticle>` per emiter
+  (`ParticleEmitterComponent::gpuSimulation`), emisja i integracja fizyki w `CSSimulate`,
+  kolizje w przestrzeni ekranu z odwróconym buforem głębi (estymacja normalnej powierzchni z
+  sąsiednich tekseli głębi + odbicie z `bounce`).
+- **Sortowanie na GPU i rysowanie pośrednie (`CSBitonicSort`, `CSFinalize`,
+  `shaders/particle_gpu.hlsl`):** sortowanie bitoniczne od najdalszych do najbliższych dla
+  emiterów Alpha, atomowa kompakcja dla Additive oraz rysowanie billboardów przez `drawIndirect`
+  bez odczytu zwrotnego na CPU.
 
 ---
 

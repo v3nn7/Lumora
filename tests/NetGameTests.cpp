@@ -57,7 +57,7 @@ struct Machine {
     void start(const std::filesystem::path& project) {
         sim = std::make_unique<Simulation>(scene);
         sim->setProjectRoot(project);
-        sim->setScripts(nullptr, nullptr);
+        sim->setScripts(nullptr);
     }
     net::NetSession& net() { return sim->network(); }
     entt::entity find(const std::string& name) {

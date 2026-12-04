@@ -20,13 +20,62 @@ bool UiScreens::open(const std::filesystem::path& projectRoot, const std::string
         log::warn("UI", "'{}' is not a UI document of the project", key);
         return false;
     }
-    auto document = loadUiDocument(projectRoot / relative);
+    const std::filesystem::path full = projectRoot / relative;
+    auto document = loadUiDocument(full);
     if (!document) {
         log::warn("UI", "{}", document.error().message);
         return false;
     }
-    open_.push_back({key, std::move(*document), {}});
+    std::error_code ec;
+    const auto modified = std::filesystem::last_write_time(full, ec);
+    open_.push_back({key, full, ec ? std::filesystem::file_time_type{} : modified, std::move(*document), {}});
     return true;
+}
+
+int UiScreens::reloadModified() {
+    int reloaded = 0;
+    for (Open& o : open_) {
+        if (o.file.empty()) continue;
+        std::error_code ec;
+        const auto mtime = std::filesystem::last_write_time(o.file, ec);
+        if (ec || mtime == o.modified) continue;
+        auto doc = loadUiDocument(o.file);
+        if (!doc) {
+            log::warn("UI", "reload {}: {}", o.key, doc.error().message);
+            o.modified = mtime;  // avoid spamming the same error every tick
+            continue;
+        }
+        o.document = std::move(*doc);
+        o.modified = mtime;
+        ++reloaded;
+        log::info("UI", "reloaded {}", o.key);
+    }
+    return reloaded;
+}
+
+bool UiScreens::reload(const std::filesystem::path& file) {
+    std::error_code ec;
+    const auto target = std::filesystem::weakly_canonical(file, ec);
+    bool any = false;
+    for (Open& o : open_) {
+        if (o.file.empty()) continue;
+        std::error_code ec2;
+        const auto current = std::filesystem::weakly_canonical(o.file, ec2);
+        if ((!ec && !ec2 && current == target) || o.file == file) {
+            auto doc = loadUiDocument(o.file);
+            if (!doc) {
+                log::warn("UI", "reload {}: {}", o.key, doc.error().message);
+                continue;
+            }
+            o.document = std::move(*doc);
+            std::error_code ec3;
+            const auto mtime = std::filesystem::last_write_time(o.file, ec3);
+            if (!ec3) o.modified = mtime;
+            any = true;
+            log::info("UI", "reloaded {}", o.key);
+        }
+    }
+    return any;
 }
 
 void UiScreens::close(const std::string& key) {

@@ -28,6 +28,7 @@ struct MaterialProgram;
 namespace lumora::render {
 
 class GpuOcclusionCuller;
+class GpuParticleSystem;
 class RenderContext;
 class RestirPass;
 class SdfGiPass;
@@ -373,6 +374,7 @@ private:
     [[nodiscard]] const ProbeVolumeGpu* probeVolume(AssetLibrary& assets, const std::string& key);
 
     [[nodiscard]] GpuOcclusionCuller* ensureGpuCulling();
+    [[nodiscard]] GpuParticleSystem* ensureGpuParticles();
     [[nodiscard]] SdfGiPass* ensureSdfGi();
     [[nodiscard]] RestirPass* ensureRestir();
     void ensureLocalShadowAtlas(std::uint32_t size);
@@ -380,9 +382,12 @@ private:
     void ensureSdfGiOutput(std::uint32_t width, std::uint32_t height);
 
     std::unique_ptr<GpuOcclusionCuller> gpuCulling_;
+    std::unique_ptr<GpuParticleSystem> gpuParticles_;
     std::unique_ptr<SdfGiPass> sdfGi_;
     std::unique_ptr<RestirPass> restir_;
     bool gpuCullingFailed_ = false;
+    bool gpuParticlesFailed_ = false;
+    double gpuParticlesLastTime_ = -1.0;
     bool sdfGiFailed_ = false;
     bool restirFailed_ = false;
     bool gpuCullingActiveLastFrame_ = false;

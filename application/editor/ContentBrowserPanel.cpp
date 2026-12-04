@@ -52,13 +52,12 @@ bool isPrefab(const QFileInfo& info) { return hasSuffix(info, {"lprefab"}); }
 bool isHdr(const QFileInfo& info) { return hasSuffix(info, {"hdr", "exr"}); }
 bool isMaterial(const QFileInfo& info) { return hasSuffix(info, {"lmat", "lmgraph"}); }
 bool isCode(const QFileInfo& info) {
-    return hasSuffix(info, {"cpp", "hpp", "h", "cc", "cxx", "inl", "txt", "md", "json", "lumora", "lscene", "lprefab", "lua",
-                            "lanim"});
+    return hasSuffix(info, {"luau", "lua", "txt", "md", "json", "lumora", "lscene", "lprefab", "lanim"});
 }
 /// Files the browser can bring into the project.
 bool isImportable(const QFileInfo& info) {
     return isModel(info) || isPrefab(info) || isHdr(info) || isMaterial(info) ||
-           hasSuffix(info, {"png", "jpg", "jpeg", "tga", "bmp", "webp", "ktx2", "wav", "flac", "mp3", "cpp", "hpp", "h", "lua", "lgraph", "lanim"});
+           hasSuffix(info, {"png", "jpg", "jpeg", "tga", "bmp", "webp", "ktx2", "wav", "flac", "mp3", "luau", "lua", "lgraph", "lanim"});
 }
 
 class AssetIconProvider final : public QFileIconProvider {
@@ -70,8 +69,7 @@ public:
         if (isPrefab(info)) return app::theme::icon(QStringLiteral("entity"));
         if (isHdr(info)) return app::theme::icon(QStringLiteral("sun"));
         if (isMaterial(info)) return app::theme::icon(QStringLiteral("sphere"));
-        if (hasSuffix(info, {"cpp", "hpp", "h"})) return app::theme::icon(QStringLiteral("console"));
-        if (hasSuffix(info, {"lua"})) return app::theme::icon(QStringLiteral("code"));
+        if (hasSuffix(info, {"luau", "lua"})) return app::theme::icon(QStringLiteral("code"));
         if (hasSuffix(info, {"lgraph"})) return app::theme::icon(QStringLiteral("hierarchy"));
         if (hasSuffix(info, {"lanim"})) return app::theme::icon(QStringLiteral("animation"));
         return app::theme::icon(QStringLiteral("file"));
@@ -304,9 +302,7 @@ void ContentBrowserPanel::populateNewMenu(QMenu& menu) {
     menu.addAction(app::theme::icon(QStringLiteral("ui")), tr("UI Document…"), this, &ContentBrowserPanel::newUiDocument);
     menu.addAction(app::theme::icon(QStringLiteral("animation")), tr("Timeline…"), this, &ContentBrowserPanel::newTimeline);
     menu.addAction(app::theme::icon(QStringLiteral("hierarchy")), tr("Visual Script…"), this, &ContentBrowserPanel::newVisualScript);
-    menu.addAction(app::theme::icon(QStringLiteral("code")), tr("Lua Script…"), this, &ContentBrowserPanel::newLuaScript);
-    menu.addAction(app::theme::icon(QStringLiteral("console")), tr("C++ Behaviour (advanced)…"), this,
-                   [this] { emit newBehaviourRequested(); });
+    menu.addAction(app::theme::icon(QStringLiteral("code")), tr("Luau Script…"), this, &ContentBrowserPanel::newLuaScript);
     menu.addAction(app::theme::icon(QStringLiteral("animation")), tr("Animator Controller…"), this,
                    &ContentBrowserPanel::newAnimatorController);
     menu.addAction(app::theme::icon(QStringLiteral("entity")), tr("Prefab from Selection"), this,
@@ -382,23 +378,26 @@ bool writeNewFile(const QString& path, const QByteArray& content) {
 } // namespace
 
 QString ContentBrowserPanel::createLuaScript(QString name) {
-    if (!name.endsWith(QLatin1String(".lua"))) name += QStringLiteral(".lua");
+    if (!name.endsWith(QLatin1String(".luau"), Qt::CaseInsensitive) &&
+        !name.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive)) {
+        name += QStringLiteral(".luau");
+    }
     QString cls = QFileInfo(name).completeBaseName();
     cls.remove(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]")));
     if (cls.isEmpty() || cls.front().isDigit()) cls.prepend(QLatin1Char('B'));
     const QString text = QStringLiteral(
-        "-- %1: a Lua behaviour. Put \"%2\" into a Script component's Behaviour field\n"
+        "-- %1: a Luau behaviour. Put \"%2\" into a Script component's Behaviour field\n"
         "-- (or drag this file onto an object). Saving reloads it, also while playing.\n"
         "local %1 = Behaviour:extend()\n\n"
         "function %1:start()\n"
         "    self.speed = self:param(\"speed\", 2)  -- Script component > Parameters: speed=2\n"
         "end\n\n"
-        "function %1:update(dt)\n"
+        "function %1:update(dt: number)\n"
         "    -- Move with W/A/S/D (or the left stick).\n"
         "    local input = vec3(self:axis(\"MoveX\"), 0, -self:axis(\"MoveY\"))\n"
         "    self:moveBy(input * (self.speed * dt))\n"
         "end\n\n"
-        "function %1:onCollision(other)\n"
+        "function %1:onCollision(other: number)\n"
         "    self:log(\"touched\", self:name(other))\n"
         "end\n\n"
         "return %1\n");
@@ -437,11 +436,11 @@ QString ContentBrowserPanel::createVisualScript(QString name) {
 }
 
 void ContentBrowserPanel::newLuaScript() {
-    const QString name = askFileName(this, tr("New Lua Script"), tr("Script name"), tr("Player"), QStringLiteral(".lua"));
+    const QString name = askFileName(this, tr("New Luau Script"), tr("Script name"), tr("Player"), QStringLiteral(".luau"));
     if (name.isEmpty()) return;
     const QString path = createLuaScript(name);
     if (path.isEmpty()) {
-        QMessageBox::warning(this, tr("New Lua Script"), tr("Could not create %1 (does it exist already?).").arg(name));
+        QMessageBox::warning(this, tr("New Luau Script"), tr("Could not create %1 (does it exist already?).").arg(name));
         return;
     }
     emit openCodeRequested(path);

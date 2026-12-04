@@ -22,7 +22,6 @@ class AudioWorld;
 class InputState;
 class Scene;
 class PhysicsWorld;
-class ScriptModule;
 class ScriptRunner;
 class SaveData;
 class NavigationWorld;
@@ -64,10 +63,9 @@ public:
     [[nodiscard]] WorldStreamer* worldStreamer() noexcept { return worldStreamer_.get(); }
     void setWorldStreamer(std::filesystem::path sectorRoot, StreamingConfig config = {});
 
-    /// Runs the game library's behaviours (ScriptComponent) every step; `input` is read by
-    /// keyDown() and may be null. Called again with a new library (hot reload), the running
-    /// behaviours are destroyed and recreated from it.
-    void setScripts(std::shared_ptr<ScriptModule> module, const InputState* input);
+    /// Runs Lua (.lua) and visual script (.lgraph) behaviours (ScriptComponent) every step;
+    /// `input` is read by keyDown() and may be null.
+    void setScripts(const InputState* input);
     /// Project folder for assets scripts load at run time (prefabs).
     void setProjectRoot(std::filesystem::path root);
     /// Replaces the scene's contents with a scene file (project-relative) and starts it over:
@@ -105,6 +103,8 @@ public:
     [[nodiscard]] net::NetSession& network() noexcept { return *net_; }
     /// Behaviour instances currently running (0 before the first step).
     [[nodiscard]] std::size_t scriptInstances() const noexcept;
+    /// Immediately reloads an open .lui UI document (e.g. after saving in the UI Editor).
+    bool reloadUi(const std::filesystem::path& file);
 
 private:
     void runOscillators(float dt);

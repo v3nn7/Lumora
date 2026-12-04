@@ -66,6 +66,8 @@ public:
     bool play(entt::entity entity);
     bool stop(entt::entity entity);
     [[nodiscard]] bool isPlaying(entt::entity entity) const;
+    /// True if the entity's active voice streams directly from disk (music streaming).
+    [[nodiscard]] bool isStreaming(entt::entity entity) const;
     /// Seconds of the entity's clip played so far (0 if none).
     [[nodiscard]] float cursorSeconds(entt::entity entity) const;
     [[nodiscard]] std::size_t voiceCount() const;

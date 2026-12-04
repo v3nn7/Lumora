@@ -181,12 +181,12 @@ std::unique_ptr<Scene> createTemplateScene(ProjectTemplate templ) {
             const entt::entity player = scene->createEntity("Player");
             scene->registry().get<TransformComponent>(player).position = {0.0f, 0.1f, 3.0f};
             scene->registry().emplace<CharacterControllerComponent>(player);
-            scene->registry().emplace<ScriptComponent>(player) = ScriptComponent{"Player", "speed=5, jump=6.5"};
+            scene->registry().emplace<ScriptComponent>(player) = ScriptComponent{"Scripts/Player.lua", "speed=5, jump=6.5"};
             const entt::entity body = addMesh(*scene, "Body", MeshPrimitive::Cylinder, {0.0f, 0.9f, 0.0f},
                                               {0.20f, 0.45f, 0.95f}, 0.0f, 0.5f, player);
             scene->registry().get<TransformComponent>(body).scale = {0.6f, 1.8f, 0.6f};
             const entt::entity camera = addCamera(*scene, {0.0f, 4.5f, 10.0f}, {-22.0f, 0.0f, 0.0f});
-            scene->registry().emplace<ScriptComponent>(camera).behaviour = "FollowCamera";
+            scene->registry().emplace<ScriptComponent>(camera).behaviour = "Scripts/FollowCamera.lua";
             break;
         }
     }
@@ -196,71 +196,65 @@ std::unique_ptr<Scene> createTemplateScene(ProjectTemplate templ) {
 
 std::vector<std::pair<std::string, std::string>> templateScripts(ProjectTemplate templ) {
     if (templ != ProjectTemplate::Platformer) return {};
-    return {{"Game.cpp", R"cpp(// The Platformer template's gameplay. Edit and save: the editor rebuilds and reloads it,
-// even while you play.
-#include <lumora/Script.hpp>
+    return {
+        {"Player.lua", R"lua(-- The Platformer template's player controller.
+-- Edit and save: Lua scripts reload automatically, even while you play.
+local Player = Behaviour:extend()
 
-#include <string>
+function Player:start()
+    self.spawn = self:position()
+    self.total = #self:findAll("Coin")
+    self.collected = 0
+end
 
-using namespace lumora::script;
+function Player:update(dt)
+    local speed = self:param("speed", 5.0)
+    local walk = vec3(0, 0, 0)
+    if self:keyDown("W") or self:keyDown("Up") then walk.z = walk.z - speed end
+    if self:keyDown("S") or self:keyDown("Down") then walk.z = walk.z + speed end
+    if self:keyDown("A") or self:keyDown("Left") then walk.x = walk.x - speed end
+    if self:keyDown("D") or self:keyDown("Right") then walk.x = walk.x + speed end
+    self:move(walk)
+    if self:keyDown("Space") and self:grounded() then
+        self:jump(self:param("jump", 6.5))
+    end
 
-// Runs and jumps (Character Controller), collects coins, draws the HUD.
-class Player : public Behaviour {
-public:
-    void start() override {
-        spawn_ = position();
-        total_ = static_cast<int>(findAll("Coin").size());
-    }
+    -- Coins within reach of the body are collected.
+    local chest = self:position() + vec3(0, 0.9, 0)
+    for _, coin in ipairs(self:findAll("Coin")) do
+        if (self:positionOf(coin) - chest):length() < 1.1 then
+            self:destroy(coin)
+            self.collected = self.collected + 1
+        end
+    end
+    if self:position().y < -10.0 then
+        self:setPosition(self.spawn)  -- fell off the world
+    end
 
-    void update(float) override {
-        const float speed = param("speed", 5.0f);
-        Vec3 walk{0.0f, 0.0f, 0.0f};
-        if (keyDown(Key::W) || keyDown(Key::Up)) walk.z -= speed;
-        if (keyDown(Key::S) || keyDown(Key::Down)) walk.z += speed;
-        if (keyDown(Key::A) || keyDown(Key::Left)) walk.x -= speed;
-        if (keyDown(Key::D) || keyDown(Key::Right)) walk.x += speed;
-        move(walk);
-        if (keyDown(Key::Space) && grounded()) jump(param("jump", 6.5f));
+    self:drawRect(16, 16, 230, 44, vec3(0.05, 0.06, 0.08), 0.6)
+    self:drawText(string.format("Coins: %d / %d", self.collected, self.total), 28, 24, 26, vec3(1.0, 0.85, 0.35))
+    if self.total > 0 and self.collected == self.total then
+        local sw, sh = self:screenSize()
+        self:drawTextCentered("All coins collected!", sw * 0.5, sh * 0.4, 48)
+    end
+end
 
-        // Coins within reach of the body are collected.
-        const Vec3 chest = position() + Vec3{0.0f, 0.9f, 0.0f};
-        for (Entity coin : findAll("Coin")) {
-            if ((positionOf(coin) - chest).length() < 1.1f) {
-                destroy(coin);
-                ++collected_;
-            }
-        }
-        if (position().y < -10.0f) setPosition(spawn_);  // fell off the world
+return Player
+)lua"},
+        {"FollowCamera.lua", R"lua(-- Keeps the camera smoothly behind and above the player.
+local FollowCamera = Behaviour:extend()
 
-        drawRect(16.0f, 16.0f, 230.0f, 44.0f, Vec3{0.05f, 0.06f, 0.08f}, 0.6f);
-        drawText("Coins: " + std::to_string(collected_) + " / " + std::to_string(total_), 28.0f, 24.0f, 26.0f,
-                 Vec3{1.0f, 0.85f, 0.35f});
-        if (total_ > 0 && collected_ == total_) {
-            const Vec3 screen = screenSize();
-            drawText("All coins collected!", screen.x * 0.5f - 230.0f, screen.y * 0.4f, 48.0f);
-        }
-    }
+function FollowCamera:update(dt)
+    local player = self:find("Player")
+    if not player then return end
+    local target = self:positionOf(player) + vec3(0, 4.5, 7.5)
+    local follow = 1.0 - math.exp(-6.0 * dt)  -- frame-rate independent smoothing
+    self:setPosition(self:position():lerp(target, follow))
+end
 
-private:
-    Vec3 spawn_;
-    int total_ = 0;
-    int collected_ = 0;
-};
-LUMORA_BEHAVIOUR(Player);
-
-// Keeps the camera behind and above the player.
-class FollowCamera : public Behaviour {
-public:
-    void update(float dt) override {
-        const Entity player = find("Player");
-        if (player == kNoEntity) return;
-        const Vec3 target = positionOf(player) + Vec3{0.0f, 4.5f, 7.5f};
-        const float follow = 1.0f - std::exp(-6.0f * dt);  // smooth, frame-rate independent
-        setPosition(position() + (target - position()) * follow);
-    }
-};
-LUMORA_BEHAVIOUR(FollowCamera);
-)cpp"}};
+return FollowCamera
+)lua"},
+    };
 }
 
 } // namespace lumora

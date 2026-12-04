@@ -113,7 +113,9 @@ void simulate(const ParticleEmitterComponent& e, ParticleStateComponent& s, cons
 void updateParticles(Scene& scene, float dt) {
     auto& reg = scene.registry();
     std::vector<entt::entity> emitters;
-    for (auto e : reg.view<ParticleEmitterComponent>()) emitters.push_back(e);
+    for (auto [e, emitter] : reg.view<ParticleEmitterComponent>().each()) {
+        if (!emitter.gpuSimulation) emitters.push_back(e);
+    }
     for (entt::entity e : emitters) {
         if (!reg.all_of<ParticleStateComponent>(e)) {
             auto& state = reg.emplace<ParticleStateComponent>(e);

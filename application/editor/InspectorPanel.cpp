@@ -258,6 +258,50 @@ void InspectorPanel::buildEntity() {
                 editor->setToolTip(tr("Set by the material"));
             }
         }
+        if (desc.id == "Script") {
+            auto* actions = new QHBoxLayout;
+            actions->setContentsMargins(0, 2, 0, 0);
+            actions->setSpacing(6);
+            auto* choose = new QPushButton(app::theme::icon(QStringLiteral("open")), tr("Choose Script…"));
+            choose->setToolTip(tr("Choose a Luau (.luau/.lua) or Visual Script (.lgraph) file"));
+            auto* open = new QPushButton(app::theme::icon(QStringLiteral("code")), tr("Edit Script"));
+            open->setObjectName(QStringLiteral("editScript"));
+            auto updateOpen = [this, id, open] {
+                Scene* s = ctx_.scene();
+                const entt::entity ent = s ? s->findByUuid(id) : entt::entity{entt::null};
+                const auto* sc = ent != entt::null ? s->registry().try_get<ScriptComponent>(ent) : nullptr;
+                const bool valid = sc != nullptr &&
+                                   (sc->behaviour.ends_with(".luau") || sc->behaviour.ends_with(".lua") || sc->behaviour.ends_with(".lgraph"));
+                open->setEnabled(valid && !projectRoot_.isEmpty());
+            };
+            updateOpen();
+            refreshers_.push_back(updateOpen);
+            connect(choose, &QPushButton::clicked, this, [this, id, &desc] {
+                if (!pickAsset_) return;
+                FieldDesc fake;
+                fake.id = "behaviour";
+                fake.label = "Script";
+                fake.kind = FieldKind::Asset;
+                if (auto chosen = pickAsset_(this, fake)) {
+                    for (const FieldDesc& f : desc.fields) {
+                        if (f.id == "behaviour") {
+                            ctx_.setField(id, desc, f, FieldValue(*chosen));
+                            break;
+                        }
+                    }
+                }
+            });
+            connect(open, &QPushButton::clicked, this, [this, id] {
+                Scene* s = ctx_.scene();
+                const entt::entity ent = s ? s->findByUuid(id) : entt::entity{entt::null};
+                const auto* sc = ent != entt::null ? s->registry().try_get<ScriptComponent>(ent) : nullptr;
+                if (sc == nullptr || sc->behaviour.empty() || projectRoot_.isEmpty()) return;
+                emit openScriptRequested(QDir(projectRoot_).filePath(QString::fromStdString(sc->behaviour)));
+            });
+            actions->addWidget(choose);
+            actions->addWidget(open);
+            form->addRow(QString(), actions);
+        }
         connect(section, &Section::removeRequested, this, [this, id, &desc] { ctx_.removeComponent(id, desc); });
         contentLayout_->addWidget(section);
         if (desc.id == "MeshRenderer" && usesMaterial(scene, e) && assets_ != nullptr) {

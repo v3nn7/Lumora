@@ -22,6 +22,8 @@ struct ImageData {
 [[nodiscard]] Result<ImageData> decodeImage(std::span<const std::byte> encoded);
 [[nodiscard]] Result<ImageData> loadImageFile(const std::filesystem::path& file);
 [[nodiscard]] bool isImageFile(const std::filesystem::path& file);
+/// Writes an 8-bit RGBA image to a PNG file, atomically.
+[[nodiscard]] Result<> savePngFile(const std::filesystem::path& file, const ImageData& image);
 
 /// High dynamic range image: linear RGB radiance, 3 floats per pixel (rows top to bottom).
 struct HdrImage {

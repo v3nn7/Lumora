@@ -1,29 +1,27 @@
-// Lua behaviours: gameplay scripts in Lua 5.4, the easy alternative to C++.
+// Luau behaviours: high-performance typed Lua gameplay scripts (Luau VM + Native CodeGen JIT).
 //
-//     -- Scripts/Spinner.lua
+//     -- Scripts/Spinner.luau (or .lua)
 //     local Spinner = Behaviour:extend()
 //
 //     function Spinner:start()
 //         self.speed = self:param("speed", 90)
 //     end
 //
-//     function Spinner:update(dt)
+//     function Spinner:update(dt: number)
 //         self:rotateBy(vec3(0, self.speed * dt, 0))
 //         if self:keyPressed("Space") then self:jump(6) end
 //     end
 //
 //     return Spinner
 //
-// Put "Scripts/Spinner.lua" into a Script component's Behaviour field. Lua scripts are not
-// compiled: saving the file reloads it, also during play. They reach the engine through the same
-// C function table as C++ behaviours (lumora::script::EngineApi). The full API is in
-// runtime/LuaPrelude.lua (embedded) and docs/SCRIPTING.md.
+// Put "Scripts/Spinner.luau" (or ".lua") into a Script component's Behaviour field. Luau scripts
+// are not compiled to native DLLs: saving the file reloads it, also during play. The full API is
+// in runtime/LuaPrelude.lua (embedded) and docs/SCRIPTING.md.
 //
-// Scripts run in a sandbox: no io, os.execute, dofile, loadfile or C modules. require("name")
-// loads Scripts/name.lua. load() takes source text only (precompiled bytecode can break out of
-// the sandbox, so neither it nor string.dump is there). A call that runs longer than five seconds
-// is aborted (endless loop), and the state may hold at most 512 MB (an allocation beyond that
-// fails with "not enough memory" in the script, not in the game).
+// Scripts run in a Luau sandbox: no io, os.execute, dofile, loadfile or C modules. require("name")
+// loads Scripts/name.luau (or .lua). load() accepts source text only (precompiled bytecode is
+// rejected) and string.dump does not exist. A call that runs longer than five seconds is aborted
+// by the interrupt watchdog (endless loop), and the state may hold at most 512 MB.
 #pragma once
 
 #include <lumora/Script.hpp>
@@ -31,7 +29,9 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -42,6 +42,46 @@ struct NetScriptEvent;
 }
 
 namespace lumora {
+
+namespace lua_debug {
+
+enum class Action { Continue, StepOver, StepInto, StepOut, Stop };
+
+struct LocalVar {
+    std::string name;
+    std::string type;
+    std::string value;
+};
+
+struct StackFrame {
+    std::string file;      // normalized absolute path (or chunk label)
+    std::string function;  // function name or "<main>"
+    int line = 0;          // 1-based line number
+};
+
+struct PauseState {
+    std::string file;
+    int line = 0;
+    std::vector<StackFrame> stack;
+    std::vector<LocalVar> locals;
+    std::vector<LocalVar> selfFields;
+};
+
+using PauseHandler = std::function<Action(const PauseState&)>;
+
+/// Normalized lookup key for a Lua file path.
+[[nodiscard]] std::string keyOf(const std::filesystem::path& file);
+/// Replaces the set of 1-based breakpoint lines for a Lua file.
+void setBreakpoints(const std::string& fileKey, const std::set<int>& lines);
+[[nodiscard]] std::set<int> breakpoints(const std::string& fileKey);
+void clearBreakpoints();
+[[nodiscard]] bool hasAnyBreakpoints();
+/// Installs the editor/test callback invoked when a breakpoint or step hits.
+void setHandler(PauseHandler handler);
+/// Resets active stepping state (called when play starts/stops).
+void reset();
+
+} // namespace lua_debug
 
 class LuaHost;
 
@@ -90,11 +130,16 @@ public:
     /// Runs a chunk of Lua in the sandbox (tests, console). Returns false with `error` set.
     bool run(const std::string& code, std::string& error);
 
+    /// Checks Lua source syntax without executing it; returns false with `error` set on syntax error.
+    [[nodiscard]] static bool checkSyntax(std::string_view code, std::string_view chunkName, std::string& error);
+
     /// Longest time a single call may take before it is aborted.
     void setTimeLimit(std::chrono::milliseconds limit) noexcept { timeLimit_ = limit; }
-    /// Most memory the Lua state may hold; allocations beyond it fail inside the script.
+    /// Most memory the Luau state may hold; allocations beyond it fail inside the script.
     void setMemoryLimit(std::size_t bytes) noexcept { memory_.limit = bytes; }
     [[nodiscard]] std::size_t memoryUsed() const noexcept { return memory_.used; }
+    /// True when Luau Native CodeGen JIT is active on this CPU architecture.
+    [[nodiscard]] bool nativeCodeGenActive() const noexcept { return codeGenReady_; }
 
     /// Byte count kept by the state's allocator.
     struct Memory {
@@ -106,6 +151,7 @@ public:
     [[nodiscard]] const script::EngineApi* api() const noexcept { return api_; }
     [[nodiscard]] const std::filesystem::path& projectRoot() const noexcept { return root_; }
     [[nodiscard]] bool overDeadline() const noexcept { return std::chrono::steady_clock::now() > deadline_; }
+    void extendDeadline(std::chrono::steady_clock::duration pauseDuration) noexcept { deadline_ += pauseDuration; }
 
 private:
     friend class LuaInstance;
@@ -118,7 +164,8 @@ private:
     };
     Memory memory_;  // before L_: the state's allocator uses it until lua_close
     lua_State* L_ = nullptr;
-    bool ready_ = false;  // the prelude loaded
+    bool ready_ = false;        // the prelude loaded
+    bool codeGenReady_ = false; // Luau Native CodeGen JIT initialized
     const script::EngineApi* api_;
     std::filesystem::path root_;
     std::unordered_map<std::string, ClassEntry> classes_;

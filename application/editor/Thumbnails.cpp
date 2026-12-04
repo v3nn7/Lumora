@@ -46,8 +46,8 @@ bool isRendered(const QString& s) {
 }
 
 QColor typeColor(const QString& s) {
-    if (s == QLatin1String("cpp") || s == QLatin1String("cc") || s == QLatin1String("cxx")) return {0x4f, 0x86, 0xe8};
-    if (s == QLatin1String("h") || s == QLatin1String("hpp") || s == QLatin1String("inl")) return {0x9b, 0x6b, 0xe3};
+    if (s == QLatin1String("lua")) return {0x4f, 0x86, 0xe8};
+    if (s == QLatin1String("lgraph")) return {0x9b, 0x6b, 0xe3};
     if (s == QLatin1String("glb") || s == QLatin1String("gltf") || s == QLatin1String("fbx") || s == QLatin1String("obj")) {
         return {0xe8, 0x8a, 0x3c};
     }
@@ -70,8 +70,8 @@ QColor typeColor(const QString& s) {
 
 QString ThumbnailCache::typeLabel(const QString& suffix) {
     const QString s = suffix.toLower();
-    if (s == QLatin1String("cpp") || s == QLatin1String("cc") || s == QLatin1String("cxx")) return QStringLiteral("C++");
-    if (s == QLatin1String("hpp") || s == QLatin1String("h")) return QStringLiteral("H");
+    if (s == QLatin1String("lua")) return QStringLiteral("LUA");
+    if (s == QLatin1String("lgraph")) return QStringLiteral("GRAPH");
     if (s == QLatin1String("lscene")) return QStringLiteral("SCENE");
     if (s == QLatin1String("lprefab")) return QStringLiteral("PREFAB");
     if (s == QLatin1String("lmat")) return QStringLiteral("MAT");

@@ -44,6 +44,8 @@ public:
 signals:
     /// "Edit Material Graph" on an object using a material graph.
     void openMaterialGraphRequested(const QString& file);
+    /// "Edit Script" on an object using a Lua (.lua) or Visual Script (.lgraph).
+    void openScriptRequested(const QString& file);
 
 private:
     void rebuild();

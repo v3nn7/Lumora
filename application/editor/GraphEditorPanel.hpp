@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/ModuleExport.hpp"
+#include "runtime/VisualScript.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -11,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <vector>
 
 class QLabel;
@@ -122,6 +124,13 @@ public:
     /// The last value on an output pin while live (empty when unknown).
     [[nodiscard]] QString liveValue(int node, std::string_view pin) const;
 
+    // Visual Script Debugger: node breakpoints & step controls.
+    void toggleBreakpoint(int nodeId);
+    [[nodiscard]] std::set<int> breakpoints() const;
+    void setDebugPaused(const visual::debug::PauseState& state);
+    void clearDebugPaused();
+    [[nodiscard]] bool isDebugPaused() const noexcept { return pausedNodeId_ != 0; }
+
     /// Opens the node list at a scene position (Space / right-click / Add Node).
     void showNodePicker(QPointF scenePosition);
     /// The right-click menu for what is at a scene position: a node (delete, duplicate, break
@@ -138,6 +147,8 @@ signals:
     void dirtyChanged(bool dirty);
     /// A material graph was written (the scene should re-read it).
     void materialSaved(const QString& file);
+    /// User clicked Continue or Step while paused at a visual script node.
+    void debugActionRequested(lumora::visual::debug::Action action);
 
 private:
     friend class GraphView;
@@ -188,6 +199,9 @@ private:
     QLabel* title_ = nullptr;
     QTableWidget* variables_ = nullptr;
     QLabel* liveLabel_ = nullptr;
+    QWidget* debugBar_ = nullptr;
+    QLabel* debugLabel_ = nullptr;
+    int pausedNodeId_ = 0;
     std::map<int, GraphNodeItem*> nodes_;
     std::vector<Link> links_;
     std::vector<GraphCommentItem*> comments_;

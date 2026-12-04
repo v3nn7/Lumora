@@ -36,7 +36,7 @@ struct LuaWorld {
     void start() {
         sim = std::make_unique<Simulation>(scene);
         sim->setProjectRoot(dir.path());
-        sim->setScripts(nullptr, nullptr);  // no game library: Lua only
+        sim->setScripts(nullptr);  // Lua and visual scripts only
     }
     glm::vec3 position(entt::entity e) { return scene.registry().get<TransformComponent>(e).position; }
 };
@@ -239,4 +239,123 @@ TEST(LuaScript, PicturesFontsAndMixerBuses) {
         EXPECT_FLOAT_EQ(w.sim->audio()->busVolume("Music"), 0.25f);
         ASSERT_EQ(hud.texts.size(), 2u) << "the script read the bus back";
     }
+}
+
+TEST(LuaScript, DebuggerBreakpointsStepLocalsAndSelf) {
+    LuaWorld w;
+    const auto file = w.dir.path() / "Scripts" / "Dbg.lua";
+    write(file,
+          "local D = Behaviour:extend()\n"      // line 1
+          "local function addOne(n)\n"          // line 2
+          "    local doubled = n * 2\n"         // line 3
+          "    return doubled + 1\n"            // line 4
+          "end\n"                               // line 5
+          "function D:start()\n"                // line 6
+          "    self.score = 10\n"               // line 7
+          "    local x = addOne(self.score)\n"  // line 8
+          "    self.score = x\n"                // line 9
+          "end\n"                               // line 10
+          "return D\n");                        // line 11
+
+    struct Guard {
+        ~Guard() {
+            lua_debug::setHandler({});
+            lua_debug::clearBreakpoints();
+            lua_debug::reset();
+        }
+    } guard;
+
+    const std::string key = lua_debug::keyOf(file);
+    lua_debug::setBreakpoints(key, {8});
+
+    std::vector<int> pausedLines;
+    std::string seenSelfScore;
+    std::string seenLocalDoubled;
+    std::size_t maxStackDepth = 0;
+
+    lua_debug::setHandler([&](const lua_debug::PauseState& s) -> lua_debug::Action {
+        pausedLines.push_back(s.line);
+        maxStackDepth = std::max(maxStackDepth, s.stack.size());
+        for (const auto& f : s.selfFields) {
+            if (f.name == "score" && seenSelfScore.empty()) seenSelfScore = f.value;
+        }
+        for (const auto& l : s.locals) {
+            if (l.name == "doubled") seenLocalDoubled = l.value;
+        }
+        if (pausedLines.size() == 1) return lua_debug::Action::StepInto;  // line 8 -> enters addOne (line 3)
+        if (pausedLines.size() == 2) return lua_debug::Action::StepOver;  // line 3 -> line 4
+        if (pausedLines.size() == 3) return lua_debug::Action::StepOut;   // line 4 -> back to start (line 9)
+        return lua_debug::Action::Continue;
+    });
+
+    w.add("Hero", "Scripts/Dbg.lua");
+    w.start();
+    w.sim->step();
+
+    ASSERT_EQ(pausedLines.size(), 4u);
+    EXPECT_EQ(pausedLines[0], 8);
+    EXPECT_EQ(pausedLines[1], 3);
+    EXPECT_EQ(pausedLines[2], 4);
+    EXPECT_EQ(pausedLines[3], 9);
+    EXPECT_EQ(seenSelfScore, "10");
+    EXPECT_EQ(seenLocalDoubled, "20");
+    EXPECT_GE(maxStackDepth, 2u);
+}
+
+TEST(LuaScript, LuauTypedSyntaxFeaturesAndNativeCodeGen) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/mathx/helpers.luau", R"(
+export type Pair = { a: number, b: number }
+local M = {}
+function M.sumEven(limit: number): number
+    local acc: number = 0
+    for i = 1, limit do
+        if i % 2 ~= 0 then
+            continue
+        end
+        acc += i
+    end
+    return acc
+end
+return M
+)");
+    write(w.dir.path() / "Scripts/TypedRunner.luau", R"(
+local helpers = require("mathx.helpers")
+local Runner = Behaviour:extend()
+
+function Runner:start()
+    local total: number = helpers.sumEven(10) -- 2+4+6+8+10 = 30
+    local v = vector.create(1, 2, 3)
+    local buf = buffer.create(4)
+    buffer.writef32(buf, 0, total + v.x + v.y + v.z) -- 36
+    self.value = buffer.readf32(buf, 0)
+    self.label = `val={self.value}`
+    self:setPosition(vec3(self.value, 0, 0))
+end
+
+function Runner:update(dt: number)
+    local p = self:position()
+    p.y += dt * 10
+    self:setPosition(p)
+    self:drawText(self.label, 10, 10)
+end
+
+return Runner
+)");
+
+    const entt::entity e = w.add("Runner", "Scripts/TypedRunner.luau");
+    w.start();
+    w.step(10);
+
+    const glm::vec3 pos = w.scene.registry().get<TransformComponent>(e).position;
+    EXPECT_FLOAT_EQ(pos.x, 36.0f) << "Luau require(.luau), continue, +=, vector.create, buffer worked";
+    EXPECT_NEAR(pos.y, 10.0f / 6.0f, 0.05f) << "typed update(dt: number) ran for 10 steps";
+    ASSERT_FALSE(w.hud.texts.empty());
+    EXPECT_EQ(w.hud.texts.back().text, "val=36") << "Luau string interpolation worked";
+
+    // Standalone host verifies Luau Native CodeGen JIT is enabled on supported x64/arm64 hosts.
+    LuaHost host(nullptr, w.dir.path());
+#if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)
+    EXPECT_TRUE(host.nativeCodeGenActive()) << "Luau Native CodeGen JIT should be active on 64-bit host";
+#endif
 }

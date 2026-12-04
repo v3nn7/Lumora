@@ -525,7 +525,7 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
             const QString file = url.toLocalFile();
             const QString suffix = QFileInfo(file).suffix().toLower();
             return url.isLocalFile() && (isMaterialFile(app::toPath(file)) || isModelFile(app::toPath(file)) ||
-                                         suffix == QLatin1String("lprefab") ||
+                                         suffix == QLatin1String("lprefab") || suffix == QLatin1String("lui") ||
                                          suffix == QLatin1String("hdr") || isScriptFile(file) ||
                                          isSpriteImageFile(file));
         });
@@ -881,6 +881,7 @@ void EditorWindow::buildDocks() {
                      if (field.id == "audioClip") return pickAudioAsset(parent);
                      if (field.id == "material") return pickMaterialAsset(parent);
                      if (field.id == "timeline") return pickContentFile(parent, tr("Choose Timeline"), tr("Timelines (*.ltimeline)"));
+                     if (field.id == "uiDocument") return pickContentFile(parent, tr("Choose UI Document"), tr("UI Documents (*.lui)"));
                      if (field.id == "controller")
                          return pickContentFile(parent, tr("Choose Animator Controller"), tr("Animator Controllers (*.lanim)"));
                      if (field.id == "paintedFile")
@@ -1134,9 +1135,12 @@ void EditorWindow::buildMenus() {
     // weak GPUs, sharpens over a few frames). Remembered per user.
     QMenu* resolution = view->addMenu(tr("Viewport Resolution"));
     auto* resolutions = new QActionGroup(resolution);
-    const double savedScale = QSettings().value(QStringLiteral("viewport/renderScale"), 1.0).toDouble();
+    const double savedScale = QSettings().value(QStringLiteral("viewport/renderScale"), 0.67).toDouble();
     for (const int percent : {100, 85, 67, 50}) {
-        QAction* action = resolution->addAction(percent == 100 ? tr("100% (native)") : tr("%1% (upscaled)").arg(percent));
+        const QString label = percent == 100  ? tr("100% (Native)")
+                              : percent == 67 ? tr("67% (HD Upscaled · Default)")
+                                              : tr("%1% (Upscaled)").arg(percent);
+        QAction* action = resolution->addAction(label);
         action->setCheckable(true);
         resolutions->addAction(action);
         const float scale = static_cast<float>(percent) / 100.0f;
@@ -2028,6 +2032,24 @@ void EditorWindow::dropOnViewport(const QStringList& files, glm::vec2 ndc) {
             } else {
                 attachScript(scene->uuidOf(hit), file);
             }
+        } else if (file.endsWith(QLatin1String(".lui"), Qt::CaseInsensitive) && !ctx_.isPlaying()) {
+            if (!inProject) {
+                statusBar()->showMessage(tr("Save the .lui UI document inside the project folder first"), 4000);
+                continue;
+            }
+            std::string relKey = project_.relativePath(path);
+            std::ranges::replace(relKey, '\\', '/');
+            const std::string name = path.stem().string();
+            Uuid createdId;
+            ctx_.edit(tr("Add UI Screen %1").arg(QString::fromStdString(name)), [&](Scene& s) {
+                const entt::entity e = s.createEntity(name.empty() ? "UI Screen" : name);
+                auto& ui = s.registry().emplace<UiScreenComponent>(e);
+                ui.document = relKey;
+                ui.showOnStart = true;
+                createdId = s.uuidOf(e);
+            });
+            if (createdId.isValid()) ctx_.select(createdId);
+            statusBar()->showMessage(tr("Placed UI Screen %1 — visible automatically in Play mode").arg(QString::fromStdString(name)), 4000);
         } else if (client_->mode2D && isSpriteImageFile(file) && !ctx_.isPlaying()) {
             // Drop an image texture directly onto the 2D viewport -> create an entity with SpriteRendererComponent.
             std::filesystem::path spritePath = path;

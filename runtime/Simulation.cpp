@@ -127,8 +127,9 @@ int Simulation::advance(double frameSeconds) {
 }
 
 void Simulation::setScripts(const InputState* input) {
-    // Lua and visual-script behaviours run whenever the scene has Script components.
-    const bool scripted = !scene_.registry().view<ScriptComponent>().empty();
+    // Lua/visual-script behaviours and scene-placed UI screens (.lui) run in ScriptRunner.
+    const bool scripted = !scene_.registry().view<ScriptComponent>().empty() ||
+                          !scene_.registry().view<UiScreenComponent>().empty();
     if (scripts_) {
         scripts_->setInput(input);
         scripts_->restart();

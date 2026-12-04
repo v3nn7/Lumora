@@ -252,8 +252,9 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     const float3 V = normalize(gFrame.cameraPositionTime.xyz - position);
     const float3 environment = environmentSpecular(position, N, V, roughness) * gFrame.skyZenith.w;
 
-    // 17-tap Gaussian-weighted bilateral resolve (centre + 2 rotated rings).
-    // Crucially, misses are blended with `environment` BEFORE averaging so isolated hits never
+    // 17-tap Gaussian-weighted bilateral resolve (centre + 2 rotated rings) with lossless 1-tap
+    // fast path for mirror-smooth surfaces (roughness < 0.025).
+    // Misses are blended with `environment` BEFORE averaging so isolated hits never
     // explode into bright salt-and-pepper pixel sparkles on glossy/dirty surfaces.
     const float radius = lerp(1.25, 7.5, saturate(roughness / 0.5));
     const float angle = (gPush.flags & 1u) != 0u ? interleavedGradientNoise(float2(p) + gPush.param3 * 2.3) * 2.0 * PI : 0.0;
@@ -263,7 +264,8 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     float totalWeight = 0.0;
     float confidence = 0.0;
     float hitTotal = 0.0;
-    [unroll] for (int i = 0; i < 17; ++i) {
+    const int taps = roughness < 0.025 ? 1 : 17;
+    [loop] for (int i = 0; i < taps; ++i) {
         int2 q = p;
         float spatialW = 1.0;
         if (i > 0) {

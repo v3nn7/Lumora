@@ -548,6 +548,14 @@ ComponentRegistry makeBuiltin() {
         reg.add(std::move(d));
     }
     {
+        auto d = R::describe<UiScreenComponent>("UiScreen", "UI Screen");
+        d.fields = {
+            R::field(&UiScreenComponent::document, "uiDocument", "UI Document (.lui)", FieldKind::Asset),
+            R::field(&UiScreenComponent::showOnStart, "showOnStart", "Show On Start", FieldKind::Bool),
+        };
+        reg.add(std::move(d));
+    }
+    {
         auto d = R::describe<ParticleEmitterComponent>("ParticleEmitter", "Particle Emitter");
         using P = ParticleEmitterComponent;
         d.fields = {

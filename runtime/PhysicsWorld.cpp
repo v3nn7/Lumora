@@ -329,6 +329,8 @@ struct PhysicsWorld::Impl {
     /// Terrains are static triangle meshes in world space (rebuilt when they change).
     void syncTerrains() {
         auto& reg = scene.registry();
+        auto view = reg.view<TerrainComponent>();
+        if (terrains.empty() && view.empty()) return;
         for (auto it = terrains.begin(); it != terrains.end();) {
             const auto* t = reg.valid(it->first) ? reg.try_get<TerrainComponent>(it->first) : nullptr;
             if (t == nullptr || terrainBodyKey(*t, scene.worldMatrix(it->first), projectRoot) != it->second.key) {

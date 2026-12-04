@@ -303,6 +303,12 @@ struct TimelineComponent {
     float speed = 1.0f;
 };
 
+/// Places a saved UI document (.lui) directly in the scene so it displays automatically in Play mode.
+struct UiScreenComponent {
+    std::string document;     // project-relative .lui path, e.g. Content/UI/Hud.lui
+    bool showOnStart = true;  // open automatically when Play starts
+};
+
 /// Run-time state of an emitter (not saved): the live particles.
 struct ParticleStateComponent {
     struct Particle {

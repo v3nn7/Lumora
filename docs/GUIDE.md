@@ -79,7 +79,10 @@ In the Hub click **New Project**, enter a name and a location, and pick a templa
 | Basic Scene | Ground plane, primitives and lighting |
 | Material Showcase | Spheres sweeping metallic and roughness, for checking PBR shading |
 | Physics Playground | A tower of crates, rolling balls and a spinning paddle; press Play |
-| Platformer | A small game: run and jump (WASD, Space), collect the coins; C++ scripts in `Scripts/Game.cpp` to learn from (needs CMake and a compiler) |
+| Platformer | A small 3D game: run and jump (WASD, Space), collect the coins; Luau scripts in `Scripts/Player.luau` and `Scripts/FollowCamera.luau` |
+| Empty 2D | A blank 2D scene with an orthographic camera in the XY plane and a starter sprite |
+| 2D Platformer | Side-scrolling 2D platformer with orthographic camera, Tilemap, SpriteRenderer, 2D physics and `Scripts/Player2D.luau` |
+| 2D Top-Down | Top-down 2D arena with orthographic camera, Tilemap, zero-gravity 2D physics and `Scripts/TopDown2D.luau` |
 
 The preview next to each template is rendered live by the engine. Double-click a project in the
 grid to open it. **Remove from List** only forgets the project; it never deletes files.
@@ -113,7 +116,7 @@ right-click → *Back to Dock*) returns it; <kbd>Ctrl</kbd>+<kbd>1</kbd> shows t
 | Hierarchy | All entities as a tree. Drag to re-parent; right-click to create, rename, duplicate or delete; filter at the top |
 | Inspector | Components of the selected entity. With nothing selected it shows the scene environment |
 | Content Browser | The whole project as folders, with previews of images, models, prefabs and materials and a labelled icon for every other file type. Double-click to open folders, scenes, models, prefabs and scripts; *New* creates folders, scenes, behaviours and prefabs; *Import* or drop files to bring them in; right-click to rename, duplicate or delete (to the trash) |
-| Code | Built-in C++ editor for scripts (*Open in Main Area* or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> puts it in the middle as a tab next to the scene; <kbd>Ctrl</kbd>+<kbd>1</kbd> goes back to the scene): syntax colouring, line numbers, completion of the scripting API while typing (or <kbd>Ctrl</kbd>+<kbd>Space</kbd>; the keys after `Key::`, the fields after `.`), <kbd>Ctrl</kbd>+<kbd>S</kbd> saves and rebuilds, double-click a compiler error to jump to it |
+| Code | Built-in Luau IDE for scripts (*Open in Main Area* or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> puts it in the middle as a tab next to the scene; <kbd>Ctrl</kbd>+<kbd>1</kbd> goes back to the scene): live Luau type checker (`--!strict`), syntax colouring, line numbers, type-aware autocomplete (<kbd>Ctrl</kbd>+<kbd>Space</kbd>), hover tooltips, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves and hot-reloads directly in Play mode |
 | Console | Engine log |
 | Profiler | Frame time and GPU time per render pass |
 | Session | Live collaboration: participants, address, chat |
@@ -144,8 +147,8 @@ Hover over the viewport or click it, then:
   entity, and ready-made physics objects (dynamic cube and sphere, static floor).
 - **Select** with a left click in the viewport (while playing, clicks go to the game: select in the Hierarchy) or the Hierarchy. <kbd>Esc</kbd> clears the
   selection.
-- **Go to** any file or entity with <kbd>Ctrl</kbd>+<kbd>P</kbd>: type a few letters ("plco" finds
-  `PlayerController.cpp`), Enter opens the file or selects and frames the entity.
+- **Go to** any file or entity with <kbd>Ctrl</kbd>+<kbd>P</kbd>: type a few letters ("play" finds
+  `Player.luau`), Enter opens the file or selects and frames the entity.
 - **Select several** with <kbd>Ctrl</kbd>+click (viewport or Hierarchy) or <kbd>Shift</kbd>+click in the
   Hierarchy: the gizmo moves, rotates and scales them as a group around the last one, the
   Inspector changes a value on all of them, and duplicate and delete work on all.
@@ -382,109 +385,54 @@ joined to its parent, the animation stops and the model falls with gravity and c
 Physics runs only in play mode. *Create → Physics* has ready-made objects to start from,
 including a moving platform and a trigger volume.
 
-### Gameplay scripts
+### Gameplay scripts (Luau & Visual Scripting)
 
-Behaviours can be **visual scripts** (node graphs, no code), **Lua** scripts or **C++** classes.
-Visual scripts and Lua need no compiler and reload as soon as you save them. See
-[SCRIPTING.md](SCRIPTING.md) for all three; the rest of this section covers C++.
+Behaviours use **Luau** (`.luau`, powered by Luau VM + Native CodeGen JIT) or **Visual Scripting**
+(`.lgraph`, node graphs with no code). Both require no external compiler and hot-reload as soon as
+you save them, even while the game is playing. See [SCRIPTING.md](SCRIPTING.md) for the full API.
 
-### Gameplay scripts (C++)
+1. *Scripts → New Luau Script…*, enter a name such as `Bobber`. The editor writes
+   `Scripts/Bobber.luau` from a strict-typed template and opens it in the **Code** panel.
+2. Drag `Scripts/Bobber.luau` from the Content Browser onto an entity in the viewport or Hierarchy
+   (one undo step), or select it, *Add Component → Script* and set **Behaviour** to `Scripts/Bobber.luau`.
+3. Press <kbd>F5</kbd>. Edit and save (`Ctrl+S`) while playing to hot-reload the script live.
 
-Behaviours are C++ classes in your project's `Scripts/` folder. The editor compiles them into a
-game library and reloads it whenever you save a script, also while the game is playing.
+```luau
+--!strict
+local Bobber = Behaviour:extend()
 
-**You need** CMake 3.20+ and a C++20 compiler: GCC or Clang on Linux
-(`sudo apt install cmake g++`), Visual Studio 2022 with "Desktop development with C++" on Windows.
+function Bobber:start()
+    self.origin = self:position()
+    self.elapsed = 0.0
+end
 
-1. *Scripts → New Behaviour…*, enter a class name such as `Bobber`. The editor writes
-   `Scripts/Bobber.cpp` from a template and opens it in the **Code** panel (*New → C++ Behaviour*
-   in the Content Browser does the same; *Edit in Code Editor* opens any script or text file).
-2. Edit and save. The editor rebuilds in the background; the status bar and the Console show the
-   result and any compiler errors.
-3. Drag `Bobber.cpp` from the Content Browser onto the entity in the viewport or the Hierarchy
-   (one undo step), or select it, *Add Component → Script* and set **Behaviour** to `Bobber`.
-4. Press <kbd>F5</kbd>. Change the code and save while playing: the behaviours are recreated from
-   the new code and `start()` runs again, while the scene keeps its current state.
+function Bobber:update(dt: number)
+    self.elapsed += dt
+    self:setPosition(self.origin + vec3(0, math.sin(self.elapsed * 2.0) * 0.5, 0))
+    if self:keyDown("Space") then
+        self:setScale(vec3(1.5, 1.5, 1.5))
+    end
+end
 
-```cpp
-#include <lumora/Script.hpp>
-using namespace lumora::script;
-
-class Bobber : public Behaviour {
-public:
-    void start() override { origin_ = position(); }
-    void update(float dt) override {
-        elapsed_ += dt;
-        setPosition(origin_ + Vec3{0.0f, std::sin(elapsed_ * 2.0f) * 0.5f, 0.0f});
-        if (keyDown(Key::Space)) setScale(Vec3{1.5f, 1.5f, 1.5f});
-    }
-private:
-    Vec3 origin_;
-    float elapsed_ = 0.0f;
-};
-LUMORA_BEHAVIOUR(Bobber);
+return Bobber
 ```
-
-What a behaviour can do:
-
-| Call | Does |
-|---|---|
-| `start()`, `update(dt)` | Override: once when play begins (or after a reload), every fixed step (1/60 s) |
-| `position()`, `rotation()`, `scale()` and `set…` | Read and change the entity's transform (metres, Euler degrees) |
-| `find("Name")`, `findAll("Name")`, `positionOf(e)`, `setPositionOf(e, v)`, `name(e)` | Other entities, by name |
-| `keyDown(Key::W)` | Keyboard state: letters A–Z, digits `Num0`–`Num9`, arrows, Space, Enter, Tab, Backspace, Shift, Ctrl, Alt, Esc |
-| `time()` | Simulated seconds since play started |
-| `mouseDown(MouseButton::Left)`, `mouseDelta()` | Mouse buttons and movement this frame |
-| `addForce(v)`, `addImpulse(v)`, `velocity()`, `setVelocity(v)` | Physics of a dynamic Rigid Body (newtons, newton-seconds, m/s) |
-| `raycast(origin, direction, maxDistance, hit)` | Closest collider along a ray: `hit.entity`, `hit.point`, `hit.normal`, `hit.distance` |
-| `onCollision(Entity other)` | Override: this entity's collider (or character) started touching another, triggers included |
-| `spawn("Content/Prefabs/X.lprefab", position)` | Add a copy of a prefab |
-| `button(text, x, y, w, h)`, `checkbox(text, value, x, y)`, `slider(text, value, min, max, x, y)`, `panel(x, y, w, h)`, `uiStyle(accent)` | Game UI: menus and settings drawn over the game; a button returns true when clicked |
-| `mousePosition()`, `mousePressed(b)`, `mouseReleased(b)`, `keyPressed(key)` | Mouse in HUD pixels; presses since the last step (once each) |
-| `drawTextCentered(text, x, y)`, `drawTextRight(text, x, y)` | Aligned HUD text |
-| `action("Jump")`, `actionPressed("Interact")`, `axis("MoveX")` | Input actions: keyboard, mouse and gamepad together (see below) |
-| `gamepadConnected()`, `gamepadButton(b)`, `gamepadPressed(b)`, `gamepadAxis(a)` | A game controller directly (Xbox layout) |
-| `saveNumber(key, v)`, `loadNumber(key, fallback)`, `saveText`, `loadText`, `hasSave`, `deleteSave` | Saved game data, kept between runs |
-| `after(2.0f, [this] { ... })`, `every(0.5f, [this] { ... })`, `cancelTimer(id)` | Run code later or repeatedly, in game time |
-| `debugLine(a, b)`, `debugBox(center, half)`, `debugSphere(center, r)` | Debug shapes on top of the scene for this step (editor while playing; player after <kbd>F3</kbd>) |
-| `moveTo(target)`, `isMoving()`, `stopMoving()`, `findPath(from, to)` | Navigation (see Navigation) |
-| `drive(throttle, steering, brake, handbrake)`, `vehicleSpeed()` | A Vehicle |
-| `setRagdoll(on)`, `isRagdoll()` | A Ragdoll |
-| `playTimeline()`, `stopTimeline()`, `timelinePlaying()`, `timelineTime()`, `timelineEvent(name)` | The entity's Timeline (cutscenes) |
-| `tr("menu.play")`, `setLanguage("pl")`, `language()`, `languages()` | Texts in the player's language (see Languages) |
-| `openGameMenu()`, `openGameSettings()`, `gameMenuOpen()` | The player's built-in pause and settings menu |
-| `crossfadeAnimation("Run", 0.25f)` | Blend from the current clip into another (no pop) |
-| `emitParticles(n)`, `setParticlesPlaying(on)`, `particleCount()` | The entity's Particle Emitter |
-| `setMaterial("Content/Materials/Glow.lmat")`, `setMaterialOf(e, path)`, `setColor(v)` | Change how a Mesh Renderer looks |
-| `loadScene("Content/Scenes/Level2.lscene")` | Switch to another scene at the end of the step (menus, levels); `time()` starts again from 0. In the editor, Stop returns to the scene you were editing |
-| `move(velocity)`, `jump(speed)`, `grounded()` | Character Controller: walk, jump, stand |
-| `clone(e)`, `destroy(e)` | Copy an entity with its children, components and scripts; remove one at the end of the step |
-| `param("speed", 4.0f)` | A number from the Script component's **Parameters** field, e.g. `speed=6, jump=4` |
-| `playSound()`, `stopSound()`, `soundPlaying()`, `playSoundOn(e)` | The Audio Source of this (or another) entity |
-| `playAnimation("Clip")`, `stopAnimation()`, `animationPlaying()` | The Animator of this entity |
-| `drawText(text, x, y, size, color)`, `drawRect(x, y, w, h, color)`, `screenSize()` | HUD on top of the game |
-| `log("…")`, `warn("…")` | Messages in the Console |
 
 **HUD.** Behaviours draw text and rectangles on top of the game, in pixels from the top-left
 corner; draw them again in every `update()` (the HUD is cleared before each step):
 
-```cpp
-void update(float) override {
-    const Vec3 screen = screenSize();
-    drawRect(20, 20, 220 * health_, 18, Vec3{0.9f, 0.1f, 0.1f});          // health bar
-    drawText("Score: " + std::to_string(score_), 20, 46, 28);           // white by default
-    if (gameOver_) drawText("Game over", screen.x / 2 - 120, screen.y / 2, 56, Vec3{1, 0.8f, 0.2f});
-}
+```luau
+function Hud:update(dt: number)
+    local screen = self:screenSize()
+    self:drawRect(20, 20, 220 * self.health, 18, vec3(0.9, 0.1, 0.1))
+    self:drawText("Score: " .. tostring(self.score), 20, 46, 28)
+    if self.gameOver then
+        self:drawText("Game over", screen.x / 2 - 120, screen.y / 2, 56, vec3(1, 0.8, 0.2))
+    end
+end
 ```
 
-The font covers Latin letters including Polish and most European ones.
-
-An exception thrown by a behaviour is reported in the Console and disables that behaviour; the
-game keeps running. A crash in script code (for example a null pointer) takes the editor down
-with it, so save your scene before experimenting. Other ways to build: *Scripts → Build Scripts*
-(<kbd>Ctrl</kbd>+<kbd>B</kbd>), or `lumora-editor --headless --project <p> --build-scripts`.
-The standalone player and `--simulate` use the library the editor built last
-(`Saved/ScriptBuild/bin/`).
+The font covers Latin letters including Polish and most European ones. Runtime errors are reported
+in the Console and disable only the failing behaviour so the editor and game stay responsive.
 
 ### Cutscenes (timelines)
 

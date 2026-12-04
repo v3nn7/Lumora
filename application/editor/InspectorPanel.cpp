@@ -106,8 +106,22 @@ InspectorPanel::InspectorPanel(EditorContext& ctx, AssetPicker pickAsset, QWidge
         // only refresh in place so focus, drags, and scroll position are never interrupted.
         syncStructure();
     });
+    valueCoalesceTimer_ = new QTimer(this);
+    valueCoalesceTimer_->setSingleShot(true);
+    valueCoalesceTimer_->setInterval(16);
+    connect(valueCoalesceTimer_, &QTimer::timeout, this, [this] {
+        lastValueRefresh_.restart();
+        refreshValues();
+    });
     connect(&ctx_, &EditorContext::valuesChanged, this, [this](QObject* source) {
-        if (source != this) refreshValues();
+        if (source == this) return;
+        // Coalesce high-frequency gizmo/drag bursts to ~60 Hz while keeping single edits immediate.
+        if (lastValueRefresh_.isValid() && lastValueRefresh_.elapsed() < 16) {
+            if (!valueCoalesceTimer_->isActive()) valueCoalesceTimer_->start();
+            return;
+        }
+        lastValueRefresh_.restart();
+        refreshValues();
     });
     rebuild();
 }

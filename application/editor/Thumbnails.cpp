@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QImageReader>
 #include <QPainter>
 #include <QPainterPath>
@@ -201,11 +202,21 @@ void ThumbnailCache::processOne(bool wait) {
         timer_->stop();
         return;
     }
+    const QString nextPath = queue_.front();
+    const QFileInfo nextInfo(nextPath);
+    const bool nextIsImage = isImage(nextInfo.suffix().toLower());
+    // Defer synchronous GPU preview renders while the user is actively dragging/clicking so
+    // camera flight, gizmo drags, and dock resizing never stutter.
+    if (!wait && !nextIsImage && QGuiApplication::mouseButtons() != Qt::NoButton) {
+        timer_->setInterval(100);
+        return;
+    }
     const QString path = queue_.takeFirst();
     const QFileInfo info(path);
     if (!info.exists()) return;
     const qint64 stamp = info.lastModified().toMSecsSinceEpoch();
-    if (isImage(info.suffix().toLower()) && !wait) {
+    if (nextIsImage && !wait) {
+        timer_->setInterval(25);
         // Images decode on the thread pool; the result comes back to this thread.
         decoding_.insert(path);
         QPointer<ThumbnailCache> self(this);
@@ -219,6 +230,7 @@ void ThumbnailCache::processOne(bool wait) {
         return;
     }
     finish(path, stamp, makePreview(path));  // models and materials: the renderer lives on this thread
+    if (!wait) timer_->setInterval(90);      // give the OS event loop breathing room between GPU renders
 }
 
 void ThumbnailCache::finish(const QString& path, qint64 stamp, const QImage& image) {

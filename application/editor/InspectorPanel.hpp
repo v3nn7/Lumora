@@ -5,6 +5,7 @@
 #include "core/Uuid.hpp"
 #include "editor/PropertyWidgets.hpp"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QStringList>
@@ -88,6 +89,8 @@ private:
     QLineEdit* nameEdit_ = nullptr;
     QLabel* collabBanner_ = nullptr;
     QTimer* refreshTimer_ = nullptr;
+    QTimer* valueCoalesceTimer_ = nullptr;
+    QElapsedTimer lastValueRefresh_;
     std::vector<Refresher> refreshers_;
     std::vector<std::pair<QString, Section*>> sections_;
     QHash<QString, bool> sectionExpanded_;

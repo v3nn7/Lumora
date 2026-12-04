@@ -302,40 +302,36 @@ TEST(LuaScript, DebuggerBreakpointsStepLocalsAndSelf) {
     EXPECT_GE(maxStackDepth, 2u);
 }
 
-TEST(LuaScript, LuauTypedSyntaxFeaturesAndNativeCodeGen) {
+TEST(LuaScript, LuaLumSyntaxFeaturesAndModules) {
     LuaWorld w;
-    write(w.dir.path() / "Scripts/mathx/helpers.luau", R"(
-export type Pair = { a: number, b: number }
+    write(w.dir.path() / "Scripts/mathx/helpers.lualum", R"(
 local M = {}
-function M.sumEven(limit: number): number
-    local acc: number = 0
+function M.sumEven(limit)
+    local acc = 0
     for i = 1, limit do
-        if i % 2 ~= 0 then
-            continue
+        if i % 2 == 0 then
+            acc = acc + i
         end
-        acc += i
     end
     return acc
 end
 return M
 )");
-    write(w.dir.path() / "Scripts/TypedRunner.luau", R"(
+    write(w.dir.path() / "Scripts/TypedRunner.lualum", R"(
 local helpers = require("mathx.helpers")
-local Runner = Behaviour:extend()
+local Runner = LuaLum.extend()
 
 function Runner:start()
-    local total: number = helpers.sumEven(10) -- 2+4+6+8+10 = 30
-    local v = vector.create(1, 2, 3)
-    local buf = buffer.create(4)
-    buffer.writef32(buf, 0, total + v.x + v.y + v.z) -- 36
-    self.value = buffer.readf32(buf, 0)
-    self.label = `val={self.value}`
+    local total = helpers.sumEven(10) -- 2+4+6+8+10 = 30
+    local v = vec3(1, 2, 3)
+    self.value = total + v.x + v.y + v.z -- 36
+    self.label = string.format("val=%d", self.value // 1) -- Lua 5.4 integer division
     self:setPosition(vec3(self.value, 0, 0))
 end
 
-function Runner:update(dt: number)
+function Runner:update(dt)
     local p = self:position()
-    p.y += dt * 10
+    p.y = p.y + dt * 10
     self:setPosition(p)
     self:drawText(self.label, 10, 10)
 end
@@ -343,21 +339,15 @@ end
 return Runner
 )");
 
-    const entt::entity e = w.add("Runner", "Scripts/TypedRunner.luau");
+    const entt::entity e = w.add("Runner", "Scripts/TypedRunner.lualum");
     w.start();
     for (int i = 0; i < 10; ++i) w.sim->step();
 
     const glm::vec3 pos = w.scene.registry().get<TransformComponent>(e).position;
-    EXPECT_FLOAT_EQ(pos.x, 36.0f) << "Luau require(.luau), continue, +=, vector.create, buffer worked";
-    EXPECT_NEAR(pos.y, 10.0f / 6.0f, 0.05f) << "typed update(dt: number) ran for 10 steps";
+    EXPECT_FLOAT_EQ(pos.x, 36.0f) << "LuaLum require(.lualum), Lua 5.4 integer div, vec3 worked";
+    EXPECT_NEAR(pos.y, 10.0f / 6.0f, 0.05f) << "update(dt) ran for 10 steps";
     ASSERT_FALSE(w.sim->hud().texts.empty());
-    EXPECT_EQ(w.sim->hud().texts.back().utf8, "val=36") << "Luau string interpolation worked";
-
-    // Standalone host verifies Luau Native CodeGen JIT is enabled on supported x64/arm64 hosts.
-    LuaHost host(nullptr, w.dir.path());
-#if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)
-    EXPECT_TRUE(host.nativeCodeGenActive()) << "Luau Native CodeGen JIT should be active on 64-bit host";
-#endif
+    EXPECT_EQ(w.sim->hud().texts.back().utf8, "val=36");
 }
 
 TEST(LuaScript, InstantHotReloadDuringPlayModeWithoutRestart) {
@@ -365,9 +355,9 @@ TEST(LuaScript, InstantHotReloadDuringPlayModeWithoutRestart) {
     const auto scriptPath = w.dir.path() / "Scripts/HotMover.luau";
     write(scriptPath, R"(
 local Mover = Behaviour:extend()
-function Mover:update(dt: number)
+function Mover:update(dt)
     local p = self:position()
-    p.x += 1.0
+    p.x = p.x + 1.0
     self:setPosition(p)
 end
 return Mover
@@ -378,12 +368,12 @@ return Mover
     w.sim->step();
     EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(e).position.x, 1.0f);
 
-    // Overwrite the .luau script and trigger immediate hot-reload during Play mode (no Stop -> Play).
+    // Overwrite the script and trigger immediate hot-reload during Play mode (no Stop -> Play).
     write(scriptPath, R"(
 local Mover = Behaviour:extend()
-function Mover:update(dt: number)
+function Mover:update(dt)
     local p = self:position()
-    p.x += 10.0
+    p.x = p.x + 10.0
     self:setPosition(p)
 end
 return Mover
@@ -406,7 +396,7 @@ function Hero2D:start()
     self:playSpriteAnim(0, 4, 12.0, true)
     self:setVelocity2D(6.0, 0.0)
 end
-function Hero2D:update(dt: number)
+function Hero2D:update(dt)
     local hit = self:raycast2D(self:position().x, self:position().y, 1.0, 0.0, 10.0)
     if hit then
         self:setSpriteFlip(false, true)

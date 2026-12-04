@@ -298,59 +298,57 @@ std::unique_ptr<Scene> createTemplateScene(ProjectTemplate templ) {
 std::vector<std::pair<std::string, std::string>> templateScripts(ProjectTemplate templ) {
     if (templ == ProjectTemplate::Platformer2D) {
         return {
-            {"Player2D.luau", R"luau(--!strict
--- 2D Platformer controller using Lumora's 2D physics & Luau API.
-local Player2D = Behaviour:extend()
+            {"Player2D.luau", R"lua(-- 2D Platformer controller using Lumora's 2D physics & LuaLum API.
+local Player2D = LuaLum.extend()
 
 function Player2D:start()
     self.collected = 0
     self.total = #self:findAll("Coin")
 end
 
-function Player2D:update(dt: number)
-    local speed: number = self:param("speed", 6.0)
-    local jump: number = self:param("jump", 9.0)
-    local vx: number = 0.0
-    if self:keyDown("A") or self:keyDown("Left") then vx -= speed end
-    if self:keyDown("D") or self:keyDown("Right") then vx += speed end
+function Player2D:update(dt)
+    local speed = self:param("speed", 6.0)
+    local jump = self:param("jump", 9.0)
+    local vx = 0.0
+    if self:keyDown("A") or self:keyDown("Left") then vx = vx - speed end
+    if self:keyDown("D") or self:keyDown("Right") then vx = vx + speed end
 
     local vel = self:velocity()
-    local vy: number = vel.y
+    local vy = vel.y
     local p = self:position()
     local hit = self:raycast2D(p.x, p.y - 0.65, 0, -1, 0.25)
     if (self:keyPressed("Space") or self:keyPressed("W") or self:keyPressed("Up")) and hit then
         vy = jump
     end
     self:setVelocity2D(vx, vy)
-    self:drawText(`Coins: {self.collected} / {self.total}`, 20, 20, 24, vec3(1.0, 0.85, 0.35))
+    self:drawText(string.format("Coins: %d / %d", self.collected, self.total), 20, 20, 24, vec3(1.0, 0.85, 0.35))
 end
 
-function Player2D:onCollision(other: number)
+function Player2D:onCollision(other)
     if self:name(other) == "Coin" then
         self:destroy(other)
-        self.collected += 1
+        self.collected = self.collected + 1
     end
 end
 
 return Player2D
-)luau"},
+)lua"},
         };
     }
     if (templ == ProjectTemplate::TopDown2D) {
         return {
-            {"TopDown2D.luau", R"luau(--!strict
--- 2D Top-Down 8-directional movement using setVelocity2D.
-local TopDown2D = Behaviour:extend()
+            {"TopDown2D.luau", R"lua(-- 2D Top-Down 8-directional movement using setVelocity2D.
+local TopDown2D = LuaLum.extend()
 
-function TopDown2D:update(dt: number)
-    local speed: number = self:param("speed", 6.0)
-    local vx: number = 0.0
-    local vy: number = 0.0
-    if self:keyDown("A") or self:keyDown("Left") then vx -= 1.0 end
-    if self:keyDown("D") or self:keyDown("Right") then vx += 1.0 end
-    if self:keyDown("W") or self:keyDown("Up") then vy += 1.0 end
-    if self:keyDown("S") or self:keyDown("Down") then vy -= 1.0 end
-    local len: number = math.sqrt(vx * vx + vy * vy)
+function TopDown2D:update(dt)
+    local speed = self:param("speed", 6.0)
+    local vx = 0.0
+    local vy = 0.0
+    if self:keyDown("A") or self:keyDown("Left") then vx = vx - 1.0 end
+    if self:keyDown("D") or self:keyDown("Right") then vx = vx + 1.0 end
+    if self:keyDown("W") or self:keyDown("Up") then vy = vy + 1.0 end
+    if self:keyDown("S") or self:keyDown("Down") then vy = vy - 1.0 end
+    local len = math.sqrt(vx * vx + vy * vy)
     if len > 0.001 then
         vx = (vx / len) * speed
         vy = (vy / len) * speed
@@ -359,15 +357,14 @@ function TopDown2D:update(dt: number)
 end
 
 return TopDown2D
-)luau"},
+)lua"},
         };
     }
     if (templ != ProjectTemplate::Platformer) return {};
     return {
-        {"Player.luau", R"luau(--!strict
--- The Platformer template's player controller.
--- Edit and save: Luau scripts reload automatically, even while you play.
-local Player = Behaviour:extend()
+        {"Player.luau", R"lua(-- The Platformer template's player controller.
+-- Edit and save: LuaLum scripts reload automatically, even while you play.
+local Player = LuaLum.extend()
 
 function Player:start()
     self.spawn = self:position()
@@ -375,13 +372,13 @@ function Player:start()
     self.collected = 0
 end
 
-function Player:update(dt: number)
-    local speed: number = self:param("speed", 5.0)
+function Player:update(dt)
+    local speed = self:param("speed", 5.0)
     local walk = vec3(0, 0, 0)
-    if self:keyDown("W") or self:keyDown("Up") then walk.z -= speed end
-    if self:keyDown("S") or self:keyDown("Down") then walk.z += speed end
-    if self:keyDown("A") or self:keyDown("Left") then walk.x -= speed end
-    if self:keyDown("D") or self:keyDown("Right") then walk.x += speed end
+    if self:keyDown("W") or self:keyDown("Up") then walk.z = walk.z - speed end
+    if self:keyDown("S") or self:keyDown("Down") then walk.z = walk.z + speed end
+    if self:keyDown("A") or self:keyDown("Left") then walk.x = walk.x - speed end
+    if self:keyDown("D") or self:keyDown("Right") then walk.x = walk.x + speed end
     self:move(walk)
     if self:keyDown("Space") and self:grounded() then
         self:jump(self:param("jump", 6.5))
@@ -392,7 +389,7 @@ function Player:update(dt: number)
     for _, coin in ipairs(self:findAll("Coin")) do
         if (self:positionOf(coin) - chest):length() < 1.1 then
             self:destroy(coin)
-            self.collected += 1
+            self.collected = self.collected + 1
         end
     end
     if self:position().y < -10.0 then
@@ -400,7 +397,7 @@ function Player:update(dt: number)
     end
 
     self:drawRect(16, 16, 230, 44, vec3(0.05, 0.06, 0.08), 0.6)
-    self:drawText(`Coins: {self.collected} / {self.total}`, 28, 24, 26, vec3(1.0, 0.85, 0.35))
+    self:drawText(string.format("Coins: %d / %d", self.collected, self.total), 28, 24, 26, vec3(1.0, 0.85, 0.35))
     if self.total > 0 and self.collected == self.total then
         local sw, sh = self:screenSize()
         self:drawTextCentered("All coins collected!", sw * 0.5, sh * 0.4, 48)
@@ -408,21 +405,20 @@ function Player:update(dt: number)
 end
 
 return Player
-)luau"},
-        {"FollowCamera.luau", R"luau(--!strict
--- Keeps the camera smoothly behind and above the player.
-local FollowCamera = Behaviour:extend()
+)lua"},
+        {"FollowCamera.luau", R"lua(-- Keeps the camera smoothly behind and above the player.
+local FollowCamera = LuaLum.extend()
 
-function FollowCamera:update(dt: number)
+function FollowCamera:update(dt)
     local player = self:find("Player")
     if not player then return end
     local target = self:positionOf(player) + vec3(0, 4.5, 7.5)
-    local follow: number = 1.0 - math.exp(-6.0 * dt)  -- frame-rate independent smoothing
+    local follow = 1.0 - math.exp(-6.0 * dt)  -- frame-rate independent smoothing
     self:setPosition(self:position():lerp(target, follow))
 end
 
 return FollowCamera
-)luau"},
+)lua"},
     };
 }
 

@@ -66,7 +66,7 @@ TEST(LuaScripting, RejectsNonLuaOrVisualScriptBehavioursAndChecksSyntax) {
 
     std::string error;
     EXPECT_TRUE(LuaHost::checkSyntax("local x = 1\nreturn { x = x }\n", "Good.lua", error)) << error;
-    EXPECT_TRUE(LuaHost::checkSyntax("local x: number = 1\nx += 2\nreturn { x = x }\n", "Typed.luau", error)) << error;
+    EXPECT_TRUE(LuaHost::checkSyntax("local x = 1\nx = x + 2\nreturn { x = x }\n", "Good.lualum", error)) << error;
     EXPECT_FALSE(LuaHost::checkSyntax("local x = (\nreturn x\n", "Bad.lua", error));
     EXPECT_NE(error.find("Bad.lua"), std::string::npos);
 }

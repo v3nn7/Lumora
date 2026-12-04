@@ -12,5 +12,5 @@
 - Update `CHANGELOG.md` whenever bumping the version for a release.
 
 ## Scripting Architecture
-- Gameplay scripting uses **Luau** (`.luau` preferred, `.lua` backwards-compatible, powered by Luau VM + Native CodeGen JIT) and **Visual Scripting** (`.lgraph`) only.
+- Gameplay scripting uses **LuaLum** (`.lualum` / `.luau` / `.lua`, powered by Lumora's vendored Lua 5.4.8 fork in `third_party/lualum` + built-in `LuaLum` framework) and **Visual Scripting** (`.lgraph`) only.
 - Do not reintroduce C++ gameplay script modules or a "Build Scripts" UI workflow.

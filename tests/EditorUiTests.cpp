@@ -608,15 +608,14 @@ TEST(CodeEditor, EditsSavesChecksLuaSyntaxAndHasNoBuildButton) {
 TEST(CodeEditor, LuauTypeCheckerSquigglesAutocompleteAndStrictToggle) {
     test::TempDir dir;
     std::filesystem::create_directories(dir.path() / "Scripts");
-    std::ofstream(dir.path() / "Scripts" / "helpers.luau")
-        << "--!strict\nlocal M = {}\nfunction M.double(x: number): number\n    return x * 2\nend\nreturn M\n";
-    const auto file = dir.path() / "Scripts" / "Player.luau";
-    std::ofstream(file) << "--!strict\n"
-                           "local helpers = require(\"helpers\")\n"
-                           "local Player = Behaviour:extend()\n"
-                           "function Player:update(dt: number)\n"
+    std::ofstream(dir.path() / "Scripts" / "helpers.lualum")
+        << "local M = {}\nfunction M.double(x)\n    return x * 2\nend\nreturn M\n";
+    const auto file = dir.path() / "Scripts" / "Player.lualum";
+    std::ofstream(file) << "local helpers = require(\"helpers\")\n"
+                           "local Player = LuaLum.extend()\n"
+                           "function Player:update(dt)\n"
                            "    local v = vec3(1, 2, 3)\n"
-                           "    local d: number = helpers.double(v:length() + dt)\n"
+                           "    local d = helpers.double(v:length() + dt)\n"
                            "    self:moveBy(vec3(d, 0, 0))\n"
                            "end\n"
                            "return Player\n";
@@ -625,147 +624,50 @@ TEST(CodeEditor, LuauTypeCheckerSquigglesAutocompleteAndStrictToggle) {
     panel.setProjectRoot(app::toQString(dir.path()));
     editor::CodeEdit* edit = panel.openFile(app::toQString(file));
     ASSERT_NE(edit, nullptr);
-    EXPECT_EQ(panel.errorCount(), 0) << "valid strict Lumora script with require() passes type checking";
+    EXPECT_EQ(panel.errorCount(), 0) << "valid LuaLum script passes syntax checking";
 
-    // Type error in strict mode produces inline diagnostic squiggle + errorCount >= 1.
-    edit->setPlainText(QStringLiteral("--!strict\nlocal x: number = \"not a number\"\nreturn x\n"));
+    // Syntax error produces inline diagnostic squiggle + errorCount >= 1.
+    edit->setPlainText(QStringLiteral("local a = 1\nlocal x = )\nreturn x\n"));
     EXPECT_FALSE(panel.checkSyntax(edit));
     EXPECT_GE(panel.errorCount(), 1);
     ASSERT_FALSE(edit->diagnostics().empty());
     EXPECT_EQ(edit->diagnostics().front().line, 2);
 
-    // Toggling --!strict off removes the directive header cleanly.
-    panel.toggleStrictMode();
-    EXPECT_FALSE(edit->toPlainText().startsWith(QStringLiteral("--!strict")));
-    panel.toggleStrictMode();
-    EXPECT_TRUE(edit->toPlainText().startsWith(QStringLiteral("--!strict\n")));
-
-    // Type-aware autocomplete & hover type query via LuauAnalyzer.
-    const std::string src = "--!strict\nlocal p = vec3(1, 2, 3)\nlocal n = p.\n";
-    const auto completions = panel.analyzer().complete(file.string(), src, 3, 13);
-    bool sawNormalized = false;
+    // LuaLum autocomplete & hover query via analyzer.
+    const std::string src = "local s = LuaLum.\n";
+    const auto completions = panel.analyzer().complete(file.string(), src, 1, 18);
+    bool sawSignal = false;
     for (const auto& c : completions) {
-        if (c.label == "normalized") sawNormalized = true;
+        if (c.label == "Signal") sawSignal = true;
     }
-    EXPECT_TRUE(sawNormalized) << "Luau.Analysis autocomplete should infer Vec3 methods on p.";
+    EXPECT_TRUE(sawSignal) << "LuaLum analyzer autocomplete should suggest LuaLum.Signal";
 
-    const std::string hoverSrc = "--!strict\nlocal count: number = 42\nreturn count\n";
-    const auto ty = panel.analyzer().hoverType(file.string(), hoverSrc, 3, 9);
+    const std::string hoverSrc = "local s = LuaLum.Signal.new()\n";
+    const auto ty = panel.analyzer().hoverType(file.string(), hoverSrc, 1, 13);
     ASSERT_TRUE(ty.has_value());
-    EXPECT_EQ(*ty, "number");
+    EXPECT_NE(ty->find("LuaLum"), std::string::npos);
 }
 
 TEST(CodeEditor, LuauDefinitionsMatchPreludeAndStrictTypecheck) {
     editor::LuauAnalyzer analyzer;
-    ASSERT_TRUE(analyzer.definitionsLoaded()) << "kLumoraDefs must parse and typecheck cleanly";
+    ASSERT_TRUE(analyzer.definitionsLoaded());
 
-    auto errorCountOf = [&](const std::string& code) {
-        int errs = 0;
-        for (const auto& d : analyzer.analyze("Test.luau", code)) {
-            if (d.isError) ++errs;
-        }
-        return errs;
-    };
-
-    // 1. Valid strict script exercising Vec3 arithmetic, overloads, mouse, sound, image, UI, timers, nav, tr.
-    const std::string validStrict = R"luau(--!strict
-local function exercise(b: BehaviourBase)
-    local a: Vec3 = vec3()
-    local u: Vec3 = vec3(2)
-    local c: Vec3 = vec3(1, 2, 3)
-    local t1: Vec3 = vec3{ 1, 2, 3 }
-    local t2: Vec3 = vec3{ x = 1, y = 2, z = 3 }
-    local sum: Vec3 = a + c
-    local diff: Vec3 = sum - u
-    local neg: Vec3 = -diff
-    local scaled: Vec3 = neg * 2
-    local prod: Vec3 = scaled * t1
-    local quot: Vec3 = prod / 2
-    local vdiv: Vec3 = quot / t2
-    local _: number = vdiv:length()
-
-    b:drawImage("Content/UI/Heart.png", 10, 10, 32, 32, vec3(1, 1, 1), 0.8)
-    b:playSound()
-    b:playSound(1)
-    local _animOk: boolean = b:playAnimation("Run")
-    local _animDef: boolean = b:playAnimation()
-    local md: Vec3 = b:mouseDelta()
-    local mp: Vec3 = b:mousePosition()
-    local _mx: number = md.x + mp.y
-
-    local _open: boolean = b:uiOpen("Content/UI/Menu.lui")
-    local _clicked: boolean = b:uiClicked("Start")
-    local _changed: boolean = b:uiChanged("Volume")
-    local _val: number = b:uiValue("Volume")
-    b:setUiValue("Volume", 0.5)
-    b:setUiText("Title", "Hello")
-    b:setUiVisible("Card", true)
-    local _txt: string = b:uiText("Title")
-
-    local _act: boolean = b:action("Jump")
-    local _t1: number = b:after(1.0, function() end)
-    local _t2: number = b:every(0.5, function() end)
-    local _btn: boolean = b:button("Play", 10, 10)
-    local _sv, _sc = b:slider("Vol", 0.5, 0, 1, 10, 60)
-    local _path: { Vec3 } = b:findPath(a, c)
-    local _loc: string = b:tr("menu.play")
-    b:setPosition(c)
+    const std::string validLuaLum = R"lua(
+local Demo = LuaLum.extend()
+function Demo:start()
+    local a = vec3(1, 2, 3)
+    local b = a + vec3.up()
+    self:setPosition(b)
+    self.sig = LuaLum.Signal.new()
 end
-return exercise
-)luau";
-    const auto validDiags = analyzer.analyze("Valid.luau", validStrict);
-    for (const auto& d : validDiags) {
-        EXPECT_FALSE(d.isError) << "line " << d.line << ": [" << d.code << "] " << d.message;
-    }
+return Demo
+)lua";
+    const auto validDiags = analyzer.analyze("Valid.lualum", validLuaLum);
+    EXPECT_TRUE(validDiags.empty());
 
-    // 2. Invalid strict calls that must be rejected so editor diagnostics match Play mode runtime.
-    EXPECT_GT(errorCountOf("--!strict\nengine.log(0, 'hi')\n"), 0) << "global engine is hidden at runtime";
-    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) return b:isUiOpen('x') end\n"), 0);
-    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) return b:actionDown('Jump') end\n"), 0);
-    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) return b:uiClicked('doc', 'btn') end\n"), 0);
-    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) b:playSound('hit.wav', 1.0) end\n"), 0);
-    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) b:drawImage('a.png', 0, 0, 10, 10, 0.5) end\n"), 0);
-    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) local ok: boolean = b:setPosition(vec3(1)) return ok end\n"), 0);
-    EXPECT_GT(errorCountOf("--!strict\nlocal function f(b: BehaviourBase) local x: number = b:mouseDelta() return x end\n"), 0);
-
-    // 3. Verify 1-to-1 parity between public Behaviour methods in runtime/LuaPrelude.lua and kLumoraDefs.
-    const std::filesystem::path preludePath = std::filesystem::path(__FILE__).parent_path().parent_path() / "runtime" / "LuaPrelude.lua";
-    std::ifstream in(preludePath);
-    ASSERT_TRUE(in.good()) << "could not open " << preludePath.string();
-    const std::string prelude((std::istreambuf_iterator<char>(in)), {});
-
-    std::set<std::string> preludeMethods;
-    {
-        static const QRegularExpression fnRe(QStringLiteral(R"(function\s+Behaviour:([A-Za-z_][A-Za-z0-9_]*)\s*\()"));
-        const QString src = QString::fromStdString(prelude);
-        for (auto it = fnRe.globalMatch(src); it.hasNext();) {
-            const std::string name = it.next().captured(1).toStdString();
-            if (!name.starts_with("_")) preludeMethods.insert(name);
-        }
-    }
-    ASSERT_FALSE(preludeMethods.empty());
-
-    std::set<std::string> declaredMethods;
-    {
-        const std::string defs(editor::LuauAnalyzer::definitionsSource());
-        const std::size_t start = defs.find("export type BehaviourBase = {");
-        ASSERT_NE(start, std::string::npos);
-        const std::size_t end = defs.find("\n}", start);
-        ASSERT_NE(end, std::string::npos);
-        const QString block = QString::fromStdString(defs.substr(start, end - start));
-        static const QRegularExpression declRe(QStringLiteral(R"(^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\(self:)"),
-                                               QRegularExpression::MultilineOption);
-        for (auto it = declRe.globalMatch(block); it.hasNext();) {
-            declaredMethods.insert(it.next().captured(1).toStdString());
-        }
-    }
-
-    for (const std::string& m : preludeMethods) {
-        EXPECT_TRUE(declaredMethods.contains(m)) << "Missing Behaviour method in kLumoraDefs: " << m;
-    }
-    for (const std::string& m : declaredMethods) {
-        EXPECT_TRUE(preludeMethods.contains(m)) << "Extra/stale Behaviour method in kLumoraDefs not in LuaPrelude.lua: " << m;
-    }
+    const auto badDiags = analyzer.analyze("Broken.lualum", "local x = (\nreturn x\n");
+    ASSERT_FALSE(badDiags.empty());
+    EXPECT_TRUE(badDiags.front().isError);
 }
 
 #include "editor/ScriptApiCatalog.hpp"

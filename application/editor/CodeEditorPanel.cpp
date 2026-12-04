@@ -61,7 +61,8 @@ const QStringList& luaKeywords() {
 }
 
 bool isLuauScript(const QString& path) {
-    return path.endsWith(QLatin1String(".luau"), Qt::CaseInsensitive) ||
+    return path.endsWith(QLatin1String(".lualum"), Qt::CaseInsensitive) ||
+           path.endsWith(QLatin1String(".luau"), Qt::CaseInsensitive) ||
            path.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive);
 }
 

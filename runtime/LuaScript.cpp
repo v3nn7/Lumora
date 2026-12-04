@@ -956,6 +956,18 @@ LuaHost::~LuaHost() {
     if (L_ != nullptr) lua_close(L_);
 }
 
+void LuaHost::stepGarbageCollector(int kbBudget) noexcept {
+    if (L_ != nullptr && kbBudget > 0) {
+        lua_gc(L_, LUA_GCSTEP, kbBudget);
+    }
+}
+
+void LuaHost::collectGarbage() noexcept {
+    if (L_ != nullptr) {
+        lua_gc(L_, LUA_GCCOLLECT, 0);
+    }
+}
+
 bool LuaHost::protectedCall(int args, int results, std::string& error) {
     const bool debugging = debuggerActive();
     if (debugging) {

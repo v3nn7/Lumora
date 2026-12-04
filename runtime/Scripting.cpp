@@ -1221,6 +1221,8 @@ void ScriptRunner::update(float dt, double simulatedSeconds) {
         }
     }
     finishStep();
+    // Hybrid C++-managed GC: bounded generational sweep at frame end keeps frame times smooth.
+    if (lua_) lua_->stepGarbageCollector(32);
 }
 
 void ScriptRunner::setProjectRoot(std::filesystem::path root) {
@@ -1242,6 +1244,7 @@ void ScriptRunner::setProjectRoot(std::filesystem::path root) {
 
 void ScriptRunner::restart() {
     destroyInstances();
+    if (lua_) lua_->collectGarbage();
     context_.pendingDestroy.clear();
     context_.pendingScene.clear();
     created_ = false;

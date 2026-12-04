@@ -345,13 +345,13 @@ return Runner
 
     const entt::entity e = w.add("Runner", "Scripts/TypedRunner.luau");
     w.start();
-    w.step(10);
+    for (int i = 0; i < 10; ++i) w.sim->step();
 
     const glm::vec3 pos = w.scene.registry().get<TransformComponent>(e).position;
     EXPECT_FLOAT_EQ(pos.x, 36.0f) << "Luau require(.luau), continue, +=, vector.create, buffer worked";
     EXPECT_NEAR(pos.y, 10.0f / 6.0f, 0.05f) << "typed update(dt: number) ran for 10 steps";
-    ASSERT_FALSE(w.hud.texts.empty());
-    EXPECT_EQ(w.hud.texts.back().text, "val=36") << "Luau string interpolation worked";
+    ASSERT_FALSE(w.sim->hud().texts.empty());
+    EXPECT_EQ(w.sim->hud().texts.back().utf8, "val=36") << "Luau string interpolation worked";
 
     // Standalone host verifies Luau Native CodeGen JIT is enabled on supported x64/arm64 hosts.
     LuaHost host(nullptr, w.dir.path());

@@ -3,6 +3,35 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.1.1 — 0.1.0 Release 2
+
+Second stable release in the 0.1 series, delivering major scripting, rendering, animation, terrain,
+and editor upgrades:
+
+- **Luau 0.748 + Native CodeGen JIT**: replaced Lua 5.4 with Luau (`Luau.Compiler`, `Luau.VM`,
+  `Luau.CodeGen`) for significantly faster script execution on x86-64 and ARM64. Supports both
+  `.luau` (default for new scripts) and `.lua` files, optional type annotations, `continue`,
+  compound assignments (`+=`), string interpolation, native `vector`/`buffer` libraries, and
+  instant syntax checking. Legacy C++ gameplay scripting and the Build Scripts workflow were
+  removed in favour of Luau + Visual Scripting.
+- **Script Debuggers**: live line breakpoints (`F9` / gutter click), Continue / Step Over / Step
+  Into / Step Out, Locals & `self` inspector, and clickable call stack for Luau scripts, plus node
+  breakpoints and step debugging for Visual Scripts.
+- **UI Editor Overhaul & Live Hot-Reload**: visual hierarchy tree, zoomable WYSIWYG canvas with
+  grid snapping, alignment & distribution toolbar, undo/redo, and automatic `.lui` hot-reload
+  during Play mode.
+- **Landscape & Foliage Brush Editor**: interactive 3D viewport sculpting (`Raise`, `Lower`,
+  `Smooth`, `Flatten`, `Noise`, `Plateau`), 4-layer RGBA terrain splatmap painting (`Grass`/`Rock`/
+  `Sand`/`Snow`) with Auto-Paint by slope/altitude, and Foliage Brush painting (`.lfoliage`) with
+  full undo/redo.
+- **GPU Compute Particles**: compute-driven particle simulation with reversed-Z depth-buffer
+  collisions, GPU bitonic sorting for alpha emitters, and `drawIndirect` rendering with no CPU
+  readback.
+- **Animation Upgrades**: 1D and 2D blend trees with phase sync, override/additive animation layers
+  with recursive bone masks, and automatic root motion extraction.
+- **Audio Streaming**: automatic disk streaming (`MA_SOUND_FLAG_STREAM`) for music bus and long
+  audio clips.
+
 ## 0.1.0 — first stable release
 
 The first version of Lumora recommended for everyone: the Hub installs it from the stable channel.

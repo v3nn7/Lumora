@@ -567,19 +567,23 @@ int lRequire(lua_State* L) {
     std::string base = name;
     std::replace(base.begin(), base.end(), '.', '/');
     std::string relative = "Scripts/" + base + ".luau";
-    if (!safeRelative(relative)) return luaL_error(L, "require: invalid module name '%s'", name.c_str());
+    if (!safeRelative(relative)) {
+        luaL_error(L, "require: invalid module name '%s'", name.c_str());
+    }
     bool ok = false;
     std::string code = readFile(hostOf(L).projectRoot() / relative, ok);
     if (!ok) {
         relative = "Scripts/" + base + ".lua";
         code = readFile(hostOf(L).projectRoot() / relative, ok);
     }
-    if (!ok) return luaL_error(L, "require: %s not found", relative.c_str());
+    if (!ok) {
+        luaL_error(L, "require: %s not found", relative.c_str());
+    }
     const std::string chunk = "@" + relative;
     std::string err;
     if (!compileAndLoad(L, code, chunk, 0, hostOf(L).nativeCodeGenActive(), err)) {
         lua_pushlstring(L, err.data(), err.size());
-        return lua_error(L);
+        lua_error(L);
     }
     lua_call(L, 0, 1);
     if (lua_isnil(L, -1)) {

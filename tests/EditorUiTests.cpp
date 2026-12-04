@@ -1754,7 +1754,6 @@ TEST(LandscapeEditor, SculptsPaintsSplatAndFoliageWithUndoRedo) {
     EXPECT_EQ(loadPaintedFoliage(dir.path() / fol.paintedFile).size(), paintedCount);
 }
 
-<<<<<<< HEAD
 TEST(MaterialEditor, UndoRedoAndBurstMergeUpdateDiskAndLibrary) {
     test::TempDir dir;
     const std::filesystem::path matPath = dir.path() / "Content/Materials/Metal.lmat";

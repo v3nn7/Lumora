@@ -361,7 +361,7 @@ return Runner
 }
 
 TEST(LuaScript, InstantHotReloadDuringPlayModeWithoutRestart) {
-    World w;
+    LuaWorld w;
     const auto scriptPath = w.dir.path() / "Scripts/HotMover.luau";
     write(scriptPath, R"(
 local Mover = Behaviour:extend()

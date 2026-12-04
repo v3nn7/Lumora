@@ -176,6 +176,8 @@ private:
     void updateRemoteCodePresence();
     void broadcastProjectFile(const QString& file);
     void followParticipant(int participantId);
+    void updateFollowCamera();
+    void mentionEntity(const QString& entityName);
     void initMcpServer();
     void configureMcpPort();
     void copyMcpConfig();
@@ -295,6 +297,7 @@ private:
     std::unique_ptr<collab::CollabSession> collabSession_;
     collab::CollabPanel* collabPanel_ = nullptr;
     QDockWidget* collabDock_ = nullptr;
+    int followingParticipantId_ = 0;
     std::unique_ptr<McpServer> mcpServer_;
     QAction* mcpToggle_ = nullptr;
     QAction* mcpEndpointAction_ = nullptr;

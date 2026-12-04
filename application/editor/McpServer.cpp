@@ -1,5 +1,6 @@
 #include "editor/McpServer.hpp"
 
+#include "assets/Material.hpp"
 #include "common/QtLogSink.hpp"
 #include "core/FileSystem.hpp"
 #include "core/Log.hpp"
@@ -634,6 +635,36 @@ json McpServer::toolDefinitions() const {
              "Capture the current 3D editor viewport as a PNG image so the AI agent can visually inspect lighting, reflections, and layout.",
              {{"width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Capture width in pixels (default 640)"}}},
               {"height", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1080}, {"description", "Capture height in pixels (default 360)"}}}}),
+        tool("set_camera",
+             "Move and aim the editor viewport camera to explicit world coordinates.",
+             {{"position", vec3Schema}, {"lookAt", vec3Schema}}),
+        tool("focus_camera",
+             "Frame an entity in the editor viewport camera so capture_viewport can inspect it up close.",
+             {{"uuid", {{"type", "string"}}},
+              {"name", {{"type", "string"}}},
+              {"distance", {{"type", "number"}, {"minimum", 0.2}, {"description", "Optional camera distance from the entity"}}}}),
+        tool("create_material",
+             "Create or overwrite a .lmat PBR material file and optionally assign it to an entity (undoable).",
+             {{"path", {{"type", "string"}, {"description", "Relative path such as Content/Materials/Chrome.lmat"}}},
+              {"baseColor", vec3Schema},
+              {"metallic", {{"type", "number"}, {"minimum", 0.0}, {"maximum", 1.0}}},
+              {"roughness", {{"type", "number"}, {"minimum", 0.02}, {"maximum", 1.0}}},
+              {"emissive", vec3Schema},
+              {"emissiveStrength", {{"type", "number"}, {"minimum", 0.0}}},
+              {"opacity", {{"type", "number"}, {"minimum", 0.0}, {"maximum", 1.0}}},
+              {"doubleSided", {{"type", "boolean"}}},
+              {"assignTo", {{"type", "string"}, {"description", "Optional entity UUID or name to assign this material to"}}}},
+             {"path"}),
+        tool("set_material_field",
+             "Update a property on an existing .lmat material file and reload it live.",
+             {{"path", {{"type", "string"}}},
+              {"field", {{"type", "string"}}},
+              {"value", {{"description", "New value matching the material property type"}}}},
+             {"path", "field", "value"}),
+        tool("run_luau_console",
+             "Execute a Luau snippet inside the active Play Mode simulation.",
+             {{"code", {{"type", "string"}}}},
+             {"code"}),
     });
 }
 
@@ -1064,6 +1095,136 @@ json McpServer::callTool(const std::string& name, const json& args) {
              })},
             {"isError", false},
         };
+    }
+
+    if (name == "set_camera") {
+        if (!cb_.setCamera) return makeToolError("camera control is unavailable");
+        const auto pos = args.contains("position") ? jsonToVec3(args["position"]) : std::nullopt;
+        const auto target = args.contains("lookAt") ? jsonToVec3(args["lookAt"]) : std::nullopt;
+        if (!pos && !target) return makeToolError("provide 'position' and/or 'lookAt'");
+        glm::vec3 outPos{0.0f}, outTarget{0.0f};
+        if (!cb_.setCamera(pos, target, std::nullopt, 0.0f, &outPos, &outTarget)) {
+            return makeToolError("failed to update camera");
+        }
+        return makeToolResult(json{{"position", vec3ToJson(outPos)}, {"lookAt", vec3ToJson(outTarget)}});
+    }
+
+    if (name == "focus_camera") {
+        if (scene == nullptr) return makeToolError("no scene loaded");
+        if (!cb_.setCamera) return makeToolError("camera control is unavailable");
+        const entt::entity e = resolveEntity(*scene, args);
+        if (e == entt::null) return makeToolError("entity not found");
+        const float distance = std::max(0.2f, args.value("distance", 0.0f));
+        glm::vec3 outPos{0.0f}, outTarget{0.0f};
+        if (!cb_.setCamera(std::nullopt, std::nullopt, scene->uuidOf(e), distance, &outPos, &outTarget)) {
+            return makeToolError("failed to focus camera on entity");
+        }
+        return makeToolResult(json{{"uuid", scene->uuidOf(e).toString()},
+                                   {"name", scene->nameOf(e)},
+                                   {"position", vec3ToJson(outPos)},
+                                   {"lookAt", vec3ToJson(outTarget)}});
+    }
+
+    if (name == "create_material") {
+        if (!cb_.projectRoot) return makeToolError("project root unavailable");
+        std::string relPath = args.value("path", std::string{});
+        if (relPath.empty()) return makeToolError("path must not be empty");
+        std::ranges::replace(relPath, '\\', '/');
+        if (!relPath.contains('/')) relPath = "Content/Materials/" + relPath;
+        if (!relPath.ends_with(".lmat")) relPath += ".lmat";
+        std::string err;
+        auto safe = resolveSafeProjectPath(cb_.projectRoot(), relPath, err);
+        if (!safe) return makeToolError(err);
+
+        MaterialAsset mat;
+        if (args.contains("baseColor")) {
+            if (auto c = jsonToVec3(args["baseColor"])) mat.baseColor = *c;
+        }
+        if (args.contains("metallic") && args["metallic"].is_number()) mat.metallic = std::clamp(args["metallic"].get<float>(), 0.0f, 1.0f);
+        if (args.contains("roughness") && args["roughness"].is_number()) mat.roughness = std::clamp(args["roughness"].get<float>(), 0.02f, 1.0f);
+        if (args.contains("emissive")) {
+            if (auto c = jsonToVec3(args["emissive"])) mat.emissive = *c;
+        }
+        if (args.contains("emissiveStrength") && args["emissiveStrength"].is_number()) mat.emissiveStrength = std::max(0.0f, args["emissiveStrength"].get<float>());
+        if (args.contains("opacity") && args["opacity"].is_number()) mat.opacity = std::clamp(args["opacity"].get<float>(), 0.0f, 1.0f);
+        if (args.contains("doubleSided") && args["doubleSided"].is_boolean()) mat.doubleSided = args["doubleSided"].get<bool>();
+
+        std::error_code ec;
+        std::filesystem::create_directories(safe->parent_path(), ec);
+        if (auto saved = saveMaterial(mat, *safe); !saved) return makeToolError(saved.error().message);
+        if (cb_.onMaterialWritten) cb_.onMaterialWritten(QString::fromStdString(relPath));
+
+        std::string assignedUuid;
+        if (scene != nullptr && args.contains("assignTo") && args["assignTo"].is_string()) {
+            json lookup = {{"uuid", args["assignTo"]}, {"name", args["assignTo"]}};
+            const entt::entity e = resolveEntity(*scene, lookup);
+            if (e == entt::null) return makeToolError("created material, but assignTo entity not found");
+            const Uuid id = scene->uuidOf(e);
+            assignedUuid = id.toString();
+            ctx_.edit(QStringLiteral("Assign Material"), [id, relPath](Scene& s) {
+                if (const entt::entity target = s.findByUuid(id); target != entt::null) {
+                    if (!s.registry().all_of<MeshRendererComponent>(target)) {
+                        s.registry().emplace<MeshRendererComponent>(target);
+                    }
+                    s.registry().get<MeshRendererComponent>(target).material = relPath;
+                }
+            });
+        }
+        return makeToolResult(json{{"path", relPath}, {"assignedTo", assignedUuid}});
+    }
+
+    if (name == "set_material_field") {
+        if (!cb_.projectRoot) return makeToolError("project root unavailable");
+        std::string relPath = args.value("path", std::string{});
+        std::string err;
+        auto safe = resolveSafeProjectPath(cb_.projectRoot(), relPath, err);
+        if (!safe) return makeToolError(err);
+        auto loaded = loadMaterial(*safe);
+        if (!loaded) return makeToolError(loaded.error().message);
+        MaterialAsset mat = *loaded;
+        const std::string field = args.value("field", std::string{});
+        const json& val = args["value"];
+        bool matched = true;
+        if (field == "baseColor") {
+            if (auto c = jsonToVec3(val)) mat.baseColor = *c;
+            else return makeToolError("expected [r, g, b]");
+        } else if (field == "metallic" && val.is_number()) {
+            mat.metallic = std::clamp(val.get<float>(), 0.0f, 1.0f);
+        } else if (field == "roughness" && val.is_number()) {
+            mat.roughness = std::clamp(val.get<float>(), 0.02f, 1.0f);
+        } else if (field == "emissive") {
+            if (auto c = jsonToVec3(val)) mat.emissive = *c;
+            else return makeToolError("expected [r, g, b]");
+        } else if (field == "emissiveStrength" && val.is_number()) {
+            mat.emissiveStrength = std::max(0.0f, val.get<float>());
+        } else if (field == "opacity" && val.is_number()) {
+            mat.opacity = std::clamp(val.get<float>(), 0.0f, 1.0f);
+        } else if (field == "doubleSided" && val.is_boolean()) {
+            mat.doubleSided = val.get<bool>();
+        } else if (field == "clearcoat" && val.is_number()) {
+            mat.clearcoat = std::clamp(val.get<float>(), 0.0f, 1.0f);
+        } else if (field == "ior" && val.is_number()) {
+            mat.ior = std::clamp(val.get<float>(), 1.0f, 3.0f);
+        } else if (field == "transmission" && val.is_number()) {
+            mat.transmission = std::clamp(val.get<float>(), 0.0f, 1.0f);
+        } else if (field == "dirtAmount" && val.is_number()) {
+            mat.dirtAmount = std::clamp(val.get<float>(), 0.0f, 1.0f);
+        } else {
+            matched = false;
+        }
+        if (!matched) return makeToolError("unsupported material field or invalid value type: " + field);
+        if (auto saved = saveMaterial(mat, *safe); !saved) return makeToolError(saved.error().message);
+        if (cb_.onMaterialWritten) cb_.onMaterialWritten(QString::fromStdString(relPath));
+        return makeToolResult(json{{"path", relPath}, {"field", field}, {"updated", true}});
+    }
+
+    if (name == "run_luau_console") {
+        const std::string code = args.value("code", std::string{});
+        if (code.empty()) return makeToolError("code must not be empty");
+        if (!cb_.runLuauConsole) return makeToolError("Luau console is unavailable");
+        std::string err;
+        if (!cb_.runLuauConsole(code, err)) return makeToolError(err.empty() ? "Luau execution failed" : err);
+        return makeToolResult(json{{"ok", true}});
     }
 
     return makeToolError("unknown tool: " + name);

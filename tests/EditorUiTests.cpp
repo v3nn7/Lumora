@@ -1841,6 +1841,26 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
         if (buf.open(QIODevice::WriteOnly)) img.save(&buf, "PNG");
         return bytes;
     };
+    glm::vec3 camPos{0.0f}, camTarget{0.0f};
+    cb.setCamera = [&](const std::optional<glm::vec3>& p, const std::optional<glm::vec3>& l,
+                       const std::optional<Uuid>& focus, float dist, glm::vec3* outP, glm::vec3* outT) {
+        if (p) camPos = *p;
+        if (l) camTarget = *l;
+        if (focus) {
+            camPos = glm::vec3(0.0f, 0.0f, dist > 0.0f ? dist : 4.0f);
+            camTarget = glm::vec3(1.0f, 2.0f, 3.0f);
+        }
+        if (outP) *outP = camPos;
+        if (outT) *outT = camTarget;
+        return true;
+    };
+    QString writtenMat;
+    cb.onMaterialWritten = [&](const QString& rel) { writtenMat = rel; };
+    std::string ranLuau;
+    cb.runLuauConsole = [&](const std::string& code, std::string&) {
+        ranLuau = code;
+        return true;
+    };
 
     editor::McpServer server(ctx, std::move(cb));
     ASSERT_TRUE(server.start(0, false));
@@ -1949,7 +1969,45 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
         QByteArray::fromBase64(QByteArray::fromStdString(capResp["result"]["content"][0]["data"].get<std::string>()));
     EXPECT_TRUE(decodedPng.startsWith("\x89PNG"));
 
+    // 4c. focus_camera, create_material, set_material_field, run_luau_console
+    const auto focusResp = postRpc(
+        {{"jsonrpc", "2.0"},
+         {"id", 8},
+         {"method", "tools/call"},
+         {"params", {{"name", "focus_camera"}, {"arguments", {{"uuid", uuid}, {"distance", 6.5}}}}}});
+    ASSERT_FALSE(focusResp["result"]["isError"].get<bool>());
+    EXPECT_FLOAT_EQ(camPos.z, 6.5f);
+
+    const auto matResp = postRpc(
+        {{"jsonrpc", "2.0"},
+         {"id", 9},
+         {"method", "tools/call"},
+         {"params",
+          {{"name", "create_material"},
+           {"arguments", {{"path", "Content/Materials/Neon.lmat"}, {"metallic", 0.9}, {"roughness", 0.1}, {"assignTo", uuid}}}}}});
+    ASSERT_FALSE(matResp["result"]["isError"].get<bool>());
+    EXPECT_EQ(writtenMat, QStringLiteral("Content/Materials/Neon.lmat"));
+    EXPECT_EQ(scene.registry().get<MeshRendererComponent>(e).material, "Content/Materials/Neon.lmat");
+
+    const auto matEditResp = postRpc(
+        {{"jsonrpc", "2.0"},
+         {"id", 10},
+         {"method", "tools/call"},
+         {"params",
+          {{"name", "set_material_field"},
+           {"arguments", {{"path", "Content/Materials/Neon.lmat"}, {"field", "roughness"}, {"value", 0.25}}}}}});
+    ASSERT_FALSE(matEditResp["result"]["isError"].get<bool>());
+
+    const auto luaRunResp = postRpc(
+        {{"jsonrpc", "2.0"},
+         {"id", 11},
+         {"method", "tools/call"},
+         {"params", {{"name", "run_luau_console"}, {"arguments", {{"code", "print('hello from MCP')"}}}}}});
+    ASSERT_FALSE(luaRunResp["result"]["isError"].get<bool>());
+    EXPECT_EQ(ranLuau, "print('hello from MCP')");
+
     // 5. Undo reverts MCP edits cleanly
+    ctx.undoStack().undo();  // reverts assign material
     ctx.undoStack().undo();  // reverts roughness
     EXPECT_NEAR(scene.registry().get<MeshRendererComponent>(e).roughness, 0.5f, 1e-4f);
     ctx.undoStack().undo();  // reverts create_entity

@@ -143,7 +143,11 @@ enable_language(C)
 FetchContent_MakeAvailable(glm EnTT nlohmann_json cgltf stb JoltPhysics miniaudio nvrhi recastnavigation libwebp luau)
 foreach(luau_tgt Luau.Common Luau.Ast Luau.Bytecode Luau.Config Luau.Compiler Luau.VM Luau.CodeGen Luau.Analysis)
     if(TARGET ${luau_tgt})
-        set_target_properties(${luau_tgt} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        set_target_properties(${luau_tgt} PROPERTIES
+            POSITION_INDEPENDENT_CODE ON
+            CXX_VISIBILITY_PRESET hidden
+            C_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN ON)
     endif()
 endforeach()
 add_library(lumora_lua INTERFACE)

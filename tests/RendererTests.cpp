@@ -3712,3 +3712,58 @@ TEST_F(RendererTest, Sprites2DAndOrthographicCameraRenderInSortingOrder) {
     const auto rim = pixel(*image, 64 + 18, 64);
     EXPECT_GT(rim.r, rim.g + 40) << "back red sprite should be visible around the front sprite";
 }
+
+TEST_F(RendererTest, ProceduralMudRendersDetailedClayWithMicroRelief) {
+    Scene scene("MudTest");
+    scene.environment().fogDensity = 0.0f;
+    auto& reg = scene.registry();
+
+    const entt::entity sun = scene.createEntity("Sun");
+    reg.get<TransformComponent>(sun).rotationDeg = {-50.0f, 35.0f, 0.0f};
+    reg.emplace<LightComponent>(sun).intensity = 3.2f;
+
+    const entt::entity slab = scene.createEntity("MudSlab");
+    reg.get<TransformComponent>(slab).scale = {4.0f, 4.0f, 0.2f};
+    auto& mesh = reg.emplace<MeshRendererComponent>(slab);
+    mesh.mesh = MeshPrimitive::Cube;
+    mesh.baseColor = {0.15f, 0.45f, 0.85f};  // clean blue base paint so splatters stand out clearly
+    mesh.roughness = 0.25f;
+    mesh.dirtAmount = 0.65f;
+    mesh.dirtRoughness = 0.85f;
+    mesh.dirtColor = {0.28f, 0.20f, 0.13f};
+    mesh.dirtTiling = 2.0f;
+    scene.updateWorldTransforms();
+
+    FlyCameraController cam;
+    cam.setPosition({0.0f, 0.0f, 3.0f});
+    cam.lookAt({0.0f, 0.0f, 0.0f});
+    const CameraView view = cam.view(1.0f);
+
+    RenderSettings settings;
+    settings.bloom = false;
+    settings.temporalAntiAliasing = false;
+    auto image = renderer_->capture(scene, view, {192, 192}, settings);
+    ASSERT_TRUE(image.has_value()) << image.error().message;
+
+    // Sample the central 96x96 region: verify both clean blue base paint AND brownish mud splatters
+    // are present (splatter does not cover the entire model) with strong tonal micro-relief contrast.
+    int cleanBluePixels = 0;
+    int mudBrownPixels = 0;
+    double minMudLum = 255.0, maxMudLum = 0.0;
+    for (int y = 48; y < 144; ++y) {
+        for (int x = 48; x < 144; ++x) {
+            const auto p = pixel(*image, x, y);
+            if (p.b > p.r + 25) {
+                ++cleanBluePixels;
+            } else if (p.r >= p.g && p.g >= p.b) {
+                ++mudBrownPixels;
+                const double l = luminance(p);
+                minMudLum = std::min(minMudLum, l);
+                maxMudLum = std::max(maxMudLum, l);
+            }
+        }
+    }
+    EXPECT_GT(cleanBluePixels, 500) << "splatter must leave clean base material visible on the model";
+    EXPECT_GT(mudBrownPixels, 500) << "splatter must cover part of the surface with brownish mud";
+    EXPECT_GT(maxMudLum - minMudLum, 30.0) << "mud splashes should show clay micro-relief & wet/dry contrast";
+}

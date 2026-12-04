@@ -92,16 +92,114 @@ float terrainNoise(float2 p) {
                 lerp(terrainHash(i + float2(0, 1)), terrainHash(i + float2(1, 1)), f.x), f.y);
 }
 
-/// Multi-octave organic FBM used for procedural surface grime/smudges when no custom dirt texture is set.
-float dirtFbm(float2 p) {
+/// Precision-safe 2D hash in [0, 1]^2 (avoids sin() banding at large coordinates).
+float2 mudHash2(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.xx + p3.yz) * p3.zy);
+}
+
+/// Quintic-interpolated value noise (C2 continuous: smooth analytic/finite-diff normals, zero 2x2 blocks).
+float mudNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float a = mudHash2(i).x;
+    float b = mudHash2(i + float2(1.0, 0.0)).x;
+    float c = mudHash2(i + float2(0.0, 1.0)).x;
+    float d = mudHash2(i + float2(1.0, 1.0)).x;
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+/// Rotated 5-octave FBM for organic clay/mud smears.
+float mudFbm(float2 p) {
+    const float2x2 rot = float2x2(0.80, -0.60, 0.60, 0.80);
     float v = 0.0;
     float amp = 0.5;
-    [unroll] for (int i = 0; i < 3; ++i) {
-        v += amp * terrainNoise(p);
-        p = p * 2.07 + float2(17.3, 9.2);
+    [unroll] for (int i = 0; i < 5; ++i) {
+        v += amp * mudNoise(p);
+        p = mul(rot, p) * 2.04 + float2(13.7, 7.1);
         amp *= 0.5;
     }
     return v;
+}
+
+/// Ridged multifractal for smeared clay folds, troughs and dried ridges.
+float mudRidged(float2 p) {
+    const float2x2 rot = float2x2(0.80, -0.60, 0.60, 0.80);
+    float v = 0.0;
+    float amp = 0.55;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        float n = 1.0 - abs(mudNoise(p) * 2.0 - 1.0);
+        v += amp * n * n;
+        p = mul(rot, p) * 2.13 + float2(5.3, 19.1);
+        amp *= 0.48;
+    }
+    return v;
+}
+
+/// Cellular clump field: x = raised mud clump height, y = crevice edge distance.
+float2 mudClumps(float2 p) {
+    float2 n = floor(p);
+    float2 f = frac(p);
+    float f1 = 8.0;
+    float f2 = 8.0;
+    [unroll] for (int j = -1; j <= 1; ++j) {
+        [unroll] for (int i = -1; i <= 1; ++i) {
+            float2 g = float2((float)i, (float)j);
+            float2 o = mudHash2(n + g);
+            float2 r = g + o - f;
+            float d = dot(r, r);
+            if (d < f1) {
+                f2 = f1;
+                f1 = d;
+            } else if (d < f2) {
+                f2 = d;
+            }
+        }
+    }
+    float d1 = sqrt(f1);
+    float d2 = sqrt(f2);
+    float clump = saturate(1.0 - d1 * 1.12);
+    float edge = saturate((d2 - d1) * 1.85);
+    return float2(clump * clump, edge);
+}
+
+/// Evaluates realistic procedural clay/mud splatter at UV p.
+/// Returns float4(height, wetness, cavityAO, splashField).
+float4 evaluateMudSample(float2 p) {
+    // Domain warp gives directional clay smears and ragged splash streaks.
+    float2 q = float2(mudFbm(p * 1.35 + float2(1.7, 9.2)),
+                      mudFbm(p * 1.35 + float2(8.3, 2.8)));
+    float2 warped = p * 2.15 + (q - 0.5) * 2.1;
+
+    float smears = mudRidged(warped * 1.45);
+    float baseClay = mudFbm(warped * 0.95);
+    float2 clumps = mudClumps(warped * 3.1 + q * 1.15);
+    float fineGrit = mudNoise(warped * 11.5) * 0.55 + mudNoise(warped * 23.0) * 0.45;
+
+    // Detailed clay surface relief inside each mud splash.
+    float height = saturate(baseClay * 0.35 + smears * 0.34 + clumps.x * 0.23 + fineGrit * 0.14);
+
+    // Wet puddles settle in low depressions and broad pockets.
+    float wetPocket = mudFbm(p * 0.9 + float2(21.4, -6.8));
+    float wetness = smoothstep(0.55, 0.28, height) * smoothstep(0.36, 0.68, wetPocket);
+
+    // Cavity ambient occlusion in crevices between smeared ridges and clumps.
+    float cavity = saturate(0.38 + 0.62 * smoothstep(0.14, 0.72, height) * lerp(0.70, 1.0, clumps.y));
+
+    // Organic mud splatter mask: irregular splash blotches + scattered fine droplets around them.
+    // Stays patchy so the underlying model remains clearly visible rather than fully covered.
+    float2 splashWarp = float2(mudFbm(p * 0.9 + float2(4.1, -3.7)),
+                               mudFbm(p * 0.9 + float2(-6.2, 5.4)));
+    float blotch = mudFbm(p * 1.15 + (splashWarp - 0.5) * 2.4);
+    float streaks = mudRidged(p * 1.6 + (splashWarp - 0.5) * 1.8);
+    float droplets = mudClumps(p * 3.8 + (splashWarp - 0.5) * 1.5).x;
+    float fineDrops = mudClumps(p * 7.5 + q * 1.1).x;
+    float splashField = saturate(max(blotch * 0.78 + streaks * 0.22,
+                                     max(droplets * 0.92, fineDrops * 0.78)));
+
+    return float4(height, wetness, cavity, splashField);
 }
 
 /// Terrain: grass on flat ground, rock (packed in flags.z as sqrt-encoded RGB8) on slopes, or
@@ -276,38 +374,101 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
         s.roughness *= mr.g;
         s.metallic *= mr.b;
     }
-    // Surface dirt / grime / blood / mud overlay: raises roughness, suppresses metallic sheen, and
-    // subtly warps normals at stain edges so reflections become blurry and imprecise where dirty.
+    // Surface dirt / grime / blood / mud overlay: raises roughness, suppresses metallic sheen,
+    // adds realistic clay/mud micro-relief, wet puddles and cavity darkening without 2x2 quad aliasing.
     float dirtMask = 0.0;
+    float dirtAo = 1.0;
     const float dirtAmount = saturate(object.dirtParams.x);
+    const float dirtTiling = max(object.dirtParams.z, 0.01);
+    const float2 dirtUv = baseUv * dirtTiling;
+    // Screen-space UV footprint computed in uniform control flow for mip-stable bump step size.
+    const float dirtUvFootprint = length(fwidth(dirtUv));
     if (dirtAmount > 0.001) {
         const float dirtRoughness = clamp(object.dirtParams.y, 0.02, 1.0);
-        const float dirtTiling = max(object.dirtParams.z, 0.01);
         const uint dirtTex = asuint(object.dirtParams.w);
-        const float2 dirtUv = baseUv * dirtTiling;
         float3 dirtAlbedo = object.dirtColor.rgb;
         float rawMask = 0.0;
+        float mudRough = dirtRoughness;
+        float2 bumpGrad = 0.0.xx;
+        float bumpStrength = 0.0;
+
         if (dirtTex != NO_TEXTURE) {
             float4 dt = sampleMaterial(dirtTex, dirtUv);
             dirtAlbedo *= dt.rgb;
             // Use alpha if the texture has transparency (e.g. blood/mud decals); otherwise luminance contrast.
             float texMask = dt.a < 0.99 ? dt.a : saturate(1.0 - dot(dt.rgb, float3(0.299, 0.587, 0.114)) + 0.35);
             rawMask = smoothstep(1.0 - dirtAmount * 1.15, 1.0 - dirtAmount * 0.25 + 0.05, texMask) * dirtAmount;
+            // Smooth per-pixel finite difference in UV space (replaces blocky 2x2 ddx/ddy).
+            float eps = max(dirtUvFootprint * 0.5, 0.002);
+            float4 dtU = sampleMaterial(dirtTex, dirtUv + float2(eps, 0.0));
+            float4 dtV = sampleMaterial(dirtTex, dirtUv + float2(0.0, eps));
+            float h0 = dt.a < 0.99 ? dt.a : dot(dt.rgb, float3(0.299, 0.587, 0.114));
+            float hU = dtU.a < 0.99 ? dtU.a : dot(dtU.rgb, float3(0.299, 0.587, 0.114));
+            float hV = dtV.a < 0.99 ? dtV.a : dot(dtV.rgb, float3(0.299, 0.587, 0.114));
+            bumpGrad = float2(hU - h0, hV - h0) / eps;
+            bumpStrength = 0.04;
         } else {
-            float noiseVal = dirtFbm(dirtUv * 4.5 + input.worldPosition.xz * 0.35);
-            rawMask = smoothstep(1.0 - dirtAmount * 1.15, 1.0 - dirtAmount * 0.35 + 0.08, noiseVal) * dirtAmount;
+            // Procedural realistic clay/mud splatter: irregular splash blotches & droplets with
+            // crisp raised mud edges so the underlying model stays clearly visible between splashes.
+            float2 mudCoord = dirtUv * 2.0;
+            float4 mud = evaluateMudSample(mudCoord);
+            float height = mud.x;
+            float wetness = mud.y;
+            float cavity = mud.z;
+            float splashField = mud.w;
+
+            // Threshold moves from sparse droplets (low dirtAmount) to heavy splatter (high dirtAmount)
+            // while keeping crisp organic edges and leaving clean gaps on the model.
+            float threshold = lerp(0.84, 0.34, dirtAmount);
+            float edgeWidth = 0.055;
+            rawMask = smoothstep(threshold - edgeWidth, threshold + edgeWidth, splashField);
+
+            // Multi-tone clay palette derived from dirtColor: dry warm ridges vs dark wet hollows.
+            float3 dryRidge = dirtAlbedo * float3(1.42, 1.32, 1.18);
+            float3 midClay = dirtAlbedo * float3(0.92, 0.88, 0.84);
+            float3 wetHollow = dirtAlbedo * float3(0.32, 0.28, 0.25);
+            float3 mudColor = lerp(midClay, dryRidge, smoothstep(0.34, 0.86, height));
+            mudColor = lerp(mudColor, wetHollow, wetness * 0.85);
+            mudColor *= lerp(0.58, 1.0, cavity);
+            dirtAlbedo = mudColor;
+
+            // Dry clumps stay matte; wet puddles drop roughness for realistic specular sheen.
+            float dryRough = saturate(dirtRoughness + 0.08);
+            float wetRough = min(dirtRoughness, 0.24);
+            mudRough = lerp(dryRough, wetRough, wetness);
+            dirtAo = lerp(1.0, cavity, saturate(rawMask) * 0.85);
+
+            // Per-pixel combined height (raised mud thickness + internal clay micro-relief), zero 2x2 blocks.
+            float eps = clamp(dirtUvFootprint * 1.1, 0.0025, 0.04);
+            float4 mudU = evaluateMudSample(mudCoord + float2(eps, 0.0));
+            float4 mudV = evaluateMudSample(mudCoord + float2(0.0, eps));
+            float maskU = smoothstep(threshold - edgeWidth, threshold + edgeWidth, mudU.w);
+            float maskV = smoothstep(threshold - edgeWidth, threshold + edgeWidth, mudV.w);
+            float h0 = height * rawMask + rawMask * 0.35;
+            float hU = mudU.x * maskU + maskU * 0.35;
+            float hV = mudV.x * maskV + maskV * 0.35;
+            bumpGrad = float2(hU - h0, hV - h0) / eps;
+            bumpStrength = 0.095;
         }
+
         dirtMask = saturate(rawMask);
         s.albedo = lerp(s.albedo, dirtAlbedo, dirtMask);
         s.metallic = lerp(s.metallic, 0.0, dirtMask);
-        s.roughness = lerp(s.roughness, max(s.roughness, dirtRoughness), dirtMask);
-    }
-    // Micro-normal perturbation along stain edges (taken in uniform control flow for derivatives).
-    const float dMaskDx = ddx(dirtMask);
-    const float dMaskDy = ddy(dirtMask);
-    if (dirtMask > 0.001) {
-        float3 edgeBump = normalize(s.normal - (dpdx * dMaskDx + dpdy * dMaskDy) * 1.25);
-        s.normal = normalize(lerp(s.normal, edgeBump, dirtMask * 0.65));
+        s.roughness = lerp(s.roughness, mudRough, dirtMask);
+
+        if (bumpStrength > 0.0 && dirtMask > 0.001) {
+            float3 n = s.normal;
+            float3 tDir = input.tangent.xyz - n * dot(n, input.tangent.xyz);
+            if (dot(tDir, tDir) > 1e-10) {
+                tDir = normalize(tDir);
+            } else {
+                float3 upRef = abs(n.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                tDir = normalize(cross(upRef, n));
+            }
+            float3 bDir = cross(n, tDir) * (input.tangent.w != 0.0 ? input.tangent.w * faceSign : 1.0);
+            float3 mudNormal = normalize(n - (tDir * bumpGrad.x + bDir * bumpGrad.y) * bumpStrength);
+            s.normal = normalize(lerp(n, mudNormal, dirtMask));
+        }
     }
     // Derivatives in uniform control flow: the normal-map branch above depends only on the draw.
     s.roughness = antialiasedRoughness(clamp(s.roughness, 0.02, 1.0), ddx(s.normal), ddy(s.normal));
@@ -330,7 +491,7 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
         sdfIrradianceOverPi = max(gTextures[gFrame.volumeCount.y].Load(int3(int2(input.position.xy), 0)).rgb, 0.0.xxx) / PI;
     }
     float3 color = evaluateAmbient(s, specularWeight, hasSdfGi, sdfIrradianceOverPi);
-    float occlusion = 1.0;
+    float occlusion = dirtAo;
     if (graphMaterial) {
         occlusion *= saturate(gGraph[GRAPH_OCCLUSION].x);
     } else if (asuint(object.surface.z) != NO_TEXTURE) {

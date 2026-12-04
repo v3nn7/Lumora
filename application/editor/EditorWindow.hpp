@@ -209,6 +209,7 @@ private:
     QDateTime openedAt_ = QDateTime::currentDateTimeUtc();
     QString discordDetails_;  // first line: the project's name, or a neutral text
     bool paused_ = false;
+    bool dynamicResolution_ = false;
     bool debugPaused_ = false;
     bool debugStopRequested_ = false;
     QEventLoop* debugLoop_ = nullptr;

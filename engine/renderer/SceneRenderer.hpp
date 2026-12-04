@@ -400,6 +400,9 @@ private:
     glm::mat4 gpuCullingPreviousViewProjection_{1.0f};
     bool sdfGiAutoBuilt_ = false;
     std::uint64_t sdfGiSceneHash_ = 0;
+    std::uint64_t sdfGiLastRebuildFrame_ = 0;
+    struct SdfGiAsyncState;
+    std::unique_ptr<SdfGiAsyncState> sdfGiAsync_;
     nvrhi::TextureHandle sdfGiOutput_;
     std::uint32_t sdfGiOutputIndex_ = UINT32_MAX;
     std::uint32_t sdfGiWidth_ = 0;

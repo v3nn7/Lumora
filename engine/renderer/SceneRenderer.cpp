@@ -34,14 +34,21 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <exception>
+#include <future>
 #include <limits>
 #include <optional>
 #include <span>
 #include <string>
 
 namespace lumora::render {
+
+struct SceneRenderer::SdfGiAsyncState {
+    std::future<SdfVolumeData> future;
+    std::uint64_t hash = 0;
+};
 
 Frustum Frustum::fromViewProjection(const glm::mat4& m) {
     auto row = [&](int i) { return glm::vec4(m[0][i], m[1][i], m[2][i], m[3][i]); };
@@ -383,6 +390,13 @@ SceneRenderer::~SceneRenderer() {
     for (const std::uint32_t index : taaHistoryIndex_) {
         if (index != UINT32_MAX) ctx_.bindless().releaseTexture(index);
     }
+    if (sdfGiAsync_ && sdfGiAsync_->future.valid()) {
+        try {
+            (void)sdfGiAsync_->future.get();
+        } catch (...) {
+        }
+    }
+    sdfGiAsync_.reset();
     if (sdfGiOutputIndex_ != UINT32_MAX) ctx_.bindless().releaseTexture(sdfGiOutputIndex_);
     sdfGiOutput_ = nullptr;
     restir_.reset();
@@ -479,15 +493,43 @@ void SceneRenderer::ensureSdfGiVolume(const Scene& scene, const EnvironmentSetti
     if (sdfGiPass == nullptr) return;
     if (sdfGiPass->hasVolume() && !sdfGiAutoBuilt_) return;
 
+    // 1. Poll any completed background SDF GI build and upload it without blocking the frame.
+    if (sdfGiAsync_ && sdfGiAsync_->future.valid()) {
+        if (sdfGiAsync_->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                SdfVolumeData built = sdfGiAsync_->future.get();
+                sdfGiPass->uploadVolume(built);
+                sdfGiSceneHash_ = sdfGiAsync_->hash;
+                sdfGiAutoBuilt_ = true;
+            } catch (const std::exception& e) {
+                log::warn("Renderer", "async SDF GI rebuild failed: {}", e.what());
+            }
+            sdfGiAsync_.reset();
+        } else {
+            // Rebuild still running on worker threads; keep rendering with the current GPU volume.
+            return;
+        }
+    }
+
+    // Throttle scene-hash scans and async rebuilds once a valid volume is already on the GPU.
+    constexpr std::uint64_t kSdfGiRebuildIntervalFrames = 20u;
+    if (sdfGiPass->hasVolume() && sdfGiAutoBuilt_ &&
+        frameCounter_ - sdfGiLastRebuildFrame_ < kSdfGiRebuildIntervalFrames) {
+        return;
+    }
+
     const entt::registry& reg = scene.registry();
     std::uint64_t hash = 1469598103934665603ull;
     auto mix = [&](std::uint64_t v) noexcept { hash = (hash ^ v) * 1099511628211ull; };
-    auto mixVec3 = [&](const glm::vec3& v) noexcept {
-        mix(std::bit_cast<std::uint32_t>(v.x));
-        mix(std::bit_cast<std::uint32_t>(v.y));
-        mix(std::bit_cast<std::uint32_t>(v.z));
+    auto quantize = [](float v) noexcept -> std::int32_t {
+        return static_cast<std::int32_t>(std::lround(v * 50.0f));  // 2 cm grid to ignore micro-jitter
     };
-    mix(std::bit_cast<std::uint32_t>(std::max(env.ambientIntensity, 0.0f)));
+    auto mixVec3 = [&](const glm::vec3& v) noexcept {
+        mix(static_cast<std::uint32_t>(quantize(v.x)));
+        mix(static_cast<std::uint32_t>(quantize(v.y)));
+        mix(static_cast<std::uint32_t>(quantize(v.z)));
+    };
+    mix(static_cast<std::uint32_t>(quantize(std::max(env.ambientIntensity, 0.0f))));
 
     glm::vec3 sceneMin(std::numeric_limits<float>::max());
     glm::vec3 sceneMax(-std::numeric_limits<float>::max());
@@ -517,19 +559,6 @@ void SceneRenderer::ensureSdfGiVolume(const Scene& scene, const EnvironmentSetti
             glm::max(mat != nullptr ? mat->emissive * mat->emissiveStrength : mesh.emissive * mesh.emissiveStrength, glm::vec3(0.0f));
         const float roughness = std::clamp(mat != nullptr ? mat->roughness : mesh.roughness, 0.05f, 1.0f);
 
-        mix(static_cast<std::uint64_t>(entt::to_integral(entity)));
-        mix(static_cast<std::uint64_t>(mesh.mesh));
-        mixVec3(localCenter);
-        mixVec3(localHalf);
-        for (int col = 0; col < 4; ++col) {
-            for (int row = 0; row < 4; ++row) {
-                mix(std::bit_cast<std::uint32_t>(world.matrix[col][row]));
-            }
-        }
-        mixVec3(albedo);
-        mixVec3(emissive);
-        mix(std::bit_cast<std::uint32_t>(roughness));
-
         const glm::vec3 center = glm::vec3(world.matrix * glm::vec4(localCenter, 1.0f));
         const glm::mat3 m(world.matrix);
         const glm::vec3 halfExtents = glm::max(
@@ -537,6 +566,13 @@ void SceneRenderer::ensureSdfGiVolume(const Scene& scene, const EnvironmentSetti
             glm::vec3(0.02f));
         sceneMin = glm::min(sceneMin, center - halfExtents);
         sceneMax = glm::max(sceneMax, center + halfExtents);
+
+        mix(static_cast<std::uint64_t>(entt::to_integral(entity)));
+        mixVec3(center);
+        mixVec3(halfExtents);
+        mixVec3(albedo);
+        mixVec3(emissive);
+        mix(static_cast<std::uint32_t>(quantize(roughness)));
 
         SdfBoxProxy proxy;
         proxy.min = center - halfExtents;
@@ -547,24 +583,46 @@ void SceneRenderer::ensureSdfGiVolume(const Scene& scene, const EnvironmentSetti
         boxes.push_back(proxy);
     }
 
+    std::vector<std::pair<glm::vec3, glm::vec3>> directionalLights;
+    std::vector<GpuLight> localLights;
     for (auto [entity, light, world] : reg.view<LightComponent, WorldTransformComponent>().each()) {
         if (light.intensity <= 0.0f) continue;
+        const glm::vec3 position(world.matrix[3]);
+        const glm::vec3 travelDir = glm::normalize(glm::vec3(world.matrix * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
         mix(static_cast<std::uint64_t>(entt::to_integral(entity)));
         mix(static_cast<std::uint64_t>(light.type));
-        mixVec3(glm::vec3(world.matrix[3]));
-        mixVec3(glm::vec3(world.matrix * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
+        mixVec3(position);
+        mixVec3(travelDir);
         mixVec3(light.color);
-        mix(std::bit_cast<std::uint32_t>(light.intensity));
-        mix(std::bit_cast<std::uint32_t>(light.range));
-        mix(std::bit_cast<std::uint32_t>(light.spotAngleDeg));
-        mix(std::bit_cast<std::uint32_t>(light.spotSoftness));
+        mix(static_cast<std::uint32_t>(quantize(light.intensity)));
+        mix(static_cast<std::uint32_t>(quantize(light.range)));
+        mix(static_cast<std::uint32_t>(quantize(light.spotAngleDeg)));
+        mix(static_cast<std::uint32_t>(quantize(light.spotSoftness)));
+
+        if (light.type == LightType::Directional) {
+            directionalLights.emplace_back(-travelDir, glm::max(light.color, glm::vec3(0.0f)) * light.intensity);
+        } else {
+            GpuLight gl;
+            gl.positionRange = glm::vec4(position, light.range);
+            gl.colorIntensity = glm::vec4(glm::max(light.color, glm::vec3(0.0f)), light.intensity);
+            gl.directionType = glm::vec4(travelDir, static_cast<float>(light.type));
+            if (light.type == LightType::Spot) {
+                const float outer = glm::radians(std::clamp(light.spotAngleDeg, 1.0f, 89.0f));
+                const float inner = outer * (1.0f - std::clamp(light.spotSoftness, 0.0f, 1.0f));
+                gl.spot = glm::vec4(std::cos(outer), std::cos(inner) + 1e-4f, -1.0f, 0.0f);
+            }
+            localLights.push_back(gl);
+        }
     }
 
-    if (sdfGiPass->hasVolume() && sdfGiAutoBuilt_ && sdfGiSceneHash_ == hash) return;
+    if (sdfGiPass->hasVolume() && sdfGiAutoBuilt_ && sdfGiSceneHash_ == hash) {
+        sdfGiLastRebuildFrame_ = frameCounter_;
+        return;
+    }
 
     SdfGridConfig cfg;
     cfg.resolution = {32u, 32u, 32u};
-    cfg.raysPerPoint = 8u;
+    cfg.raysPerPoint = 12u;
     cfg.skyIntensity = std::max(env.ambientIntensity, 0.0f);
     if (!boxes.empty()) {
         const glm::vec3 center = 0.5f * (sceneMin + sceneMax);
@@ -573,14 +631,31 @@ void SceneRenderer::ensureSdfGiVolume(const Scene& scene, const EnvironmentSetti
         cfg.boundsMin = center - halfExtent;
         cfg.boundsMax = center + halfExtent;
     }
-    SdfVolumeData volume = buildSdfVolumeFromBoxes(cfg, boxes);
-    if (!boxes.empty()) {
-        injectSceneLightsToSurfels(scene, volume);
-        propagateSdfMultiBounce(volume, 1u, 8u);
+
+    auto buildVolume = [cfg, boxes = std::move(boxes), directionalLights = std::move(directionalLights),
+                        localLights = std::move(localLights)]() mutable -> SdfVolumeData {
+        SdfVolumeData volume = buildSdfVolumeFromBoxes(cfg, boxes);
+        if (!boxes.empty()) {
+            injectDirectLightingToSurfels(volume, directionalLights, localLights, glm::vec3(0.0f));
+            propagateSdfMultiBounce(volume, 1u, 8u);
+        }
+        return volume;
+    };
+
+    sdfGiLastRebuildFrame_ = frameCounter_;
+    if (!sdfGiPass->hasVolume()) {
+        // First frame: build synchronously (multi-core via JobSystem) so initial GI is immediate.
+        SdfVolumeData volume = buildVolume();
+        sdfGiPass->uploadVolume(volume);
+        sdfGiAutoBuilt_ = true;
+        sdfGiSceneHash_ = hash;
+    } else {
+        // Subsequent dynamic updates: build asynchronously off the render thread using all worker cores.
+        auto state = std::make_unique<SdfGiAsyncState>();
+        state->hash = hash;
+        state->future = std::async(std::launch::async, std::move(buildVolume));
+        sdfGiAsync_ = std::move(state);
     }
-    sdfGiPass->uploadVolume(volume);
-    sdfGiAutoBuilt_ = true;
-    sdfGiSceneHash_ = hash;
 }
 
 const SceneRenderer::ProbeVolumeGpu* SceneRenderer::probeVolume(AssetLibrary& assets, const std::string& key) {
@@ -740,11 +815,11 @@ SceneDrawStats SceneRenderer::build(RenderGraph& graph, FrameResources& frame, c
     const VkExtent2D render = f.renderExtent;  // up to TAA; the output's size after it
     f.gpuOcclusionCulling = settings.gpuOcclusionCulling && !f.draws.empty() && render.width > 0 && render.height > 0;
     f.sdfGlobalIllumination = settings.sdfGlobalIllumination && !f.draws.empty() && render.width > 0 && render.height > 0;
-    f.restirDirectLighting = settings.restirDirectLighting && render.width > 0 && render.height > 0 &&
+    f.restirDirectLighting = settings.restirDirectLighting && f.fc.lightGrid.w > 0u && render.width > 0 && render.height > 0 &&
                              opaqueRestir_ && opaqueRestirTwoSided_ && opaqueRestirSkinned_ && restirComposite_;
     if (f.sdfGlobalIllumination) {
         if (ensureSdfGi() != nullptr) {
-            ensureSdfGiOutput(render.width, render.height);
+            ensureSdfGiOutput(std::max(1u, render.width / 2u), std::max(1u, render.height / 2u));
             f.fc.volumeCount.y = sdfGiOutputIndex_;
             f.fc.volumeCount.z = 1u;
         } else {

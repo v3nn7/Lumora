@@ -231,12 +231,14 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 float3 samplePos = rayOrigin + rayDir * t;
                 float d = sampleSdf(sdfIdx, samplePos, boundsMin, invExtent);
                 if (d <= hitEps) {
-                    float3 testN = computeSdfNormal(sdfIdx, samplePos, boundsMin, invExtent, normalEps);
-                    if (step == 0u && d > -0.25 * minVoxel && dot(rayDir, testN) > 0.0) {
-                        prevT = t;
-                        prevD = d;
-                        t += max(hitEps * 2.0, 0.05 * minVoxel);
-                        continue;
+                    if (step == 0u && d > -0.25 * minVoxel) {
+                        float3 testN = computeSdfNormal(sdfIdx, samplePos, boundsMin, invExtent, normalEps);
+                        if (dot(rayDir, testN) > 0.0) {
+                            prevT = t;
+                            prevD = d;
+                            t += max(hitEps * 2.0, 0.05 * minVoxel);
+                            continue;
+                        }
                     }
                     if (step > 0u && d < 0.0 && prevD > 0.0) {
                         t = prevT + (t - prevT) * (prevD / (prevD - d));

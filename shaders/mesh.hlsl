@@ -327,7 +327,7 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
     bool hasSdfGi = (gPush.flags & 64u) != 0u && gFrame.volumeCount.z != 0u && gFrame.volumeCount.y != NO_TEXTURE;
     float3 sdfIrradianceOverPi = 0.0.xxx;
     if (hasSdfGi) {
-        sdfIrradianceOverPi = max(gTextures[gFrame.volumeCount.y].Load(int3(int2(input.position.xy), 0)).rgb, 0.0.xxx) / PI;
+        sdfIrradianceOverPi = max(gTextures[gFrame.volumeCount.y].SampleLevel(gSamplers[0], input.position.xy * gFrame.viewportSize.zw, 0.0).rgb, 0.0.xxx) / PI;
     }
     float3 color = evaluateAmbient(s, specularWeight, hasSdfGi, sdfIrradianceOverPi);
     float occlusion = 1.0;
@@ -348,8 +348,8 @@ float4 PSMain(VSOutput input, bool frontFace : SV_IsFrontFace) : SV_Target0 {
         if (i == gFrame.counts.y) {
             radiance *= sunShadow(s.position, geometricNormal, -light.directionType.xyz, dpdx, dpdy);
             if ((gPush.flags & 8u) != 0u) {
-                // Screen-space contact shadows (param3): what the shadow map is too coarse for.
-                radiance *= gTextures[asuint(gPush.param3)].Load(int3(int2(input.position.xy), 0)).r;
+                // Screen-space contact shadows (param3, half-res bilinear): what the shadow map is too coarse for.
+                radiance *= gTextures[asuint(gPush.param3)].SampleLevel(gSamplers[0], input.position.xy * gFrame.viewportSize.zw, 0.0).r;
             }
         }
         color += evaluateLight(s, -light.directionType.xyz, radiance);

@@ -253,15 +253,17 @@ void SceneRenderer::addDepthPasses(SceneFrame& f) {
             });
     }
 
-    // Optional SDF scene ray-traced global illumination after DepthPrepass.
+    // Optional SDF scene ray-traced global illumination after DepthPrepass (half-res diffuse irradiance).
     if (f.sdfGlobalIllumination) {
         if (SdfGiPass* sdfGiPass = ensureSdfGi()) {
             ensureSdfGiVolume(f.scene, f.env, settings.assets);
-            ensureSdfGiOutput(extent.width, extent.height);
+            const std::uint32_t giW = std::max(1u, extent.width / 2u);
+            const std::uint32_t giH = std::max(1u, extent.height / 2u);
+            ensureSdfGiOutput(giW, giH);
             const RGImage giOut = graph.importImage("SdfGiIrradiance", {sdfGiOutput_, sdfGiOutputIndex_});
             const std::uint32_t giFrame =
                 settings.temporalAntiAliasing ? static_cast<std::uint32_t>(taaFrame_ & 0xFu) : 0u;
-            sdfGiPass->addDispatchPass(graph, giOut, depth, extent.width, extent.height, {}, giFrame);
+            sdfGiPass->addDispatchPass(graph, giOut, depth, giW, giH, {}, giFrame);
             f.sdfGi = giOut;
             stats.sdfGlobalIllumination = true;
         }
@@ -296,7 +298,9 @@ void SceneRenderer::addDepthPasses(SceneFrame& f) {
                 PushConstants pc;
                 pc.index0 = ctx.bindlessIndex(depth);
                 push(ctx.cmd, pc);
-                ctx.cmd->dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+                const std::uint32_t markW = std::max(1u, (extent.width + 1u) / 2u);
+                const std::uint32_t markH = std::max(1u, (extent.height + 1u) / 2u);
+                ctx.cmd->dispatch((markW + 7) / 8, (markH + 7) / 8, 1);
             });
         graph.addPass(
             "VsmRequestsReadback", [&](PassBuilder& b) { b.copyFrom(marks); },
@@ -351,10 +355,12 @@ void SceneRenderer::addDepthPasses(SceneFrame& f) {
         stats.ambientOcclusion = true;
     }
 
-    // Contact shadows towards the sun (contact_shadows.hlsl), read by the opaque pass.
+    // Half-resolution screen-space contact shadows towards the sun (contact_shadows.hlsl), bilinearly sampled by mesh.hlsl.
     RGImage contact{};
     if (settings.contactShadows && haveSun && contactShadows_ && !draws.empty() && extent.width >= 8 && extent.height >= 8) {
-        contact = graph.createImage("ContactShadows", {kAoFormat, extent.width, extent.height, true});
+        const std::uint32_t contactW = std::max(1u, extent.width / 2u);
+        const std::uint32_t contactH = std::max(1u, extent.height / 2u);
+        contact = graph.createImage("ContactShadows", {kAoFormat, contactW, contactH, true});
         nvrhi::IDescriptorTable* bindlessTable = ctx_.bindless().table();
         graph.addComputePass(
             "ContactShadows",
@@ -363,7 +369,7 @@ void SceneRenderer::addDepthPasses(SceneFrame& f) {
                 b.sample(depth);
             },
             // The jitter changes between frames only when TAA blends them (captures stay repeatable).
-            [this, contact, depth, bindlessTable, extent, length = std::max(settings.contactShadowLength, 0.01f),
+            [this, contact, depth, bindlessTable, contactW, contactH, length = std::max(settings.contactShadowLength, 0.01f),
              frame = settings.temporalAntiAliasing ? taaFrame_ : 0u](PassContext& ctx) {
                 ctx.cmd->setComputeState(nvrhi::ComputeState().setPipeline(contactShadows_).addBindingSet(ctx.frameBindings())
                                              .addBindingSet(bindlessTable).addBindingSet(ctx.storageBindings()));
@@ -372,7 +378,7 @@ void SceneRenderer::addDepthPasses(SceneFrame& f) {
                 pc.param0 = length;
                 pc.param1 = static_cast<float>(frame % 1024u);
                 push(ctx.cmd, pc);
-                ctx.cmd->dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+                ctx.cmd->dispatch((contactW + 7) / 8, (contactH + 7) / 8, 1);
             });
         stats.contactShadows = true;
     }
@@ -579,6 +585,8 @@ void SceneRenderer::addSurfacePasses(SceneFrame& f) {
             graph.importImage("RestirDirectLighting", {restirPass->hdrOutput(), restirPass->hdrOutputBindless()});
         restirInputs.usePreviousViewProjection = true;
         restirInputs.resetHistory = resetHistory;
+        restirInputs.config.initialCandidates = 48u;
+        restirInputs.config.spatialNeighbors = 8u;
         f.restirHdr = restirPass->addPasses(graph, restirInputs);
 
         if (f.restirHdr.valid() && restirComposite_) {

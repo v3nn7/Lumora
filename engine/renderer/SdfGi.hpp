@@ -127,6 +127,12 @@ void injectDirectLightingToSurfels(SdfVolumeData& volume, const glm::vec3& sunDi
                                    std::span<const GpuLight> localLights = {},
                                    const glm::vec3& ambientColor = glm::vec3(0.0f));
 
+/// Thread-safe overload accepting pre-extracted directional and local lights (no Scene access required).
+void injectDirectLightingToSurfels(SdfVolumeData& volume,
+                                   std::span<const std::pair<glm::vec3, glm::vec3>> directionalLights,
+                                   std::span<const GpuLight> localLights = {},
+                                   const glm::vec3& ambientColor = glm::vec3(0.0f));
+
 /// Extracts directional, point, and spot lights from `scene` and injects their direct lighting into `volume`.
 void injectSceneLightsToSurfels(const Scene& scene, SdfVolumeData& volume);
 

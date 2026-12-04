@@ -3,6 +3,41 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.2.1 — Multi-Core Async SDF GI, O(N) Pairwise MIS ReSTIR, 12 AAA Shaders & Editor Fixes
+
+Performance, visual fidelity, and usability release delivering massive CPU & GPU speedups without
+sacrificing realism, 12 new AAA shaders, realistic procedural mud/dirt micro-relief, 2D camera
+fixes, and direct `.lui` scene placement:
+
+- **Multi-Core Async SDF GI (~200 ms → < 2 ms CPU)**: parallelized SDF voxelization, surfel shadow
+  injection, and multi-bounce propagation across all CPU worker threads (`JobSystem::global()`),
+  and moved dynamic SDF GI rebuilds off the render thread onto an async background worker with 2 cm
+  quantized hashing and 20-frame throttling.
+- **GPU Pipeline Optimizations & Higher Shadow/GI Samples**:
+  - Rewrote `CSSpatialResolve` in `restir_di.hlsl` to zero-array O(N) Streaming Pairwise MIS
+    (eliminating 680 B/thread register spill and O(N²) inner loop), added early range/backface
+    rejection, and skipped ReSTIR when no local lights are present.
+  - Half-resolution `SdfGi`, `ContactShadows`, and `VsmMarkPages` (zero-contention atomic pre-check)
+    with bilinear upsampling and single-pass `computeSdfNormal` in `rtgi_sdf.hlsl`.
+  - Added **Auto (Dynamic 60 FPS · Default)** dynamic resolution scaling (DRS) with automatic
+    **AMD FidelityFX CAS** sharpening after TAA upscaling.
+  - Increased sample counts with lossless adaptive 4-tap early-outs: VSM sun shadows (`16 → 32`
+    taps), local point/spot shadows (`12 → 24` taps), 7×7 CSM 4-corner early-out, contact shadows
+    (`16 → 24` steps), SDF GI (`8 → 12` rays/pixel), and ReSTIR (`48` candidates / `8` neighbors).
+- **12 AAA Realism Shaders**: Volumetric Clouds (`clouds.hlsl`), Physical Sky & Aerial Perspective
+  LUT (`sky_lut.hlsl`, `sky_aerial.hlsl`), Dynamic Rain / Wetness & Puddles (`lighting.hlsli`),
+  Separable Screen-Space Subsurface Scattering (`sss.hlsl`), Parallax Occlusion Mapping (`lighting.hlsli`),
+  Anisotropic GGX Specular (`lighting.hlsli`), Foliage Wind & Backlit Translucency (`foliage.hlsl`),
+  Physical Bokeh Depth of Field (`dof.hlsl`), Anamorphic Lens Flare + Chromatic Aberration + Film
+  Grain (`postfx.hlsl`), AMD FidelityFX CAS (`sharpen.hlsl`), Screen-Space Global Illumination
+  (`ssgi.hlsl`), and animated Voronoi GPU Water Caustics (`water.hlsl`).
+- **Realistic Procedural Mud & Micro-Relief**: replaced blocky procedural dirt with smooth multi-scale
+  clay mud splatters, wetness gradients, and micro-relief normals in `mesh.hlsl`.
+- **2D Camera, UI Placement & Editor Fixes**: fixed 2D orthographic camera jitter (disabled
+  perspective TAA jitter/SSR on ortho cameras), added `UiScreenComponent` + `.lui` drag-and-drop
+  onto the viewport, updated `docs/GUIDE.md` to Luau/Visual Scripting, and fixed the Windows Qt6
+  duplicate/ghost dock tab bar repaint bug in `EditorWindow`.
+
 ## 0.2.0 — Luau IDE, Web/Standalone Foundations, Enhanced Docking & Graph/UI Editor UX
 
 Major feature release bringing full static Luau IDE analysis, Phase 4 Web & standalone player

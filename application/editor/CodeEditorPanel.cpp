@@ -76,7 +76,7 @@ class LineNumberArea final : public QWidget {
 public:
     explicit LineNumberArea(CodeEdit* editor) : QWidget(editor), editor_(editor) {
         setCursor(Qt::PointingHandCursor);
-        setToolTip(QObject::tr("Click a line number to toggle a Luau breakpoint (F9)"));
+        setToolTip(QObject::tr("Click a line number to toggle a LuaLum breakpoint (F9)"));
     }
     [[nodiscard]] QSize sizeHint() const override { return {editor_->lineNumberAreaWidth(), 0}; }
 
@@ -527,7 +527,7 @@ bool CodeEdit::viewportEvent(QEvent* e) {
         }
         if (tips.isEmpty() && analyzer_ != nullptr) {
             if (auto ty = analyzer_->hoverType(path_.toStdString(), toPlainText().toStdString(), lineNo, colNo)) {
-                tips << QStringLiteral("Luau type: %1").arg(QString::fromStdString(*ty));
+                tips << QStringLiteral("LuaLum: %1").arg(QString::fromStdString(*ty));
             }
         }
         if (!tips.isEmpty()) {
@@ -831,19 +831,19 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
     layout->setSpacing(4);
     auto* bar = new QHBoxLayout;
     auto* save = new QPushButton(app::theme::icon(QStringLiteral("save")), tr("Save"));
-    save->setToolTip(tr("Save the open file (Ctrl+S); saving a Luau script reloads it automatically"));
+    save->setToolTip(tr("Save the open file (Ctrl+S); saving a LuaLum script reloads it automatically"));
     strictButton_ = new QPushButton(QStringLiteral("--!strict"));
     strictButton_->setCheckable(true);
-    strictButton_->setToolTip(tr("Toggle Luau strict type checking (--!strict) for this script"));
+    strictButton_->setToolTip(tr("Toggle LuaLum strict checking (--!strict) for this script"));
     strictButton_->setStyleSheet(QStringLiteral(
         "QPushButton { padding: 4px 8px; font-family: monospace; font-size: 9pt; }"
         "QPushButton:checked { background: #26416b; border-color: #4f8cff; color: #dbe9ff; }"));
     connect(strictButton_, &QPushButton::clicked, this, &CodeEditorPanel::toggleStrictMode);
-    diagBadge_ = new QLabel(tr("Luau OK"));
+    diagBadge_ = new QLabel(tr("LuaLum OK"));
     diagBadge_->setStyleSheet(QStringLiteral(
         "background: #182b20; border: 1px solid #2b5a3a; border-radius: 4px; "
         "padding: 2px 8px; color: #7be0a0; font-weight: 600; font-size: 8.5pt;"));
-    diagBadge_->setToolTip(tr("Live Luau type & syntax check status (press F8 to jump to next issue)"));
+    diagBadge_->setToolTip(tr("Live LuaLum syntax check status (press F8 to jump to next issue)"));
     diagBadge_->hide();
     collabBadge_ = new QLabel;
     collabBadge_->setObjectName(QStringLiteral("codeCollabBadge"));
@@ -851,7 +851,7 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
         "background: #1b2840; border: 1px solid #35588a; border-radius: 4px; "
         "padding: 2px 8px; color: #9bc1ff; font-weight: 600; font-size: 8.5pt;"));
     collabBadge_->hide();
-    status_ = new QLabel(tr("Open a Luau script (.luau / .lua) from the Content Browser or Scripts > New Luau Script. Click a line number to set a breakpoint."));
+    status_ = new QLabel(tr("Open a LuaLum script (.lualum / .lua) from the Content Browser or Scripts > New LuaLum Script. Click a line number to set a breakpoint."));
     status_->setProperty("muted", true);
     placement_ = new QPushButton;
     connect(placement_, &QPushButton::clicked, this, &CodeEditorPanel::placementToggled);
@@ -948,7 +948,7 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
     bottomTabs_->setDocumentMode(true);
     diagnostics_ = new QListWidget;
     diagnostics_->setObjectName(QStringLiteral("luaDiagnostics"));
-    diagnostics_->setToolTip(tr("Double-click a Luau error or warning to jump to its line"));
+    diagnostics_->setToolTip(tr("Double-click a LuaLum error or warning to jump to its line"));
     variables_ = new QTreeWidget;
     variables_->setObjectName(QStringLiteral("luaVariables"));
     variables_->setHeaderLabels({tr("Variable"), tr("Value"), tr("Type")});
@@ -1181,7 +1181,7 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
         if (!rel.isEmpty()) emit localCodeEdited(rel, edit->toPlainText(), true);
         if (isLuauScript(file)) {
             if (checkSyntax(edit)) {
-                status_->setText(tr("Saved %1 — Luau OK (auto-reloads in Play mode)").arg(QFileInfo(file).fileName()));
+                status_->setText(tr("Saved %1 — LuaLum OK (auto-reloads in Play mode)").arg(QFileInfo(file).fileName()));
             }
         } else {
             status_->setText(tr("Saved %1").arg(QFileInfo(file).fileName()));
@@ -1258,7 +1258,7 @@ bool CodeEditorPanel::checkSyntax(CodeEdit* edit) {
             "background: #351b1b; border: 1px solid #753030; border-radius: 4px; "
             "padding: 2px 8px; color: #f48787; font-weight: 600; font-size: 8.5pt;"));
         bottomTabs_->setCurrentWidget(diagnostics_);
-        status_->setText(tr("Luau: %1 error(s) in %2 (line %3)")
+        status_->setText(tr("LuaLum: %1 error(s) in %2 (line %3)")
                              .arg(errorCount_)
                              .arg(shortName)
                              .arg(diags.front().line));
@@ -1267,9 +1267,9 @@ bool CodeEditorPanel::checkSyntax(CodeEdit* edit) {
         diagBadge_->setStyleSheet(QStringLiteral(
             "background: #2f2616; border: 1px solid #6b5320; border-radius: 4px; "
             "padding: 2px 8px; color: #f6d365; font-weight: 600; font-size: 8.5pt;"));
-        status_->setText(tr("Luau: %1 warning(s) in %2").arg(warningCount_).arg(shortName));
+        status_->setText(tr("LuaLum: %1 warning(s) in %2").arg(warningCount_).arg(shortName));
     } else {
-        diagBadge_->setText(tr("Luau OK"));
+        diagBadge_->setText(tr("LuaLum OK"));
         diagBadge_->setStyleSheet(QStringLiteral(
             "background: #182b20; border: 1px solid #2b5a3a; border-radius: 4px; "
             "padding: 2px 8px; color: #7be0a0; font-weight: 600; font-size: 8.5pt;"));

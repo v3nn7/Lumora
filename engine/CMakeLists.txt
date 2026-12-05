@@ -17,6 +17,7 @@ configure_file(core/Version.hpp.in ${CMAKE_BINARY_DIR}/generated/core/Version.hp
 lumora_engine_module(core
     SOURCES
         core/Log.cpp
+        core/CrashHandler.cpp
         core/Uuid.cpp
         core/FileSystem.cpp
         core/JobSystem.cpp

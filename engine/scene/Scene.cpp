@@ -1,6 +1,7 @@
 #include "scene/Scene.hpp"
 
 #include "core/Assert.hpp"
+#include "core/JobSystem.hpp"
 #include "core/Log.hpp"
 
 #include <algorithm>
@@ -122,8 +123,24 @@ void Scene::rename(entt::entity entity, std::string name) {
 }
 
 void Scene::updateWorldTransforms() {
-    for (entt::entity root : roots_) {
-        updateWorldRecursive(root, glm::mat4(1.0f));
+    auto updateRoot = [this](entt::entity root) {
+        const glm::mat4 world = registry_.get<TransformComponent>(root).localMatrix();
+        registry_.get<WorldTransformComponent>(root).matrix = world;
+        for (entt::entity child : registry_.get<HierarchyComponent>(root).children) {
+            updateWorldRecursive(child, world);
+        }
+    };
+    const std::size_t n = roots_.size();
+    if (n >= 128) {
+        JobSystem::global().parallelFor(n, 32, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                updateRoot(roots_[i]);
+            }
+        });
+    } else {
+        for (entt::entity root : roots_) {
+            updateRoot(root);
+        }
     }
 }
 

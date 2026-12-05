@@ -1,4 +1,9 @@
+#include "core/CrashHandler.hpp"
 #include "scene/Scene.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <gtest/gtest.h>
@@ -188,4 +193,57 @@ TEST(Scene, CopyIntoKeepsEntitiesOrderAndOnlyTheListedComponents) {
     scene.copyInto<IdComponent, NameComponent, TransformComponent, WorldTransformComponent, HierarchyComponent,
                    MeshRendererComponent, LightComponent>(copy);
     EXPECT_FALSE(copy.registry().all_of<LightComponent>(b));
+}
+
+TEST(Scene, ParallelWorldTransformUpdateMatchesSequentialAndFastPath) {
+    Scene scene("ParallelTransforms");
+    std::vector<entt::entity> all;
+    all.reserve(512);
+    for (int i = 0; i < 256; ++i) {
+        const entt::entity root = scene.createEntity("R" + std::to_string(i));
+        auto& rt = scene.registry().get<TransformComponent>(root);
+        rt.position = {static_cast<float>(i), 2.0f, -static_cast<float>(i) * 0.5f};
+        rt.scale = {1.5f, 2.0f, 0.75f};
+        if ((i & 1) == 1) rt.rotationDeg = {15.0f, static_cast<float>(i % 90), -10.0f};
+        all.push_back(root);
+
+        const entt::entity child = scene.createEntity("C" + std::to_string(i), Uuid{}, root);
+        auto& ct = scene.registry().get<TransformComponent>(child);
+        ct.position = {0.5f, -1.0f, 3.0f};
+        ct.scale = {0.5f, 0.5f, 0.5f};
+        if ((i & 2) == 2) ct.rotationDeg = {0.0f, 45.0f, 0.0f};
+        all.push_back(child);
+    }
+
+    scene.updateWorldTransforms();
+
+    for (const entt::entity e : all) {
+        const glm::mat4& parallel = scene.registry().get<WorldTransformComponent>(e).matrix;
+        const glm::mat4 expected = scene.worldMatrix(e);
+        for (int col = 0; col < 4; ++col) {
+            for (int row = 0; row < 4; ++row) {
+                EXPECT_NEAR(parallel[col][row], expected[col][row], 1e-4f);
+            }
+        }
+    }
+}
+
+TEST(CrashHandler, WritesFormattedReportWithStackTrace) {
+    const auto dir = std::filesystem::temp_directory_path() / "lumora_crash_handler_test";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+
+    const auto report = CrashHandler::writeReport("unit-test-probe", dir);
+    ASSERT_FALSE(report.empty());
+    ASSERT_TRUE(std::filesystem::exists(report));
+
+    std::ifstream in(report);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    const std::string text = ss.str();
+    EXPECT_NE(text.find("Lumora Engine Crash Report"), std::string::npos);
+    EXPECT_NE(text.find("Reason: unit-test-probe"), std::string::npos);
+    EXPECT_NE(text.find("Stack frames ("), std::string::npos);
+
+    std::filesystem::remove_all(dir, ec);
 }

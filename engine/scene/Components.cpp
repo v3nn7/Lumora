@@ -10,9 +10,21 @@
 namespace lumora {
 
 glm::mat4 TransformComponent::localMatrix() const {
+    if (rotationDeg.x == 0.0f && rotationDeg.y == 0.0f && rotationDeg.z == 0.0f) {
+        glm::mat4 m(0.0f);
+        m[0][0] = scale.x;
+        m[1][1] = scale.y;
+        m[2][2] = scale.z;
+        m[3] = glm::vec4(position, 1.0f);
+        return m;
+    }
     const glm::vec3 r = glm::radians(rotationDeg);
-    const glm::mat4 rotation = glm::eulerAngleYXZ(r.y, r.x, r.z);
-    return glm::translate(glm::mat4(1.0f), position) * rotation * glm::scale(glm::mat4(1.0f), scale);
+    glm::mat4 m = glm::eulerAngleYXZ(r.y, r.x, r.z);
+    m[0] *= scale.x;
+    m[1] *= scale.y;
+    m[2] *= scale.z;
+    m[3] = glm::vec4(position, 1.0f);
+    return m;
 }
 
 glm::vec4 SpriteAnimatorComponent::frameUvRect(std::int32_t frameIndex) const noexcept {

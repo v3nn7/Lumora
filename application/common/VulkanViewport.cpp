@@ -25,6 +25,7 @@
 #include <QPlatformSurfaceEvent>
 #include <QScreen>
 #include <QTimer>
+#include <QTouchEvent>
 #include <QVulkanInstance>
 #include <QWheelEvent>
 
@@ -314,6 +315,41 @@ bool VulkanViewport::event(QEvent* e) {
                 releaseTarget();
             }
             break;
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+        case QEvent::TouchEnd:
+        case QEvent::TouchCancel: {
+            auto* te = static_cast<QTouchEvent*>(e);
+            te->accept();
+            if (e->type() == QEvent::TouchCancel) {
+                input_.clearTouches();
+                lastPinchDist_ = 0.0;
+                return true;
+            }
+            const auto& pts = te->points();
+            int activeCount = 0;
+            QPointF activePos[2];
+            for (const QEventPoint& pt : pts) {
+                const bool active = pt.state() != QEventPoint::Released;
+                const QPointF p = pt.position();
+                const QPointF d = p - pt.lastPosition();
+                input_.setTouch(pt.id(), {static_cast<float>(p.x()), static_cast<float>(p.y())},
+                                {static_cast<float>(d.x()), static_cast<float>(d.y())}, active);
+                if (active && activeCount < 2) activePos[activeCount++] = p;
+            }
+            if (activeCount == 2) {
+                const double dist = std::hypot(activePos[1].x() - activePos[0].x(), activePos[1].y() - activePos[0].y());
+                if (lastPinchDist_ > 1.0) {
+                    const float pinch = static_cast<float>((dist - lastPinchDist_) / 48.0);
+                    input_.addPinchDelta(pinch);
+                    input_.addScroll(pinch);
+                }
+                lastPinchDist_ = dist;
+            } else {
+                lastPinchDist_ = 0.0;
+            }
+            return true;
+        }
         default:
             break;
     }

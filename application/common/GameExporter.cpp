@@ -9,6 +9,7 @@
 #include <QCoreApplication>
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <fstream>
 #include <system_error>
@@ -46,6 +47,16 @@ Result<> copyTree(const fs::path& from, const fs::path& to, const std::function<
 
 bool isWindows(std::string_view platform) { return platform.starts_with("windows"); }
 bool isWeb(std::string_view platform) { return platform == "web" || platform == "web-wasm"; }
+bool isAndroid(std::string_view platform) { return platform == "android" || platform == "android-arm64"; }
+
+std::string sanitizeAndroidId(std::string_view name) {
+    std::string slug;
+    for (unsigned char c : name) {
+        if (std::isalnum(c)) slug.push_back(static_cast<char>(std::tolower(c)));
+    }
+    if (slug.empty() || std::isdigit(static_cast<unsigned char>(slug.front()))) slug = "game" + slug;
+    return "com.lumora." + slug;
+}
 
 fs::path ownInstallation() { return toPath(QCoreApplication::applicationDirPath()).parent_path(); }
 
@@ -151,25 +162,167 @@ Result<fs::path> exportWebGame(const GameExport& request, const fs::path& runtim
     return indexHtml;
 }
 
+Result<fs::path> exportAndroidGame(const GameExport& request, const fs::path& runtime) {
+    std::error_code ec;
+    if (fs::exists(request.output, ec) && !fs::is_empty(request.output, ec)) {
+        return makeError("{} is not empty: choose an empty or new folder", request.output.string());
+    }
+    if (fs::weakly_canonical(request.output, ec).string().starts_with(
+            fs::weakly_canonical(request.projectRoot, ec).string())) {
+        return makeError("export into a folder outside the project");
+    }
+    const fs::path appDir = request.output / "app";
+    const fs::path assetsGameDir = appDir / "src" / "main" / "assets" / "Game";
+    const fs::path jniArm64Dir = appDir / "src" / "main" / "jniLibs" / "arm64-v8a";
+    fs::create_directories(assetsGameDir, ec);
+    fs::create_directories(jniArm64Dir, ec);
+    if (ec) return makeError("cannot create {}: {}", request.output.string(), ec.message());
+
+    bool hasAndroidRuntime = false;
+    if (!runtime.empty() && fs::is_directory(runtime / "lib", ec)) {
+        for (auto it = fs::directory_iterator(runtime / "lib", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+            if (it->is_regular_file() && it->path().extension() == ".so") {
+                fs::copy_file(it->path(), jniArm64Dir / it->path().filename(), fs::copy_options::overwrite_existing, ec);
+                if (it->path().filename().string().find("Lumora") != std::string::npos) hasAndroidRuntime = true;
+            }
+        }
+    }
+    if (!hasAndroidRuntime && request.warnings != nullptr) {
+        request.warnings->push_back(
+            "Android Build Support (libLumora_arm64-v8a.so) is not installed; exported Android Gradle project and Game assets. "
+            "Build with `scripts/build-android.ps1` or install Android Build Support to bundle the native arm64-v8a library.");
+    }
+
+    if (request.packAndEncrypt) {
+        PakWriter pak;
+        for (auto it = fs::recursive_directory_iterator(request.projectRoot, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            const fs::path rel = fs::relative(it->path(), request.projectRoot, ec);
+            if (rel.empty()) continue;
+            const std::string first = rel.begin()->string();
+            if (first == "Saved" || first == ".git" || first == "Cooked") {
+                if (it->is_directory()) it.disable_recursion_pending();
+                continue;
+            }
+            if (!it->is_regular_file()) continue;
+            std::ifstream in(it->path(), std::ios::binary);
+            if (!in) return makeError("cannot read {} for Game.lpak", it->path().string());
+            const std::string raw((std::istreambuf_iterator<char>(in)), {});
+            const auto ext = rel.extension();
+            const bool isLua = (first == "Scripts") && (ext == ".lualum" || ext == ".luau" || ext == ".lua");
+            if (isLua) {
+                std::vector<std::uint8_t> bytecode;
+                std::string compileErr;
+                if (!LuaHost::compileBytecode(raw, rel.generic_string(), bytecode, compileErr, true)) {
+                    return makeError("cannot compile {}: {}", rel.generic_string(), compileErr);
+                }
+                pak.addFile(rel.generic_string(), bytecode, true);
+            } else {
+                const auto* bytes = reinterpret_cast<const std::uint8_t*>(raw.data());
+                pak.addFile(rel.generic_string(), std::span<const std::uint8_t>(bytes, raw.size()), false);
+            }
+        }
+        if (auto written = pak.write(assetsGameDir / "Game.lpak", request.encryptionPassphrase); !written) {
+            return std::unexpected(written.error());
+        }
+    } else {
+        auto copied = copyTree(request.projectRoot, assetsGameDir, [&](const fs::path& relative) {
+            const std::string first = relative.begin()->string();
+            if (first == "Saved" || first == ".git" || first == "Cooked") return true;
+            if (first != "Scripts") return false;
+            std::error_code e;
+            if (fs::is_directory(request.projectRoot / relative, e)) return false;
+            const auto ext = relative.extension();
+            return ext != ".lualum" && ext != ".luau" && ext != ".lua" && ext != ".lgraph";
+        });
+        if (!copied) return std::unexpected(copied.error());
+    }
+
+    const std::string pkgId = request.androidPackageId.empty() ? sanitizeAndroidId(request.name) : request.androidPackageId;
+    const std::string orientation = request.androidOrientation.empty() ? "sensorLandscape" : request.androidOrientation;
+    const std::string verName = request.androidVersionName.empty() ? "1.0.0" : request.androidVersionName;
+    const int verCode = std::max(request.androidVersionCode, 1);
+
+    {
+        std::ofstream out(request.output / "settings.gradle.kts", std::ios::binary);
+        out << "rootProject.name = \"" << request.name << "\"\ninclude(\":app\")\n";
+    }
+    {
+        std::ofstream out(request.output / "build.gradle.kts", std::ios::binary);
+        out << "plugins {\n"
+            << "    id(\"com.android.application\") version \"8.5.2\" apply false\n"
+            << "}\n";
+    }
+    const fs::path appGradle = appDir / "build.gradle.kts";
+    {
+        std::ofstream out(appGradle, std::ios::binary);
+        out << "plugins {\n"
+            << "    id(\"com.android.application\")\n"
+            << "}\n\n"
+            << "android {\n"
+            << "    namespace = \"" << pkgId << "\"\n"
+            << "    compileSdk = 34\n"
+            << "    defaultConfig {\n"
+            << "        applicationId = \"" << pkgId << "\"\n"
+            << "        minSdk = 26\n"
+            << "        targetSdk = 34\n"
+            << "        versionCode = " << verCode << "\n"
+            << "        versionName = \"" << verName << "\"\n"
+            << "        ndk { abiFilters += listOf(\"arm64-v8a\") }\n"
+            << "    }\n"
+            << "    packaging { jniLibs { useLegacyPackaging = true } }\n"
+            << "}\n";
+    }
+    {
+        std::ofstream out(appDir / "src" / "main" / "AndroidManifest.xml", std::ios::binary);
+        out << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+            << "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
+            << "    package=\"" << pkgId << "\">\n"
+            << "    <uses-feature android:name=\"android.hardware.vulkan.version\" android:version=\"0x401000\" android:required=\"true\" />\n"
+            << "    <uses-permission android:name=\"android.permission.INTERNET\" />\n"
+            << "    <application android:label=\"" << request.name << "\" android:hardwareAccelerated=\"true\" android:extractNativeLibs=\"true\">\n"
+            << "        <activity android:name=\"org.qtproject.qt.android.bindings.QtActivity\"\n"
+            << "            android:exported=\"true\"\n"
+            << "            android:screenOrientation=\"" << orientation << "\"\n"
+            << "            android:configChanges=\"orientation|screenSize|screenLayout|keyboardHidden\">\n"
+            << "            <intent-filter>\n"
+            << "                <action android:name=\"android.intent.action.MAIN\" />\n"
+            << "                <category android:name=\"android.intent.category.LAUNCHER\" />\n"
+            << "            </intent-filter>\n"
+            << "            <meta-data android:name=\"android.app.lib_name\" android:value=\"Lumora\" />\n"
+            << "            <meta-data android:name=\"android.app.arguments\" android:value=\"--project assets:/Game --play\" />\n"
+            << "        </activity>\n"
+            << "    </application>\n"
+            << "</manifest>\n";
+    }
+    log::info("Export", "exported '{}' for android-arm64 ({}) to {}", request.name, pkgId, request.output.string());
+    return appGradle;
+}
+
 } // namespace
 
 std::string hostPlatform() {
-#if defined(_WIN32)
+#if defined(__ANDROID__)
+    return "android-arm64";
+#elif defined(_WIN32)
     std::string os = "windows";
 #elif defined(__APPLE__)
     std::string os = "macos";
 #else
     std::string os = "linux";
 #endif
+#if !defined(__ANDROID__)
 #if defined(__aarch64__) || defined(_M_ARM64)
     return os + "-arm64";
 #else
     return os + "-x64";
 #endif
+#endif
 }
 
 fs::path playerExecutable(std::string_view platform) {
     if (isWeb(platform)) return fs::path("bin") / "lumora-player.wasm";
+    if (isAndroid(platform)) return fs::path("lib") / "libLumora_arm64-v8a.so";
     return fs::path("bin") / (isWindows(platform) ? "lumora-editor.exe" : "lumora-editor");
 }
 
@@ -177,15 +330,20 @@ std::vector<ExportTarget> exportTargets(const fs::path& editorRoot) {
     const fs::path root = editorRoot.empty() ? ownInstallation() : editorRoot;
     std::vector<ExportTarget> targets{{hostPlatform(), root}};
     bool hasWeb = false;
+    bool hasAndroid = isAndroid(hostPlatform());
     std::error_code ec;
     for (auto it = fs::directory_iterator(root / "platforms", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         const std::string platform = it->path().filename().string();
         if (platform == hostPlatform() || !fs::is_regular_file(it->path() / playerExecutable(platform), ec)) continue;
         if (isWeb(platform)) hasWeb = true;
+        if (isAndroid(platform)) hasAndroid = true;
         targets.push_back({platform, it->path()});
     }
     if (!hasWeb) {
         targets.push_back({"web-wasm", root / "platforms" / "web-wasm"});
+    }
+    if (!hasAndroid) {
+        targets.push_back({"android-arm64", root / "platforms" / "android-arm64"});
     }
     std::sort(targets.begin() + 1, targets.end(), [](const ExportTarget& a, const ExportTarget& b) { return a.platform < b.platform; });
     return targets;
@@ -202,6 +360,15 @@ Result<fs::path> exportGame(const GameExport& request) {
             }
         }
         return exportWebGame(request, runtime);
+    }
+    if (isAndroid(platform)) {
+        fs::path runtime = request.runtimeRoot;
+        if (runtime.empty()) {
+            for (const ExportTarget& t : exportTargets()) {
+                if (isAndroid(t.platform)) runtime = t.runtimeRoot;
+            }
+        }
+        return exportAndroidGame(request, runtime);
     }
     fs::path runtime = request.runtimeRoot;
     if (runtime.empty()) {

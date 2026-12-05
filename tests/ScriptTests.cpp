@@ -94,7 +94,7 @@ TEST(GameExport, ExportsForTheOtherPlatformWithItsBuildSupport) {
     std::filesystem::create_directories(editor / "platforms" / "macos-arm64");  // empty: not support
 
     const auto targets = app::exportTargets(editor);
-    ASSERT_EQ(targets.size(), 3u);
+    ASSERT_EQ(targets.size(), 4u);
     EXPECT_EQ(targets[0].platform, app::hostPlatform());
     const auto otherIt = std::find_if(targets.begin(), targets.end(),
                                       [&](const app::ExportTarget& t) { return t.platform == other; });
@@ -103,6 +103,9 @@ TEST(GameExport, ExportsForTheOtherPlatformWithItsBuildSupport) {
     const auto webIt = std::find_if(targets.begin(), targets.end(),
                                     [](const app::ExportTarget& t) { return t.platform == "web-wasm"; });
     EXPECT_NE(webIt, targets.end());
+    const auto androidIt = std::find_if(targets.begin(), targets.end(),
+                                        [](const app::ExportTarget& t) { return t.platform == "android-arm64"; });
+    EXPECT_NE(androidIt, targets.end());
 
     std::vector<std::string> warnings;
     const auto out = dir.path() / "Export";

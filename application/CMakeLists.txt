@@ -135,9 +135,14 @@ lumora_qt_module(shell
         main/Launch.cpp
     DEPS lumora_hub lumora_editor lumora_player)
 
-# Lumora: development build (Hub + editor in one process). lumora-editor: one installable editor
-# version. lumora-hub: the Hub, which installs editors and opens projects in them.
-foreach(app IN ITEMS Lumora lumora-editor lumora-hub)
+# Lumora: development build (Hub + editor in one process; on Android this is the unified APK).
+# lumora-editor: one installable editor version. lumora-hub: the Hub, which installs editors.
+if(ANDROID)
+    set(LUMORA_APP_TARGETS Lumora)
+else()
+    set(LUMORA_APP_TARGETS Lumora lumora-editor lumora-hub)
+endif()
+foreach(app IN LISTS LUMORA_APP_TARGETS)
     if(app STREQUAL "Lumora")
         set(entry main/main.cpp)
     elseif(app STREQUAL "lumora-editor")
@@ -154,6 +159,13 @@ foreach(app IN ITEMS Lumora lumora-editor lumora-hub)
     endif()
     if(WIN32)
         target_sources(${app} PRIVATE ${CMAKE_SOURCE_DIR}/packaging/windows/lumora.rc)
+    elseif(ANDROID)
+        set_target_properties(${app} PROPERTIES
+            QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_SOURCE_DIR}/packaging/android"
+            QT_ANDROID_MIN_SDK_VERSION 26
+            QT_ANDROID_TARGET_SDK_VERSION 34
+            QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+            QT_ANDROID_VERSION_CODE 1)
     endif()
     set_target_properties(${app} PROPERTIES WIN32_EXECUTABLE $<CONFIG:Release> INSTALL_RPATH "$ORIGIN/../lib")
 endforeach()
@@ -171,6 +183,7 @@ foreach(component editor hub)
     install(DIRECTORY ${LUMORA_SHADER_OUTPUT_DIR}/ DESTINATION bin/shaders COMPONENT ${component}
         FILES_MATCHING PATTERN "*.spv")
 endforeach()
+if(NOT ANDROID)
 install(TARGETS lumora-editor RUNTIME DESTINATION bin COMPONENT editor)
 foreach(component editor hub)
     install(FILES ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY.md
@@ -214,3 +227,4 @@ qt_deploy_runtime_dependencies(
         install(SCRIPT ${CMAKE_BINARY_DIR}/deploy/${app}.cmake COMPONENT ${component})
     endif()
 endforeach()
+endif()

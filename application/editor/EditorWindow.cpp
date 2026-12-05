@@ -1198,7 +1198,12 @@ void EditorWindow::buildMenus() {
             QSettings().setValue(QString::fromLatin1(key), on);
         });
     };
-    addRenderToggle(tr("Screen-Space Reflections (SSR)"), "viewport/ssr", &EditorViewportClient::screenSpaceReflections, true);
+#if defined(Q_OS_ANDROID)
+    constexpr bool kDefaultSsr = false;
+#else
+    constexpr bool kDefaultSsr = true;
+#endif
+    addRenderToggle(tr("Screen-Space Reflections (SSR)"), "viewport/ssr", &EditorViewportClient::screenSpaceReflections, kDefaultSsr);
     addRenderToggle(tr("GPU Occlusion Culling (Hi-Z)"), "viewport/gpuOcclusionCulling",
                     &EditorViewportClient::gpuOcclusionCulling, false);
     addRenderToggle(tr("SDF Global Illumination"), "viewport/sdfGi", &EditorViewportClient::sdfGlobalIllumination, false);
@@ -1240,6 +1245,7 @@ void EditorWindow::buildMenus() {
     layouts->addAction(tr("Default"), this, [this] { applyLayoutPreset(LayoutPreset::Default); });
     layouts->addAction(tr("LuaLum Scripting"), this, [this] { applyLayoutPreset(LayoutPreset::Scripting); });
     layouts->addAction(tr("Level Design"), this, [this] { applyLayoutPreset(LayoutPreset::LevelDesign); });
+    layouts->addAction(tr("Mobile / Touch"), this, [this] { applyLayoutPreset(LayoutPreset::Mobile); });
     layouts->addSeparator();
     layouts->addAction(resetLayout_);
 
@@ -1528,6 +1534,18 @@ void EditorWindow::applyLayoutPreset(LayoutPreset preset) {
             if (contentDock_) contentDock_->raise();
             if (hierarchyDock_ && inspectorDock_) resizeDocks({hierarchyDock_, inspectorDock_}, {240, 340}, Qt::Horizontal);
             if (contentDock_) resizeDocks({contentDock_}, {190}, Qt::Vertical);
+            break;
+        case LayoutPreset::Mobile:
+            // Maximize viewport area on phones/tablets: keep Inspector & Hierarchy tabbed on one side, hide bottom docks.
+            showScene();
+            if (contentDock_) contentDock_->hide();
+            if (consoleDock_) consoleDock_->hide();
+            if (codeDock_) codeDock_->hide();
+            if (inspectorDock_ && hierarchyDock_) {
+                tabifyDockWidget(inspectorDock_, hierarchyDock_);
+                inspectorDock_->raise();
+                resizeDocks({inspectorDock_}, {260}, Qt::Horizontal);
+            }
             break;
     }
     saveLayout();
@@ -3183,7 +3201,11 @@ void EditorWindow::exportGameDialog() {
     // Platform and folder.
     const std::vector<app::ExportTarget> targets = app::exportTargets();
     auto title = [](const std::string& platform) {
-        return platform.starts_with("windows") ? tr("Windows") : platform.starts_with("linux") ? tr("Linux") : QString::fromStdString(platform);
+        if (platform.starts_with("windows")) return tr("Windows");
+        if (platform.starts_with("linux")) return tr("Linux");
+        if (platform.starts_with("android")) return tr("Android (APK / Gradle)");
+        if (platform.starts_with("web")) return tr("Web (WebGPU / Wasm)");
+        return QString::fromStdString(platform);
     };
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Export Game"));

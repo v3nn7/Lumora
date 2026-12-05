@@ -383,7 +383,7 @@ void InspectorPanel::buildEntity() {
             actions->setContentsMargins(0, 2, 0, 0);
             actions->setSpacing(6);
             auto* choose = new QPushButton(app::theme::icon(QStringLiteral("open")), tr("Choose Script…"));
-            choose->setToolTip(tr("Choose a Luau (.luau/.lua) or Visual Script (.lgraph) file"));
+            choose->setToolTip(tr("Choose a LuaLum (.lualum/.lua) or Visual Script (.lgraph) file"));
             auto* open = new QPushButton(app::theme::icon(QStringLiteral("code")), tr("Edit Script"));
             open->setObjectName(QStringLiteral("editScript"));
             auto updateOpen = [this, id, open] {
@@ -391,7 +391,7 @@ void InspectorPanel::buildEntity() {
                 const entt::entity ent = s ? s->findByUuid(id) : entt::entity{entt::null};
                 const auto* sc = ent != entt::null ? s->registry().try_get<ScriptComponent>(ent) : nullptr;
                 const bool valid = sc != nullptr &&
-                                   (sc->behaviour.ends_with(".luau") || sc->behaviour.ends_with(".lua") || sc->behaviour.ends_with(".lgraph"));
+                                   (sc->behaviour.ends_with(".lualum") || sc->behaviour.ends_with(".luau") || sc->behaviour.ends_with(".lua") || sc->behaviour.ends_with(".lgraph"));
                 open->setEnabled(valid && !projectRoot_.isEmpty());
             };
             updateOpen();

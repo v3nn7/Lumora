@@ -114,7 +114,7 @@ namespace {
 
 bool isScriptFile(const QString& file) {
     const QString suffix = QFileInfo(file).suffix().toLower();
-    return suffix == QLatin1String("luau") || suffix == QLatin1String("lua") || suffix == QLatin1String("lgraph");
+    return suffix == QLatin1String("lualum") || suffix == QLatin1String("luau") || suffix == QLatin1String("lua") || suffix == QLatin1String("lgraph");
 }
 
 bool isSpriteImageFile(const QString& file) {
@@ -688,7 +688,7 @@ void EditorWindow::buildActions() {
     vsync_->setCheckable(true);
     vsync_->setChecked(app_.options().vsync.value_or(true));
     resetLayout_ = make(tr("Reset Layout"), QString());
-    newLuaScript_ = make(tr("New Luau Script…"), QStringLiteral("code"));
+    newLuaScript_ = make(tr("New LuaLum Script…"), QStringLiteral("code"));
     newVisualScript_ = make(tr("New Visual Script…"), QStringLiteral("hierarchy"));
     openScripts_ = make(tr("Open Scripts Folder"), QStringLiteral("folder"));
     connect(newLuaScript_, &QAction::triggered, this, &EditorWindow::newLuaScript);
@@ -874,7 +874,7 @@ void EditorWindow::buildDocks() {
                          const QString scriptsDir = app::toQString(project_.rootDir() / "Scripts");
                          const QString startDir = QFileInfo::exists(scriptsDir) ? scriptsDir : app::toQString(project_.rootDir());
                          const QString file = QFileDialog::getOpenFileName(
-                             parent, tr("Choose Script"), startDir, tr("Scripts (*.luau *.lua *.lgraph)"));
+                             parent, tr("Choose Script"), startDir, tr("Scripts (*.lualum *.luau *.lua *.lgraph)"));
                          if (file.isEmpty()) return std::nullopt;
                          std::string relative = project_.relativePath(std::filesystem::absolute(app::toPath(file)));
                          std::ranges::replace(relative, '\\', '/');
@@ -1209,7 +1209,7 @@ void EditorWindow::buildMenus() {
     view->addSeparator();
     QMenu* layouts = view->addMenu(tr("Workspace Layout"));
     layouts->addAction(tr("Default"), this, [this] { applyLayoutPreset(LayoutPreset::Default); });
-    layouts->addAction(tr("Luau Scripting"), this, [this] { applyLayoutPreset(LayoutPreset::Scripting); });
+    layouts->addAction(tr("LuaLum Scripting"), this, [this] { applyLayoutPreset(LayoutPreset::Scripting); });
     layouts->addAction(tr("Level Design"), this, [this] { applyLayoutPreset(LayoutPreset::LevelDesign); });
     layouts->addSeparator();
     layouts->addAction(resetLayout_);
@@ -1618,9 +1618,9 @@ void EditorWindow::importModels(const QStringList& files, const QString& targetD
             addModelToScene(app::toQString(*imported));
             continue;
         }
-        // Luau and visual scripts belong in Scripts/ by default.
+        // LuaLum and visual scripts belong in Scripts/ by default.
         const std::string ext = source.extension().string();
-        const bool script = ext == ".luau" || ext == ".lua" || ext == ".lgraph";
+        const bool script = ext == ".lualum" || ext == ".luau" || ext == ".lua" || ext == ".lgraph";
         const bool inScripts = targetInProject && project_.relativePath(target).starts_with("Scripts");
         auto copied = importFile(source, script && !inScripts ? project_.rootDir() / "Scripts" : destination("Textures"));
         if (!copied) {
@@ -1934,7 +1934,8 @@ int EditorWindow::reloadChangedIn(const QString& dir) {
         const std::filesystem::path file = app::toPath(path);
         const QString suffix = f.suffix().toLower();
         // Skip locking the render thread for non-GPU text/scene/script files.
-        const bool gpuAsset = suffix != QLatin1String("lscene") && suffix != QLatin1String("luau") &&
+        const bool gpuAsset = suffix != QLatin1String("lscene") && suffix != QLatin1String("lualum") &&
+                              suffix != QLatin1String("luau") &&
                               suffix != QLatin1String("lua") && suffix != QLatin1String("json") &&
                               suffix != QLatin1String("lumora") && suffix != QLatin1String("lgraph") &&
                               suffix != QLatin1String("lui") && suffix != QLatin1String("ltimeline") &&
@@ -2055,7 +2056,7 @@ bool EditorWindow::attachScript(Uuid id, const QString& scriptPath) {
     const entt::entity target = scene != nullptr ? scene->findByUuid(id) : entt::entity{entt::null};
     if (target == entt::null) return false;
     if (!isScriptFile(scriptPath)) {
-        statusBar()->showMessage(tr("%1 is not a Luau (.luau/.lua) or Visual Script (.lgraph) file").arg(QFileInfo(scriptPath).fileName()), 6000);
+        statusBar()->showMessage(tr("%1 is not a LuaLum (.lualum/.lua) or Visual Script (.lgraph) file").arg(QFileInfo(scriptPath).fileName()), 6000);
         return false;
     }
     const std::filesystem::path absolute = std::filesystem::absolute(app::toPath(scriptPath));
@@ -3089,7 +3090,7 @@ void EditorWindow::updateMcpUi() {
 
 void EditorWindow::newLuaScript() {
     bool accepted = false;
-    const QString name = QInputDialog::getText(this, tr("New Luau Script"), tr("Script name:"),
+    const QString name = QInputDialog::getText(this, tr("New LuaLum Script"), tr("Script name:"),
                                                QLineEdit::Normal, QStringLiteral("Player"), &accepted)
                              .trimmed();
     if (!accepted || name.isEmpty()) return;
@@ -3100,7 +3101,7 @@ void EditorWindow::newLuaScript() {
     const QString file = content_->createLuaScript(name);
     if (file.isEmpty()) {
         content_->navigate(previous);
-        QMessageBox::warning(this, tr("New Luau Script"), tr("Could not create %1 (does it exist already?).").arg(name));
+        QMessageBox::warning(this, tr("New LuaLum Script"), tr("Could not create %1 (does it exist already?).").arg(name));
         return;
     }
     log::info("Script", "created {}", file.toStdString());

@@ -56,12 +56,12 @@ bool isPrefab(const QFileInfo& info) { return hasSuffix(info, {"lprefab"}); }
 bool isHdr(const QFileInfo& info) { return hasSuffix(info, {"hdr", "exr"}); }
 bool isMaterial(const QFileInfo& info) { return hasSuffix(info, {"lmat", "lmgraph"}); }
 bool isCode(const QFileInfo& info) {
-    return hasSuffix(info, {"luau", "lua", "txt", "md", "json", "lumora", "lscene", "lprefab", "lanim"});
+    return hasSuffix(info, {"lualum", "luau", "lua", "txt", "md", "json", "lumora", "lscene", "lprefab", "lanim"});
 }
 /// Files the browser can bring into the project.
 bool isImportable(const QFileInfo& info) {
     return isModel(info) || isPrefab(info) || isHdr(info) || isMaterial(info) ||
-           hasSuffix(info, {"png", "jpg", "jpeg", "tga", "bmp", "webp", "ktx2", "wav", "flac", "mp3", "luau", "lua", "lgraph", "lanim"});
+           hasSuffix(info, {"png", "jpg", "jpeg", "tga", "bmp", "webp", "ktx2", "wav", "flac", "mp3", "lualum", "luau", "lua", "lgraph", "lanim"});
 }
 
 class AssetIconProvider final : public QFileIconProvider {
@@ -73,7 +73,7 @@ public:
         if (isPrefab(info)) return app::theme::icon(QStringLiteral("entity"));
         if (isHdr(info)) return app::theme::icon(QStringLiteral("sun"));
         if (isMaterial(info)) return app::theme::icon(QStringLiteral("sphere"));
-        if (hasSuffix(info, {"luau", "lua"})) return app::theme::icon(QStringLiteral("code"));
+        if (hasSuffix(info, {"lualum", "luau", "lua"})) return app::theme::icon(QStringLiteral("code"));
         if (hasSuffix(info, {"lgraph"})) return app::theme::icon(QStringLiteral("hierarchy"));
         if (hasSuffix(info, {"lanim"})) return app::theme::icon(QStringLiteral("animation"));
         return app::theme::icon(QStringLiteral("file"));
@@ -368,7 +368,7 @@ void ContentBrowserPanel::populateNewMenu(QMenu& menu) {
     menu.addAction(app::theme::icon(QStringLiteral("ui")), tr("UI Document…"), this, &ContentBrowserPanel::newUiDocument);
     menu.addAction(app::theme::icon(QStringLiteral("animation")), tr("Timeline…"), this, &ContentBrowserPanel::newTimeline);
     menu.addAction(app::theme::icon(QStringLiteral("hierarchy")), tr("Visual Script…"), this, &ContentBrowserPanel::newVisualScript);
-    menu.addAction(app::theme::icon(QStringLiteral("code")), tr("Luau Script…"), this, &ContentBrowserPanel::newLuaScript);
+    menu.addAction(app::theme::icon(QStringLiteral("code")), tr("LuaLum Script…"), this, &ContentBrowserPanel::newLuaScript);
     menu.addAction(app::theme::icon(QStringLiteral("animation")), tr("Animator Controller…"), this,
                    &ContentBrowserPanel::newAnimatorController);
     menu.addAction(app::theme::icon(QStringLiteral("entity")), tr("Prefab from Selection"), this,
@@ -503,11 +503,11 @@ QString ContentBrowserPanel::createVisualScript(QString name) {
 }
 
 void ContentBrowserPanel::newLuaScript() {
-    const QString name = askFileName(this, tr("New Luau Script"), tr("Script name"), tr("Player"), QStringLiteral(".luau"));
+    const QString name = askFileName(this, tr("New LuaLum Script"), tr("Script name"), tr("Player"), QStringLiteral(".lualum"));
     if (name.isEmpty()) return;
     const QString path = createLuaScript(name);
     if (path.isEmpty()) {
-        QMessageBox::warning(this, tr("New Luau Script"), tr("Could not create %1 (does it exist already?).").arg(name));
+        QMessageBox::warning(this, tr("New LuaLum Script"), tr("Could not create %1 (does it exist already?).").arg(name));
         return;
     }
     emit openCodeRequested(path);

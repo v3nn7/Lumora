@@ -679,3 +679,25 @@ TEST_F(CollabTest, MaterialAndUiSavesSyncAcrossPeers) {
     ASSERT_TRUE(peerUi.open(QIODevice::ReadOnly));
     EXPECT_EQ(QString::fromUtf8(peerUi.readAll()), uiJson);
 }
+
+TEST_F(CollabTest, ReadPausePreservesFramesDuringEditorHandoff) {
+    Member a(memberRoot("a"));
+    Member b(memberRoot("b"));
+    ASSERT_TRUE(a.join(server_.port(), QStringLiteral("Ada")));
+    ASSERT_TRUE(b.join(server_.port(), QStringLiteral("Bob")));
+
+    QStringList received;
+    QObject::connect(&b.client, &CollabClient::chatReceived, [&](int, const QString& text) { received << text; });
+
+    // Pause incoming dispatch on Bob (simulating the handoff from QProgressDialog to EditorWindow).
+    b.client.setReadPaused(true);
+    for (int i = 0; i < 40; ++i) a.client.sendChat(QStringLiteral("msg-%1").arg(i));
+    pump(150);
+    EXPECT_TRUE(received.isEmpty()) << "no frames should dispatch while paused";
+
+    // Resume after attachSession(): every buffered message arrives in order without loss.
+    b.client.setReadPaused(false);
+    ASSERT_TRUE(waitUntil([&] { return received.size() == 40; }, 5000));
+    EXPECT_EQ(received.front(), QStringLiteral("msg-0"));
+    EXPECT_EQ(received.back(), QStringLiteral("msg-39"));
+}

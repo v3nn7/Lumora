@@ -67,11 +67,13 @@ public:
     void setJsonLimit(std::uint32_t bytes) noexcept { jsonLimit_ = bytes; }
     void append(const QByteArray& bytes);
     [[nodiscard]] std::optional<Frame> next();
+    [[nodiscard]] bool hasBufferedBytes() const noexcept { return offset_ < buffer_.size(); }
     [[nodiscard]] bool failed() const noexcept { return !error_.isEmpty(); }
     [[nodiscard]] const QString& error() const noexcept { return error_; }
 
 private:
     QByteArray buffer_;
+    qsizetype offset_ = 0;
     QString error_;
     std::uint32_t jsonLimit_ = kMaxJsonFrame;
 };

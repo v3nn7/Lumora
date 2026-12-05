@@ -98,21 +98,36 @@ std::optional<json> openDatagram(const QByteArray& datagram, const QByteArray& k
 }
 
 void FrameReader::append(const QByteArray& bytes) {
-    if (!failed()) buffer_.append(bytes);
+    if (failed() || bytes.isEmpty()) return;
+    if (offset_ > 0 && offset_ == buffer_.size()) {
+        buffer_.clear();
+        offset_ = 0;
+    }
+    buffer_.append(bytes);
 }
 
 std::optional<Frame> FrameReader::next() {
-    if (failed() || buffer_.size() < 5) return std::nullopt;
-    const quint32 length = qFromBigEndian<quint32>(buffer_.constData());
-    const auto kind = static_cast<FrameKind>(static_cast<std::uint8_t>(buffer_[4]));
+    const qsizetype avail = buffer_.size() - offset_;
+    if (failed() || avail < 5) return std::nullopt;
+    const char* head = buffer_.constData() + offset_;
+    const quint32 length = qFromBigEndian<quint32>(head);
+    const auto kind = static_cast<FrameKind>(static_cast<std::uint8_t>(head[4]));
     const std::uint32_t limit = kind == FrameKind::AssetChunk ? kChunkSize + 1024 : jsonLimit_;
     if (length == 0 || length > limit) {
         error_ = QStringLiteral("frame of %1 bytes exceeds the limit").arg(length);
         return std::nullopt;
     }
-    if (buffer_.size() < static_cast<qsizetype>(4 + length)) return std::nullopt;
-    const QByteArray payload = buffer_.mid(5, static_cast<qsizetype>(length) - 1);
-    buffer_.remove(0, static_cast<qsizetype>(4 + length));
+    const qsizetype frameSize = static_cast<qsizetype>(4 + length);
+    if (avail < frameSize) return std::nullopt;
+    const QByteArray payload(head + 5, static_cast<qsizetype>(length) - 1);
+    offset_ += frameSize;
+    if (offset_ == buffer_.size()) {
+        buffer_.clear();
+        offset_ = 0;
+    } else if (offset_ >= (256 << 10)) {
+        buffer_.remove(0, offset_);
+        offset_ = 0;
+    }
 
     Frame frame;
     frame.kind = kind;

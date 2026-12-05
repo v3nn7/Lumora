@@ -68,6 +68,25 @@ void CollabClient::setProjectRoot(const QString& root) {
         sender_ = std::make_unique<AssetSender>(*socket_, root_);
         receiver_ = std::make_unique<AssetReceiver>(root_);
     }
+    if (!root_.isEmpty() && state_ == State::Joined && !pendingWelcomeScripts_.isEmpty()) {
+        const QStringList scripts = std::move(pendingWelcomeScripts_);
+        pendingWelcomeScripts_.clear();
+        for (const QString& rel : scripts) {
+            if (isSafeAssetPath(rel) && !QFileInfo::exists(QDir(root_).filePath(rel))) {
+                requestAsset(rel);
+            }
+        }
+    }
+}
+
+void CollabClient::setReadPaused(bool paused) {
+    readPaused_ = paused;
+    if (!readPaused_ && socket_ && (reader_.hasBufferedBytes() || socket_->bytesAvailable() > 0)) {
+        if (!drainScheduled_) {
+            drainScheduled_ = true;
+            QTimer::singleShot(0, this, &CollabClient::drainIncoming);
+        }
+    }
 }
 
 void CollabClient::connectTo(const Address& address, const QString& name, const QString& password) {
@@ -170,6 +189,9 @@ void CollabClient::finish(const QString& reason) {
     state_ = State::Disconnected;
     id_ = 0;
     participants_.clear();
+    pendingWelcomeScripts_.clear();
+    readPaused_ = false;
+    drainScheduled_ = false;
     latency_.reset();
     udpReported_ = false;
     if (was == State::Joined) {
@@ -256,9 +278,30 @@ void CollabClient::requestResync() { send({{"t", "resync"}}); }
 void CollabClient::onReadable() {
     if (!socket_) return;
     reader_.append(socket_->readAll());
-    while (auto frame = reader_.next()) {
+    if (readPaused_) return;
+    drainIncoming();
+}
+
+void CollabClient::drainIncoming() {
+    drainScheduled_ = false;
+    if (!socket_ || readPaused_) return;
+    QElapsedTimer budget;
+    budget.start();
+    int processed = 0;
+    while (!readPaused_) {
+        auto frame = reader_.next();
+        if (!frame) break;
         handle(*frame);
         if (!socket_) return;  // the session ended inside the handler
+        ++processed;
+        // Yield back to the Qt/OS event loop during heavy asset bursts so the editor stays responsive.
+        if (processed >= 24 && budget.elapsed() >= 8) {
+            if (reader_.hasBufferedBytes() || socket_->bytesAvailable() > 0) {
+                drainScheduled_ = true;
+                QTimer::singleShot(1, this, &CollabClient::drainIncoming);
+            }
+            return;
+        }
     }
     if (reader_.failed()) finish(tr("Protocol error: %1").arg(reader_.error()));
 }
@@ -389,12 +432,15 @@ void CollabClient::onWelcome(const json& m) {
             if (!file.isEmpty()) emit codeEditReceived(0, file, content, false);
         }
     }
-    if (const auto scripts = m.find("scripts"); scripts != m.end() && scripts->is_array() && !root_.isEmpty()) {
+    if (const auto scripts = m.find("scripts"); scripts != m.end() && scripts->is_array()) {
         for (const json& entry : *scripts) {
             if (!entry.is_string()) continue;
             const QString rel = QString::fromStdString(entry.get<std::string>());
-            if (isSafeAssetPath(rel) && !QFileInfo::exists(QDir(root_).filePath(rel))) {
-                requestAsset(rel);
+            if (!isSafeAssetPath(rel)) continue;
+            if (!root_.isEmpty()) {
+                if (!QFileInfo::exists(QDir(root_).filePath(rel))) requestAsset(rel);
+            } else {
+                pendingWelcomeScripts_.push_back(rel);
             }
         }
     }

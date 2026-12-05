@@ -34,6 +34,12 @@ class RestirPass;
 class SdfGiPass;
 struct FrameResources;
 
+enum class Tonemapper : std::uint8_t {
+    Aces = 0,
+    AgX = 1,
+    Neutral = 2,
+};
+
 struct RenderSettings {
     bool showGrid = false;
     bool grid2D = false;  // true: XY plane grid (2D mode), false: XZ ground grid (3D mode)
@@ -111,6 +117,8 @@ struct RenderSettings {
     bool sdfGlobalIllumination = false;
     /// Spatio-temporal ReSTIR direct lighting compute pass for point and spot lights.
     bool restirDirectLighting = false;
+    /// Tone mapping curve: ACES (default), AgX (filmic, natural highlight desaturation), or Khronos PBR Neutral.
+    Tonemapper tonemapper = Tonemapper::Aces;
 };
 
 struct SceneDrawStats {
@@ -366,6 +374,23 @@ private:
         std::uint64_t lastFrame = 0;
     };
     std::unordered_map<std::uint64_t, LandscapeEntry> landscape_;
+    /// Cached joint-entity arrays for skinned meshes so we don't walk the model subtree every frame.
+    struct SkinJointCacheEntry {
+        const void* modelPtr = nullptr;
+        int skinIndex = -1;
+        std::vector<entt::entity> joints;
+        std::uint64_t lastFrame = 0;
+    };
+    std::unordered_map<std::uint64_t, SkinJointCacheEntry> skinJointCache_;
+    /// Cached decoded tile arrays for TilemapComponent so we don't re-parse strings every frame.
+    struct TilemapCacheEntry {
+        std::uint64_t hash = 0;
+        std::int32_t width = 0;
+        std::int32_t height = 0;
+        std::vector<std::int32_t> tiles;
+        std::uint64_t lastFrame = 0;
+    };
+    std::unordered_map<std::uint64_t, TilemapCacheEntry> tilemapCache_;
     std::uint64_t frameCounter_ = 0;
     /// Baked light probe volumes on the GPU, by absolute file path.
     struct ProbeVolumeGpu {

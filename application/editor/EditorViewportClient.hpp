@@ -61,6 +61,7 @@ public:
     bool gpuOcclusionCulling = false;
     bool sdfGlobalIllumination = false;
     bool restirDirectLighting = false;
+    render::Tonemapper tonemapper = render::Tonemapper::Aces;
     glm::vec2 viewportPixels{0.0f};     // the viewport's size in target pixels (set by the window)
     float pixelRatio = 1.0f;            // target pixels per window pixel
     AssetLibrary* assets = nullptr;  // project asset library (meshes for rendering and picking)

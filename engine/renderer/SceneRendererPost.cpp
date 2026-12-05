@@ -73,6 +73,8 @@ void SceneRenderer::addSprites2D(SceneFrame& f) {
     };
 
     std::vector<SpriteQuad> quads;
+    const Frustum frustum = Frustum::fromViewProjection(f.fc.viewProjection);
+    const bool cull2D = settings.frustumCulling;
     const glm::vec2 camXY(f.camera.position.x, f.camera.position.y);
     const float timeSec = static_cast<float>(f.timeSeconds);
 
@@ -90,6 +92,11 @@ void SceneRenderer::addSprites2D(SceneFrame& f) {
         const std::uint32_t qFlags = makeFlags(sp.receiveLight2D, sp.normalStrength);
 
         auto emitQuad = [&](const glm::mat4& m) {
+            if (cull2D) {
+                const glm::vec3 center(m[3]);
+                const glm::vec3 ext = glm::abs(glm::vec3(m[0])) * hw + glm::abs(glm::vec3(m[1])) * hh + glm::vec3(0.05f);
+                if (!frustum.intersectsAabb(center, ext)) return;
+            }
             const glm::vec3 p00 = glm::vec3(m * glm::vec4(-hw, -hh, 0.0f, 1.0f));
             const glm::vec3 p10 = glm::vec3(m * glm::vec4(hw, -hh, 0.0f, 1.0f));
             const glm::vec3 p11 = glm::vec3(m * glm::vec4(hw, hh, 0.0f, 1.0f));
@@ -136,22 +143,68 @@ void SceneRenderer::addSprites2D(SceneFrame& f) {
         }
     }
 
-    // 2. TilemapComponent grids
+    // 2. TilemapComponent grids (cached decoded tiles + frustum/ortho visible-window culling)
     const std::uint32_t tileFlags = makeFlags(true, 1.0f);
+    std::erase_if(tilemapCache_, [&](const auto& item) { return item.second.lastFrame + 300 < frameCounter_; });
     for (auto [e, tm, wt] : reg.view<TilemapComponent, WorldTransformComponent>().each()) {
         if (tm.width <= 0 || tm.height <= 0) continue;
-        const auto tiles = tm.decodeTiles();
+        const float cell = std::max(tm.cellSize, 0.05f);
+        const glm::mat4& m = wt.matrix;
+        if (cull2D) {
+            const float halfW = static_cast<float>(tm.width) * cell * 0.5f;
+            const float halfH = static_cast<float>(tm.height) * cell * 0.5f;
+            const glm::vec3 center = glm::vec3(m * glm::vec4(halfW, halfH, 0.0f, 1.0f));
+            const glm::vec3 ext = glm::abs(glm::vec3(m[0])) * halfW + glm::abs(glm::vec3(m[1])) * halfH + glm::vec3(0.05f);
+            if (!frustum.intersectsAabb(center, ext)) continue;
+        }
+
+        // Cache decoded tile IDs keyed by (scene, entity) + FNV-1a hash of tm.tilesCsv string.
+        std::uint64_t dataHash = 1469598103934665603ull;
+        for (unsigned char ch : tm.tilesCsv) dataHash = (dataHash ^ ch) * 1099511628211ull;
+        const std::uint64_t tmKey = (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&f.scene)) * 0x9E3779B97F4A7C15ull) ^
+                                    static_cast<std::uint64_t>(entt::to_integral(e));
+        auto& tmCache = tilemapCache_[tmKey];
+        if (tmCache.hash != dataHash || tmCache.width != tm.width || tmCache.height != tm.height || tmCache.tiles.empty()) {
+            tmCache.hash = dataHash;
+            tmCache.width = tm.width;
+            tmCache.height = tm.height;
+            tmCache.tiles = tm.decodeTiles();
+        }
+        tmCache.lastFrame = frameCounter_;
+        const auto& tiles = tmCache.tiles;
+
         const std::uint32_t tex = resolveTex(tm.tilesetTexture);
         const std::int32_t cols = std::max(tm.tileColumns, 1);
         const std::int32_t rows = std::max(tm.tileRows, 1);
         const float du = 1.0f / static_cast<float>(cols);
         const float dv = 1.0f / static_cast<float>(rows);
-        const float cell = std::max(tm.cellSize, 0.05f);
-        const glm::mat4& m = wt.matrix;
         const glm::vec4 baseCol(toLinear(tm.tint), 1.0f);
 
-        for (std::int32_t y = 0; y < tm.height; ++y) {
-            for (std::int32_t x = 0; x < tm.width; ++x) {
+        std::int32_t minX = 0, maxX = tm.width - 1;
+        std::int32_t minY = 0, maxY = tm.height - 1;
+        // When orthographic and axis-aligned, restrict the loop directly to the visible tile window.
+        if (cull2D && f.camera.orthographic && std::abs(m[0][1]) < 1e-4f && std::abs(m[1][0]) < 1e-4f &&
+            std::abs(m[0][0]) > 1e-4f && std::abs(m[1][1]) > 1e-4f) {
+            const float viewHalfH = f.camera.orthoSize * 1.05f;
+            const float viewHalfW = viewHalfH * std::max(f.camera.aspect, 0.1f);
+            const float worldMinX = f.camera.position.x - viewHalfW;
+            const float worldMaxX = f.camera.position.x + viewHalfW;
+            const float worldMinY = f.camera.position.y - viewHalfH;
+            const float worldMaxY = f.camera.position.y + viewHalfH;
+            const float invScaleX = 1.0f / (m[0][0] * cell);
+            const float invScaleY = 1.0f / (m[1][1] * cell);
+            const float lx0 = (worldMinX - m[3][0]) * invScaleX;
+            const float lx1 = (worldMaxX - m[3][0]) * invScaleX;
+            const float ly0 = (worldMinY - m[3][1]) * invScaleY;
+            const float ly1 = (worldMaxY - m[3][1]) * invScaleY;
+            minX = std::clamp(static_cast<std::int32_t>(std::floor(std::min(lx0, lx1))) - 1, 0, tm.width - 1);
+            maxX = std::clamp(static_cast<std::int32_t>(std::ceil(std::max(lx0, lx1))) + 1, 0, tm.width - 1);
+            minY = std::clamp(static_cast<std::int32_t>(std::floor(std::min(ly0, ly1))) - 1, 0, tm.height - 1);
+            maxY = std::clamp(static_cast<std::int32_t>(std::ceil(std::max(ly0, ly1))) + 1, 0, tm.height - 1);
+        }
+
+        for (std::int32_t y = minY; y <= maxY; ++y) {
+            for (std::int32_t x = minX; x <= maxX; ++x) {
                 const std::int32_t id = tiles[static_cast<std::size_t>(y) * static_cast<std::size_t>(tm.width) +
                                               static_cast<std::size_t>(x)];
                 if (id < 0) continue;
@@ -738,8 +791,9 @@ void SceneRenderer::addPostProcessing(SceneFrame& f) {
             pc.index0 = ctx.bindlessIndex(sceneColor);
             pc.index1 = sampler;
             pc.index2 = haveBloom ? ctx.bindlessIndex(bloomResult) : 0u;
+            const std::uint32_t tmBits = (static_cast<std::uint32_t>(settings.tonemapper) & 3u) << 5u;
             pc.flags = (shaderSrgb ? 1u : 0u) | (haveBloom ? 2u : 0u) | (fxaa ? 4u : 0u) | (linear ? 8u : 0u) |
-                       (exposureImage.valid() ? 16u : 0u);
+                       (exposureImage.valid() ? 16u : 0u) | tmBits;
             pc.param0 = exposureImage.valid() ? std::bit_cast<float>(ctx.bindlessIndex(exposureImage)) : exposure;
             pc.param1 = bloomStrength;
             pc.param2 = vignette;

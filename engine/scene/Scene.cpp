@@ -160,6 +160,12 @@ glm::mat4 Scene::worldMatrix(entt::entity entity) const {
     return m;
 }
 
+glm::mat4 Scene::worldMatrixCached(entt::entity entity) const {
+    if (!registry_.valid(entity)) return glm::mat4(1.0f);
+    if (const auto* wt = registry_.try_get<WorldTransformComponent>(entity)) return wt->matrix;
+    return worldMatrix(entity);
+}
+
 entt::entity Scene::primaryCamera() const {
     entt::entity fallback = entt::null;
     entt::entity found = entt::null;

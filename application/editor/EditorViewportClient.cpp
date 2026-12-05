@@ -428,6 +428,7 @@ render::RenderSettings EditorViewportClient::viewportSettings() const {
     s.gpuOcclusionCulling = gpuOcclusionCulling;
     s.sdfGlobalIllumination = sdfGlobalIllumination;
     s.restirDirectLighting = restirDirectLighting;
+    s.tonemapper = tonemapper;
     s.showGrid = showGrid && !viewingThroughSceneCamera();
     s.grid2D = mode2D;
     s.gridCellSize = mode2D ? (100.0f / std::max(pixelsPerUnit, 1.0f)) : 1.0f;

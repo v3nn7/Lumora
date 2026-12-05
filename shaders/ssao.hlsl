@@ -140,7 +140,14 @@ float PSBlur(FullscreenOut input) : SV_Target0 {
             weight += w;
         }
     }
-    return sum / max(weight, 1e-4);
+    float ao = saturate(sum / max(weight, 1e-4));
+    // Jimenez GTAO multi-bounce energy preservation (average scene albedo ~0.55) so deep
+    // crevices retain realistic indirect bounce light instead of crushing to pitch black.
+    const float albedo = 0.55;
+    float a = 2.0404 * albedo - 0.3324;
+    float b = -4.7951 * albedo + 0.6417;
+    float c = 2.7552 * albedo + 0.6903;
+    return saturate(ao * ((ao * a + b) * ao + c));
 }
 
 #endif

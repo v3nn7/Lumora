@@ -5,6 +5,7 @@
 //        bit1 = bloom present, bit2 = perceptual luma into alpha (input of FXAA),
 //        bit3 = linear output: the scene's HDR radiance unchanged (probe baking),
 //        bit4 = automatic exposure: param0 is asfloat(the R32F exposure texture);
+//        bits 5..6 = tonemapper (0 = ACES, 1 = AgX Punchy, 2 = Khronos PBR Neutral);
 //        param0 = exposure, param1 = bloom strength, param2 = vignette,
 //        param3 = bloom normalisation (1 / number of summed chain levels).
 
@@ -20,6 +21,64 @@ float3 acesFilm(float3 x) {
     const float d = 0.59;
     const float e = 0.14;
     return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+}
+
+/// AgX filmic tone mapping (Troy Sobotka / Blender 4.x) with punchy look:
+/// preserves smooth natural highlight desaturation without ACES hue shifts.
+float3 agxDefaultContrastApprox(float3 x) {
+    float3 x2 = x * x;
+    float3 x4 = x2 * x2;
+    return +15.5 * x4 * x2
+           - 40.14 * x4 * x
+           + 31.96 * x4
+           - 6.868 * x2 * x
+           + 0.4298 * x2
+           + 0.1191 * x
+           - 0.00232;
+}
+
+float3 agxFilmic(float3 val) {
+    const float3x3 agxMat = float3x3(
+        0.842479062253094, 0.0784335999999992, 0.0792237451477643,
+        0.0423282422610123, 0.878468636469772, 0.0791661274605434,
+        0.0423756549057051, 0.0784336, 0.879142973793104);
+    const float3x3 agxMatInv = float3x3(
+        1.19687900512017, -0.0980208811401368, -0.0990297440797205,
+        -0.0528968517574562, 1.15190312990417, -0.0989611768448433,
+        -0.0529716355144438, -0.0980434501171241, 1.15107367264116);
+    const float minEv = -12.47393;
+    const float maxEv = 4.026069;
+
+    val = mul(agxMat, max(val, 1e-6.xxx));
+    val = clamp(log2(val), minEv, maxEv);
+    val = (val - minEv) / (maxEv - minEv);
+    val = agxDefaultContrastApprox(val);
+    val = mul(agxMatInv, val);
+    // Subtle punchy look (contrast power + slight saturation boost) in linear display space.
+    val = saturate(val);
+    float luma = dot(val, float3(0.2126, 0.7152, 0.0722));
+    val = pow(max(val, 0.0.xxx), 1.12.xxx);
+    val = saturate(lerp(luma.xxx, val, 1.15));
+    return val;
+}
+
+/// Khronos PBR Neutral tone mapper: true-to-albedo midtones with smooth highlight roll-off.
+float3 pbrNeutral(float3 color) {
+    const float startCompression = 0.8 - 0.04;
+    const float desaturation = 0.15;
+    color = max(color, 0.0.xxx);
+    float x = min(color.r, min(color.g, color.b));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    color -= offset;
+    float peak = max(color.r, max(color.g, color.b));
+    if (peak < startCompression) {
+        return saturate(color);
+    }
+    const float d = 1.0 - startCompression;
+    float newPeak = 1.0 - d * d / (peak + d - startCompression);
+    color *= newPeak / peak;
+    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+    return saturate(lerp(color, newPeak.xxx, g));
 }
 
 float3 linearToSrgb(float3 c) {
@@ -54,7 +113,9 @@ float4 PSMain(FullscreenOut input) : SV_Target0 {
     if ((gPush.flags & 16u) != 0u) {
         exposure = gTextures[asuint(gPush.param0)].Load(int3(0, 0, 0)).r;
     }
-    float3 color = acesFilm(hdr * exposure * vignette);
+    uint tmMode = (gPush.flags >> 5u) & 3u;
+    float3 exposed = hdr * exposure * vignette;
+    float3 color = tmMode == 1u ? agxFilmic(exposed) : (tmMode == 2u ? pbrNeutral(exposed) : acesFilm(exposed));
     // Contrast around middle grey, then saturation, on the display-referred image.
     color = saturate((color - 0.18) * gFrame.grading.x + 0.18);
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));

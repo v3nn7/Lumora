@@ -85,14 +85,18 @@ bool Swapchain::recreate(VkExtent2D desired) {
     VkPhysicalDevice pd = device_.physical();
     VkSurfaceCapabilitiesKHR caps{};
     const VkResult capsResult = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, surface_, &caps);
-    if (capsResult == VK_ERROR_SURFACE_LOST_KHR) return false;
+    if (capsResult == VK_ERROR_SURFACE_LOST_KHR || capsResult == VK_ERROR_OUT_OF_DATE_KHR) return false;
     LUMORA_VK_CHECK(capsResult);
 
     VkExtent2D extent = caps.currentExtent;
     if (extent.width == UINT32_MAX) {  // surface size is determined by the swapchain (e.g. Wayland)
-        extent.width = std::clamp(desired.width, caps.minImageExtent.width, caps.maxImageExtent.width);
-        extent.height = std::clamp(desired.height, caps.minImageExtent.height, caps.maxImageExtent.height);
+        extent = desired;
     }
+    if (extent.width == 0 || extent.height == 0 || caps.maxImageExtent.width == 0 || caps.maxImageExtent.height == 0) {
+        return false;
+    }
+    extent.width = std::clamp(extent.width, caps.minImageExtent.width, caps.maxImageExtent.width);
+    extent.height = std::clamp(extent.height, caps.minImageExtent.height, caps.maxImageExtent.height);
     if (extent.width == 0 || extent.height == 0) {
         return false;
     }
@@ -150,7 +154,14 @@ bool Swapchain::recreate(VkExtent2D desired) {
     vkDeviceWaitIdle(device_.handle());
 
     VkSwapchainKHR newSwapchain = VK_NULL_HANDLE;
-    LUMORA_VK_CHECK(vkCreateSwapchainKHR(device_.handle(), &info, nullptr, &newSwapchain));
+    const VkResult created = vkCreateSwapchainKHR(device_.handle(), &info, nullptr, &newSwapchain);
+    if (created == VK_ERROR_OUT_OF_DATE_KHR || created == VK_ERROR_SURFACE_LOST_KHR ||
+        created == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+        // Window size changed mid-recreate (e.g. dragging an editor dock splitter on Windows):
+        // skip this frame and retry cleanly on the next tick.
+        return false;
+    }
+    LUMORA_VK_CHECK(created);
     destroyViews();
     if (swapchain_ != VK_NULL_HANDLE) {
         vkDestroySwapchainKHR(device_.handle(), swapchain_, nullptr);

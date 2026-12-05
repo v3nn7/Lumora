@@ -2677,6 +2677,7 @@ void EditorWindow::attachSession(std::unique_ptr<collab::CollabClient> client, c
     collabClient_ = std::move(client);
     collabClient_->setProjectRoot(app::toQString(project_.rootDir()));
     beginSession(false, QString(), scene, seq);
+    collabClient_->setReadPaused(false);
 }
 
 void EditorWindow::beginSession(bool hosting, const QString& publicAddress, const nlohmann::json& scene, quint64 seq) {
@@ -2702,7 +2703,10 @@ void EditorWindow::beginSession(bool hosting, const QString& publicAddress, cons
         ctx_.setDirty(true);
         updateRemoteMarkers();
     });
-    connect(collabSession_.get(), &collab::CollabSession::assetsArrived, this, [this] {
+    auto* assetRefreshTimer = new QTimer(collabSession_.get());
+    assetRefreshTimer->setSingleShot(true);
+    assetRefreshTimer->setInterval(120);
+    connect(assetRefreshTimer, &QTimer::timeout, this, [this] {
         render::Renderer* renderer = app_.renderer();
         std::unique_lock<std::recursive_mutex> held;
         if (renderer != nullptr) held = renderer->lock();  // the render thread uses these caches
@@ -2711,6 +2715,9 @@ void EditorWindow::beginSession(bool hosting, const QString& publicAddress, cons
             rc->meshes().forgetFailures();
             rc->textures().forgetFailures();
         }
+    });
+    connect(collabSession_.get(), &collab::CollabSession::assetsArrived, assetRefreshTimer, [assetRefreshTimer] {
+        if (!assetRefreshTimer->isActive()) assetRefreshTimer->start();
     });
     connect(collabSession_.get(), &collab::CollabSession::resyncing, this,
             [this] { statusBar()->showMessage(tr("Re-syncing the scene with the host…"), 3000); });

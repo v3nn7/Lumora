@@ -74,6 +74,9 @@ public:
     void disconnectFromHost();
     /// Folder that downloaded assets go to and that the host may fetch assets from.
     void setProjectRoot(const QString& root);
+    /// Temporarily pauses dispatching buffered frames (used while handing the client from a
+    /// connecting dialog to the newly opened EditorWindow so no messages are lost or re-entered).
+    void setReadPaused(bool paused);
 
     [[nodiscard]] State state() const noexcept { return state_; }
     [[nodiscard]] int id() const noexcept { return id_; }
@@ -118,6 +121,7 @@ signals:
 
 private:
     void onReadable();
+    void drainIncoming();
     void onSslErrors(const QList<QSslError>& errors);
     void onDatagrams();
     void handle(const Frame& frame);
@@ -152,6 +156,9 @@ private:
     QElapsedTimer clock_;
     QTimer heartbeat_;
     std::map<int, Participant> participants_;
+    QStringList pendingWelcomeScripts_;
+    bool readPaused_ = false;
+    bool drainScheduled_ = false;
 };
 
 } // namespace lumora::collab

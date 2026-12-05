@@ -438,6 +438,7 @@ void SceneRenderer::addPostProcessing(SceneFrame& f) {
     RGImage resolved = hdr;
     if (temporal) {
         if (extent.width != taaWidth_ || extent.height != taaHeight_ || !taaHistory_[0]) {
+            if (taaHistory_[0] || taaHistory_[1]) gpu->waitForIdle();
             for (std::size_t i = 0; i < 2; ++i) {
                 if (taaHistoryIndex_[i] != UINT32_MAX) ctx_.bindless().releaseTexture(taaHistoryIndex_[i]);
                 nvrhi::TextureDesc desc;

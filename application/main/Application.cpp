@@ -225,26 +225,17 @@ void Application::joinSessionAt(const QString& addressText, const QString& name,
     progress.setMinimumDuration(0);
     QString failure;
     bool joined = false;
+    nlohmann::json joinedScene;
+    quint64 joinedSeq = 0;
     connect(raw, &collab::CollabClient::joined, &progress, [&](const nlohmann::json& scene, quint64 seq) {
-        // Runs synchronously inside the client's message handling, so no later message can
-        // arrive before the editor has adopted the session.
-        const QString folder = sessionProjectFolder(raw->projectName());
-        auto project = Project::load(toPath(folder));
-        if (!project) project = Project::create(toPath(folder), QDir(folder).dirName().toStdString(), ProjectTemplate::Empty);
-        if (!project) {
-            failure = tr("Cannot create a local copy of the project in %1: %2")
-                          .arg(folder, QString::fromStdString(project.error().message));
-            progress.cancel();
-            return;
-        }
-        raw->setProjectRoot(toQString(project->rootDir()));
-        if (!openEditor(toQString(project->descriptorPath()))) {
-            failure = tr("Cannot open the session's project.");
-            progress.cancel();
-            return;
-        }
+        // Defer creating EditorWindow & its native Vulkan surface until AFTER progress.exec()
+        // unwinds: opening a top-level Vulkan window inside an ApplicationModal dialog freezes
+        // the Windows message loop ("Not Responding"). Pause incoming reads during the handoff
+        // so no patches or asset chunks are dropped before attachSession().
+        raw->setReadPaused(true);
+        joinedScene = scene;
+        joinedSeq = seq;
         joined = true;
-        editor_->attachSession(std::move(client), scene, seq);
         progress.accept();
     });
     connect(raw, &collab::CollabClient::joinFailed, &progress, [&](const QString& reason) {
@@ -256,8 +247,29 @@ void Application::joinSessionAt(const QString& addressText, const QString& name,
             [&](const QString&, quint16, const QByteArray& fingerprint) { unconfirmed = fingerprint; });
     raw->connectTo(address, name, password);
     progress.exec();
-    if (joined) return;
-    raw->disconnect(&progress);  // cancelled or failed: no more callbacks into this frame
+    raw->disconnect(&progress);  // dialog is gone: no more callbacks into this frame
+    if (joined) {
+        // Finish destroying any previously closed EditorWindow/swapchain before creating the new one.
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        const QString folder = sessionProjectFolder(raw->projectName());
+        auto project = Project::load(toPath(folder));
+        if (!project) project = Project::create(toPath(folder), QDir(folder).dirName().toStdString(), ProjectTemplate::Empty);
+        if (!project) {
+            raw->disconnectFromHost();
+            showHub();
+            QMessageBox::warning(hub_, tr("Cannot Join Session"),
+                                 tr("Cannot create a local copy of the project in %1: %2")
+                                     .arg(folder, QString::fromStdString(project.error().message)));
+            return;
+        }
+        raw->setProjectRoot(toQString(project->rootDir()));
+        if (!openEditor(toQString(project->descriptorPath()))) {
+            raw->disconnectFromHost();
+            return;
+        }
+        editor_->attachSession(std::move(client), joinedScene, joinedSeq);
+        return;
+    }
     raw->disconnectFromHost();
     if (!unconfirmed.isEmpty()) {
         showHub();

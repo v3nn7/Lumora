@@ -82,7 +82,16 @@ public:
     /// 1 if a behaviour asked for the game menu since the last call, 2 for its settings page, else 0.
     [[nodiscard]] int takeMenuRequest() noexcept { return std::exchange(context_.menuRequested, 0); }
     void setMenuOpen(bool open) noexcept { context_.menuOpen = open; }
+    /// Per-frame LuaLum VM & scripting telemetry exposed to the editor Profiler.
+    struct Stats {
+        double updateMs = 0.0;
+        double gcMs = 0.0;
+        double gcMemoryKiB = 0.0;
+        std::size_t instanceCount = 0;
+    };
+
     [[nodiscard]] std::size_t instanceCount() const noexcept { return instances_.size(); }
+    [[nodiscard]] Stats stats() const noexcept { return stats_; }
     /// The scene a behaviour asked for with loadScene() (project-relative), once; empty if none.
     [[nodiscard]] std::string takeSceneRequest() { return std::exchange(context_.pendingScene, {}); }
     /// Immediately reloads an open .lui UI document if it is currently displayed.
@@ -167,6 +176,7 @@ private:
     std::vector<Instance> instances_;
     std::unordered_set<std::uint64_t> scripted_;  // entities that got an instance (or were skipped)
     bool created_ = false;
+    Stats stats_{};
 };
 
 } // namespace lumora

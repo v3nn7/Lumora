@@ -948,6 +948,11 @@ void EditorWindow::buildDocks() {
         profilerStats_ = r->stats();  // a copy: the render thread writes the next frame's
         return &profilerStats_;
     });
+    profiler_->setScriptStatsProvider([this]() -> ProfilerPanel::ScriptMetrics {
+        if (!simulation_) return {};
+        const auto t = simulation_->scriptTelemetry();
+        return {true, t.updateMs, t.gcMs, t.gcMemoryKiB, t.instanceCount};
+    });
     auto* profilerDock = makeDock(this, overlay, tr("Profiler"), QStringLiteral("dock.profiler"), QStringLiteral("chart"), profiler_);
     profilerDock_ = profilerDock;
     landscape_ = new LandscapeEditorPanel(ctx_, project_.rootDir());

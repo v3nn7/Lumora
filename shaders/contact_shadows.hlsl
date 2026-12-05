@@ -54,9 +54,9 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         float sceneDistance = sceneDepth > 0.0 ? near / sceneDepth : 1e9;
         float behind = rayDistance - sceneDistance;
         // Behind a surface, but not so far that the ray passed under a separate object.
-        if (behind > 0.02 * distance / 10.0 && behind < 0.05 + 0.03 * sceneDistance) {
+        if (behind > 0.008 * distance / 10.0 && behind < 0.06 + 0.03 * sceneDistance) {
             float2 edge = smoothstep(0.0, 0.05, min(quv, 1.0 - quv));
-            visibility = 1.0 - edge.x * edge.y * (1.0 - t * t);
+            visibility = 1.0 - edge.x * edge.y * smoothstep(1.0, 0.15, t);
             break;
         }
     }

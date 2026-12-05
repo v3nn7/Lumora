@@ -8,11 +8,15 @@
 #include "editor/MaterialEditor.hpp"
 #include "assets/AssetLibrary.hpp"
 #include "common/ProjectUi.hpp"
+#include "runtime/LuaScript.hpp"
 #include "scene/ComponentRegistry.hpp"
 #include "scene/Scene.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
+#include <QDoubleSpinBox>
+#include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -23,10 +27,15 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSlider>
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <span>
+#include <string_view>
 
 namespace lumora::editor {
 
@@ -40,6 +49,53 @@ QFormLayout* makeForm(QWidget* body) {
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     return form;
+}
+
+std::vector<std::pair<std::string, float>> parseScriptParams(std::string_view text) {
+    std::vector<std::pair<std::string, float>> result;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == ',' || text[i] == ';')) ++i;
+        const std::size_t eq = text.find('=', i);
+        if (eq == std::string_view::npos) break;
+        std::string_view k = text.substr(i, eq - i);
+        while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.remove_suffix(1);
+        std::size_t vStart = eq + 1;
+        while (vStart < text.size() && (text[vStart] == ' ' || text[vStart] == '\t')) ++vStart;
+        std::size_t vEnd = vStart;
+        while (vEnd < text.size() && text[vEnd] != ',' && text[vEnd] != ';') ++vEnd;
+        const std::string vStr(text.substr(vStart, vEnd - vStart));
+        char* end = nullptr;
+        const float val = std::strtof(vStr.c_str(), &end);
+        if (!k.empty() && end != vStr.c_str()) {
+            result.emplace_back(std::string(k), val);
+        }
+        i = vEnd + 1;
+    }
+    return result;
+}
+
+std::string upsertScriptParam(std::string_view text, const std::string& key, float value) {
+    auto entries = parseScriptParams(text);
+    bool updated = false;
+    for (auto& [k, v] : entries) {
+        if (k == key) {
+            v = value;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) entries.emplace_back(key, value);
+    std::string out;
+    char buf[48];
+    for (std::size_t idx = 0; idx < entries.size(); ++idx) {
+        if (idx > 0) out += ", ";
+        std::snprintf(buf, sizeof(buf), "%.6g", static_cast<double>(entries[idx].second));
+        out += entries[idx].first;
+        out += '=';
+        out += buf;
+    }
+    return out;
 }
 
 QIcon componentIcon(const std::string& id) {
@@ -421,6 +477,98 @@ void InspectorPanel::buildEntity() {
             actions->addWidget(choose);
             actions->addWidget(open);
             form->addRow(QString(), actions);
+
+            // Auto-generated Inspector controls for LuaLum `--@param` / `self:param(...)` declarations.
+            if (const auto* sc = scene.registry().try_get<ScriptComponent>(e);
+                sc != nullptr && !sc->behaviour.empty() && !projectRoot_.isEmpty() &&
+                (sc->behaviour.ends_with(".lualum") || sc->behaviour.ends_with(".luau") || sc->behaviour.ends_with(".lua"))) {
+                QFile scriptFile(QDir(projectRoot_).filePath(QString::fromStdString(sc->behaviour)));
+                if (scriptFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    const QByteArray bytes = scriptFile.readAll();
+                    const auto decls = parseLuaLumParams(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+                    const FieldDesc* paramsField = nullptr;
+                    for (const FieldDesc& f : desc.fields) {
+                        if (f.id == "parameters") {
+                            paramsField = &f;
+                            break;
+                        }
+                    }
+                    if (!decls.empty() && paramsField != nullptr) {
+                        const auto existing = parseScriptParams(sc->parameters);
+                        auto valueOf = [&](const LuaParamDecl& d) -> float {
+                            for (const auto& [k, v] : existing) {
+                                if (k == d.name) return v;
+                            }
+                            return d.defaultValue;
+                        };
+                        auto* header = new QLabel(tr("LuaLum Parameters (@param)"));
+                        header->setProperty("muted", true);
+                        form->addRow(header);
+                        for (const LuaParamDecl& decl : decls) {
+                            const float initial = valueOf(decl);
+                            const std::string paramName = decl.name;
+                            auto writeParam = [this, id, &desc, paramsField, paramName](float val) {
+                                Scene* s = ctx_.scene();
+                                const entt::entity ent = s ? s->findByUuid(id) : entt::entity{entt::null};
+                                const auto* cur = ent != entt::null ? s->registry().try_get<ScriptComponent>(ent) : nullptr;
+                                if (cur == nullptr) return;
+                                ctx_.setField(id, desc, *paramsField, FieldValue(upsertScriptParam(cur->parameters, paramName, val)));
+                            };
+                            if (decl.kind == LuaParamDecl::Kind::Bool) {
+                                auto* cb = new QCheckBox;
+                                cb->setObjectName(QStringLiteral("luaParam_%1").arg(QString::fromStdString(decl.name)));
+                                cb->setChecked(initial != 0.0f);
+                                connect(cb, &QCheckBox::toggled, this, [writeParam](bool checked) {
+                                    writeParam(checked ? 1.0f : 0.0f);
+                                });
+                                form->addRow(QString::fromStdString(decl.name), cb);
+                            } else {
+                                auto* spin = new QDoubleSpinBox;
+                                spin->setObjectName(QStringLiteral("luaParam_%1").arg(QString::fromStdString(decl.name)));
+                                spin->setDecimals(3);
+                                spin->setRange(decl.hasRange ? decl.minValue : -1e6, decl.hasRange ? decl.maxValue : 1e6);
+                                spin->setSingleStep(decl.hasRange ? (decl.maxValue - decl.minValue) * 0.02 : 0.25);
+                                spin->setValue(initial);
+                                if (decl.hasRange) {
+                                    auto* row = new QHBoxLayout;
+                                    row->setContentsMargins(0, 0, 0, 0);
+                                    row->setSpacing(6);
+                                    auto* slider = new QSlider(Qt::Horizontal);
+                                    slider->setRange(0, 1000);
+                                    const double t = std::clamp((static_cast<double>(initial) - decl.minValue) /
+                                                                    std::max(1e-6, static_cast<double>(decl.maxValue - decl.minValue)),
+                                                                0.0, 1.0);
+                                    slider->setValue(static_cast<int>(std::lround(t * 1000.0)));
+                                    const float lo = decl.minValue;
+                                    const float hi = decl.maxValue;
+                                    connect(slider, &QSlider::valueChanged, this, [spin, lo, hi, writeParam](int v) {
+                                        const double mapped = lo + (static_cast<double>(v) / 1000.0) * (hi - lo);
+                                        if (std::abs(spin->value() - mapped) > 1e-4) {
+                                            QSignalBlocker guard(spin);
+                                            spin->setValue(mapped);
+                                        }
+                                        writeParam(static_cast<float>(mapped));
+                                    });
+                                    connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+                                            [slider, lo, hi, writeParam](double v) {
+                                                const double frac = std::clamp((v - lo) / std::max(1e-6, static_cast<double>(hi - lo)), 0.0, 1.0);
+                                                QSignalBlocker guard(slider);
+                                                slider->setValue(static_cast<int>(std::lround(frac * 1000.0)));
+                                                writeParam(static_cast<float>(v));
+                                            });
+                                    row->addWidget(slider, 1);
+                                    row->addWidget(spin);
+                                    form->addRow(QString::fromStdString(decl.name), row);
+                                } else {
+                                    connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+                                            [writeParam](double v) { writeParam(static_cast<float>(v)); });
+                                    form->addRow(QString::fromStdString(decl.name), spin);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         connect(section, &Section::removeRequested, this, [this, id, &desc] { ctx_.removeComponent(id, desc); });
         contentLayout_->addWidget(section);

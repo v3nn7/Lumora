@@ -444,26 +444,27 @@ bool writeNewFile(const QString& path, const QByteArray& content) {
 } // namespace
 
 QString ContentBrowserPanel::createLuaScript(QString name) {
-    if (!name.endsWith(QLatin1String(".luau"), Qt::CaseInsensitive) &&
+    if (!name.endsWith(QLatin1String(".lualum"), Qt::CaseInsensitive) &&
+        !name.endsWith(QLatin1String(".luau"), Qt::CaseInsensitive) &&
         !name.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive)) {
-        name += QStringLiteral(".luau");
+        name += QStringLiteral(".lualum");
     }
     QString cls = QFileInfo(name).completeBaseName();
     cls.remove(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]")));
     if (cls.isEmpty() || cls.front().isDigit()) cls.prepend(QLatin1Char('B'));
     const QString text = QStringLiteral(
-        "-- %1: a Luau behaviour. Put \"%2\" into a Script component's Behaviour field\n"
+        "-- %1: a LuaLum behaviour. Put \"%2\" into a Script component's Behaviour field\n"
         "-- (or drag this file onto an object). Saving reloads it, also while playing.\n"
-        "local %1 = Behaviour:extend()\n\n"
+        "local %1 = LuaLum.extend()\n\n"
         "function %1:start()\n"
         "    self.speed = self:param(\"speed\", 2)  -- Script component > Parameters: speed=2\n"
         "end\n\n"
-        "function %1:update(dt: number)\n"
+        "function %1:update(dt)\n"
         "    -- Move with W/A/S/D (or the left stick).\n"
         "    local input = vec3(self:axis(\"MoveX\"), 0, -self:axis(\"MoveY\"))\n"
         "    self:moveBy(input * (self.speed * dt))\n"
         "end\n\n"
-        "function %1:onCollision(other: number)\n"
+        "function %1:onCollision(other)\n"
         "    self:log(\"touched\", self:name(other))\n"
         "end\n\n"
         "return %1\n");

@@ -6,6 +6,7 @@
 #include "common/AppContext.hpp"
 #include "common/Preferences.hpp"
 #include "common/Theme.hpp"
+#include "core/CrashHandler.hpp"
 #include "core/Log.hpp"
 #include "core/Version.hpp"
 #include "editor/EditorWindow.hpp"
@@ -34,6 +35,7 @@ void setupLogging(const lumora::app::AppOptions& options) {
     if (options.logLevel) logger.setMinLevel(*options.logLevel);
     logger.addSink(std::make_shared<ConsoleLogSink>());
     logger.addSink(std::make_shared<FileLogSink>((paths::userLogDir() / "lumora.log").string()));
+    CrashHandler::install(paths::userLogDir() / "crashes");
 }
 
 int runGui(int argc, char** argv, lumora::app::AppOptions options, lumora::app::Flavor flavor) {

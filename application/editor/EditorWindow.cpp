@@ -257,6 +257,10 @@ private:
 /// to float/dock, or right-click for instant dock placement.
 class DockTitleBar final : public QWidget {
 public:
+    ~DockTitleBar() override {
+        if (dragging_) releaseMouse();
+    }
+
     DockTitleBar(EditorWindow* window, QDockWidget* dock, DockDropOverlay* overlay, const QString& iconName)
         : QWidget(dock), window_(window), dock_(dock), overlay_(overlay) {
         setObjectName(QStringLiteral("dockTitle"));
@@ -1670,8 +1674,11 @@ void EditorWindow::setDockInMainArea(QDockWidget* dock, bool inMainArea) {
         centerTabs_->setCurrentIndex(index);
     } else {
         QWidget* panel = mainAreaPanels_.take(dock);
-        centerTabs_->removeTab(centerTabs_->indexOf(panel));
-        delete dock->widget();
+        if (const int idx = centerTabs_->indexOf(panel); idx >= 0) centerTabs_->removeTab(idx);
+        if (QWidget* placeholder = dock->widget()) {
+            placeholder->hide();
+            placeholder->deleteLater();
+        }
         dock->setWidget(panel);
         dock->show();
         dock->raise();

@@ -270,12 +270,20 @@ struct ParticleEmitterComponent {
     bool sortBackToFront = true;  // GPU bitonic depth sort for alpha-blended particles
 };
 
-/// Projects a texture down the entity's local -Y axis onto the surfaces inside its box (the
-/// entity's unit cube, sized by its scale), multiplying their colour: dirt, cracks, paint, stains.
+/// Projects a PBR decal (albedo, normal map, roughness, metallic) down the entity's local -Y axis
+/// onto scene geometry inside its box (the entity's unit cube, sized by its scale), with smooth
+/// 3D edge fade, receiver normal-angle fade, and sort ordering: bullet holes, cracks, oil, graffiti.
 struct DecalComponent {
-    std::string texture;        // project-relative image; empty = a plain colour
+    std::string texture;          // project-relative albedo image; empty = tinted procedural mask
+    std::string normalTexture;    // optional project-relative normal map for 3D relief
     glm::vec3 color{0.25f};
     float opacity = 1.0f;
+    float roughness = 0.45f;
+    float metallic = 0.0f;
+    float normalStrength = 1.0f;
+    float edgeFade = 0.15f;       // smooth fade near box edges [0..0.5]
+    float angleFade = 0.30f;      // fade threshold on surfaces perpendicular to projection axis
+    std::int32_t sortOrder = 0;   // lower renders first, higher renders on top
 };
 
 /// Ground from a heightmap (a grayscale image, white = `height`) or generated hills, centred on

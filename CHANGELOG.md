@@ -3,13 +3,13 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
-## 0.2.5-beta.1 — LuaLum VM (Lua 5.4.8), 2D Lighting & Tooling, World & Gameplay Systems, Editor UI Smoothness
+## 0.2.5 — LuaLum VM (Lua 5.4.8), Projected PBR Decals, PCSS Shadows & Fixed SSR, 2D Lighting, Multi-Core Transforms & Crash Handler
 
-Major beta release replacing Luau with Lumora's vendored single-TU Lua 5.4.8 **LuaLum** runtime,
-adding complete 2D lighting/slicing/auto-tiling tooling, world & gameplay systems, and eliminating
-editor UI stalls:
+Major stable release replacing Luau with Lumora's vendored single-TU Lua 5.4.8 **LuaLum** runtime,
+upgrading shadows/reflections/decals, adding 2D lighting & authoring tools, world & gameplay systems,
+multi-core transform updates, and cross-platform crash reporting:
 
-- **LuaLum VM (Vendored Lua 5.4.8 Fork)**:
+- **LuaLum VM (Vendored Lua 5.4.8 Fork) & IDE Workflow**:
   - Replaced external Luau FetchContent with a single-translation-unit amalgamated Lua 5.4.8 fork in
     `third_party/lualum/` (~0.4 s build, whole-VM inlining, stripped unsafe stdlib modules).
   - Enabled **Generational GC** + **hybrid C++-managed GC** (`stepGarbageCollector` per frame, full
@@ -17,25 +17,43 @@ editor UI stalls:
     line-level debugger support.
   - Added the built-in `LuaLum` gameplay framework (`Signal`, `EventBus`, `Tween`, `Timer`, `Task`
     coroutines + `wait()`, `Spring`, `Store`, `StateMachine`, `Pool`, `BehaviorTree`, `Quest`,
-    `Math`) and a fast LuaLum IDE analyzer with `.lualum` support across the editor, exporter, and
-    collab server.
+    `Math`) and full `.lualum` editor/UI/exporter/collab integration.
+  - **`@param` Inspector Auto-Fields**: `--@param <name> [number|bool] [=] [default] [min..max]`
+    and `self:param(...)` automatically generate Undo-aware spinboxes, sliders, and checkboxes in
+    the `Script` component Inspector.
+  - **State-Preserving Live Hot-Reload**: saving `.lualum` scripts in Play Mode rebinds the live
+    `self` metatable in O(1), keeping all `self.*` state intact and invoking `self:onReload()`.
+  - **LuaLum VM Profiler Telemetry**: per-frame `update(dt)` time, GC step time, live `lua_gc`
+    heap size (KiB), and active script count in `ProfilerPanel`.
+- **Renderer — Projected PBR Decals, PCSS VSM Shadows & SSR Reflections**:
+  - **Projected PBR Decals (`DecalComponent`)**: full Frostbite Burley + GGX + IBL lighting with
+    `BlendMode::Alpha`, optional normal maps (`normalTexture` / `normalStrength`), `roughness`,
+    `metallic`, smooth 3D box `edgeFade`, receiver normal-angle `angleFade`, and `sortOrder`
+    layering (rendered before SSR & Water so decals appear in reflections).
+  - **Fixed Disappearing SSR Reflections**: relaxed curved-surface `frontFacing` and `cameraFade`
+    cutoffs, widened depth slab `thickness`, and removed double confidence attenuation in `CSResolve`.
+  - **PCSS VSM Shadows & 2.56× Denser Near-Field Resolution**: tightened VSM Level 0 `kFirstHalf`
+    from `4.0 m` to `2.5 m` (~2.4 mm texels, zero extra VRAM), replaced 1.5 cm quantized shadow
+    jitter with smooth interleaved gradient noise, added 8-tap PCSS blocker search (`0.85` texel
+    contact → `5.5` texel soft penumbra), and tightened VSM/CSM/local/contact shadow biases.
 - **2D Lighting, Soft Shadows & Authoring Tooling**:
   - Added 2D lights with soft shadows and sprite normal maps in `sprite2d.hlsl` &
-    `SceneRendererLights.cpp`.
-  - Added Sprite Sheet Slicer, Rule Tile auto-tiling in `TilemapPalettePanel`, `Camera2DFollowComponent`
-    with camera shake, `Parallax2D`, and 2D LuaLum APIs (`shakeCamera2D`, `setCamera2DTarget`,
-    `setLight2D`).
+    `SceneRendererLights.cpp`, Sprite Sheet Slicer, Rule Tile auto-tiling in `TilemapPalettePanel`,
+    `Camera2DFollowComponent` with shake, `Parallax2D`, and 2D LuaLum APIs (`shakeCamera2D`,
+    `setCamera2DTarget`, `setLight2D`).
 - **World, Post-Processing & Gameplay Systems**:
-  - Added `PostProcessVolumeComponent` with distance/priority environment blending, live lens optics
-    (`chromaticAberration`, `lensFlare`, `filmGrain`), dynamic rain wetness/puddles, and Day/Night
-    time-of-day progression in the Inspector and Simulation.
-  - Added `FractureComponent` + `fractureEntity()`, Verlet `ClothComponent` + `ClothSimulator`,
-    `ReverbZoneComponent`, and `NavObstacleComponent`.
-  - Added `GameplaySystems` (`AnimationStateMachine` + 2D BlendSpace, `BehaviorTree`, `SaveSystem`,
-    `InputActionMap`, `DialogueGraph`, `QuestTracker`).
-- **Editor UI Smoothness**:
-  - Eliminated UI freezes ("Not Responding") and optimized Vulkan viewport pacing and thumbnail
-    generation.
+  - Added `PostProcessVolumeComponent` with distance/priority blending, live lens optics
+    (`chromaticAberration`, `lensFlare`, `filmGrain`), dynamic rain wetness/puddles, Day/Night
+    progression, `FractureComponent` + `fractureEntity()`, Verlet `ClothComponent`,
+    `ReverbZoneComponent`, `NavObstacleComponent`, and `GameplaySystems` (`AnimationStateMachine`
+    + 2D BlendSpace, `BehaviorTree`, `SaveSystem`, `InputActionMap`, `DialogueGraph`, `QuestTracker`).
+- **Core Engine Performance, Stability & Editor Smoothness**:
+  - **Multi-Core World Transforms & Fast-Path `localMatrix()`**: parallelized
+    `Scene::updateWorldTransforms()` across CPU worker threads (`JobSystem::global().parallelFor`)
+    and added zero-trig / zero-matmul fast paths in `TransformComponent::localMatrix()`.
+  - **Cross-Platform Crash Handler**: catches Windows SEH exceptions, Linux POSIX fatal signals,
+    and `std::terminate`, writing timestamped stack-trace reports to `<userLogDir>/crashes/`.
+  - Eliminated editor UI freezes ("Not Responding") and optimized Vulkan viewport pacing.
 
 ## 0.2.1 — Multi-Core Async SDF GI, O(N) Pairwise MIS ReSTIR, 12 AAA Shaders & Editor Fixes
 

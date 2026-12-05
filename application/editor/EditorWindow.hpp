@@ -106,6 +106,12 @@ public:
     void showScene();
     /// Ctrl+P: the quick-open popup over the project's files and the scene's entities.
     class QuickOpenDialog* showQuickOpen();
+    /// Ctrl+K: searchable Command Palette over every action in the editor menu bar.
+    void openCommandPalette();
+    /// End: drops all selected entities cleanly onto the surface below them (or Y=0 ground).
+    void dropSelectedToFloor();
+    enum class EnvironmentPreset { SunnyDay, GoldenHour, RainyStorm, CyberpunkNight, FoggyHorror };
+    void applyEnvironmentPreset(EnvironmentPreset preset);
     /// Preview picture of a model, prefab or material (Content Browser thumbnails).
     [[nodiscard]] QImage renderPreview(const QString& path, int size = 128);
     /// Reloads assets in a folder whose files changed on disk; returns how many.

@@ -264,10 +264,18 @@ Result<fs::path> exportGame(const GameExport& request) {
                 pak.addFile(rel.generic_string(), std::span<const std::uint8_t>(bytes, raw.size()), false);
             }
         }
-        if (auto written = pak.write(request.output / "Game" / "Game.lpak", request.encryptionPassphrase); !written) {
+        PakWriter::ProgressCallback pakProgress;
+        if (request.progress) {
+            pakProgress = [&](std::size_t done, std::size_t total, const std::string& path) {
+                return request.progress(done, total, path.empty() ? std::string() : ("Game.lpak: " + path));
+            };
+        }
+        if (auto written = pak.write(request.output / "Game" / "Game.lpak", request.encryptionPassphrase, pakProgress);
+            !written) {
             return std::unexpected(written.error());
         }
-        log::info("Export", "packed & encrypted {} files into Game/Game.lpak (stripped LuaLum bytecode)", pak.fileCount());
+        log::info("Export", "packed, LZ4-compressed & encrypted {} files into Game/Game.lpak (stripped LuaLum bytecode)",
+                  pak.fileCount());
     }
 
     auto copied = copyTree(request.projectRoot, request.output / "Game", [&](const fs::path& relative) {

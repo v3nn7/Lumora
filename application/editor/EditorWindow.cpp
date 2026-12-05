@@ -76,6 +76,8 @@
 #include <QPushButton>
 #include <QDialog>
 #include <QLineEdit>
+#include <QListWidget>
+#include <unordered_set>
 #include <QComboBox>
 #include <QStandardItemModel>
 #include <QDialogButtonBox>
@@ -911,7 +913,20 @@ void EditorWindow::buildDocks() {
     watchContent();
     auto* contentDock = makeDock(this, overlay, tr("Content Browser"), QStringLiteral("dock.content"), QStringLiteral("folder"), content);
     contentDock_ = contentDock;
-    auto* console = makeDock(this, overlay, tr("Console"), QStringLiteral("dock.console"), QStringLiteral("console"), new ConsolePanel(app_.logBridge()));
+    auto* consolePanel = new ConsolePanel(app_.logBridge());
+    consolePanel->setCommandHandler([this](const QString& code, QString& error) -> bool {
+        if (!simulation_) {
+            error = tr("Start Play mode (F5) to execute live LuaLum commands.");
+            return false;
+        }
+        std::string err;
+        if (!simulation_->runLua(code.toStdString(), err)) {
+            error = QString::fromStdString(err);
+            return false;
+        }
+        return true;
+    });
+    auto* console = makeDock(this, overlay, tr("Console"), QStringLiteral("dock.console"), QStringLiteral("console"), consolePanel);
     consoleDock_ = console;
     code_ = new CodeEditorPanel;
     code_->setProjectRoot(app::toQString(project_.rootDir()));
@@ -1128,6 +1143,12 @@ void EditorWindow::buildMenus() {
     edit->addActions({duplicate_, delete_});
     edit->addSeparator();
     edit->addAction(frame_);
+    auto* dropFloor = edit->addAction(tr("Drop to Floor"), this, &EditorWindow::dropSelectedToFloor);
+    dropFloor->setShortcut(QKeySequence(Qt::Key_End));
+    edit->addSeparator();
+    auto* cmdPalette = edit->addAction(app::theme::icon(QStringLiteral("search")), tr("Command Palette…"), this,
+                                       &EditorWindow::openCommandPalette);
+    cmdPalette->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
     edit->addSeparator();
     edit->addAction(savePrefab_);
     edit->addSeparator();
@@ -1237,6 +1258,15 @@ void EditorWindow::buildMenus() {
                         &EditorWindow::bakeLightProbes);
     lighting->addAction(app::theme::icon(QStringLiteral("sun")), tr("Bake Reflection Probes"), this,
                         &EditorWindow::bakeReflectionProbes);
+    lighting->addSeparator();
+    QMenu* envPresets = lighting->addMenu(app::theme::icon(QStringLiteral("sparkle")), tr("Environment Preset"));
+    envPresets->addAction(tr("Sunny Day"), this, [this] { applyEnvironmentPreset(EnvironmentPreset::SunnyDay); });
+    envPresets->addAction(tr("Golden Hour"), this, [this] { applyEnvironmentPreset(EnvironmentPreset::GoldenHour); });
+    envPresets->addAction(tr("Rainy Storm (Wetness & Puddles)"), this,
+                          [this] { applyEnvironmentPreset(EnvironmentPreset::RainyStorm); });
+    envPresets->addAction(tr("Cyberpunk Night (Neon & Lens Optics)"), this,
+                          [this] { applyEnvironmentPreset(EnvironmentPreset::CyberpunkNight); });
+    envPresets->addAction(tr("Foggy Horror"), this, [this] { applyEnvironmentPreset(EnvironmentPreset::FoggyHorror); });
 
     QMenu* scriptsMenu = menuBar()->addMenu(tr("&Scripts"));
     scriptsMenu->addActions({newLuaScript_, newVisualScript_});
@@ -3203,7 +3233,14 @@ void EditorWindow::exportGameDialog() {
     request.progress = [&](std::size_t done, std::size_t total, const std::string& key) {
         progress.setMaximum(static_cast<int>(std::max<std::size_t>(total, 1)));
         progress.setValue(static_cast<int>(done));
-        if (!key.empty()) progress.setLabelText(tr("Cooking textures…\n%1").arg(QString::fromStdString(key)));
+        if (!key.empty()) {
+            const QString qKey = QString::fromStdString(key);
+            if (qKey.startsWith(QLatin1String("Game.lpak:"))) {
+                progress.setLabelText(tr("Packing & encrypting %1").arg(qKey));
+            } else {
+                progress.setLabelText(tr("Cooking textures…\n%1").arg(qKey));
+            }
+        }
         QCoreApplication::processEvents();
         return !progress.wasCanceled();
     };
@@ -3328,6 +3365,204 @@ void EditorWindow::bakeLightProbes() {
     } else {
         statusBar()->showMessage(tr("Baked %n light probe volume(s)", nullptr, *baked), 4000);
     }
+}
+
+void EditorWindow::openCommandPalette() {
+    struct Entry {
+        QString label;
+        QString shortcut;
+        QAction* action = nullptr;
+    };
+    std::vector<Entry> all;
+    std::function<void(QMenu*, const QString&)> collect = [&](QMenu* menu, const QString& prefix) {
+        if (!menu) return;
+        for (QAction* a : menu->actions()) {
+            if (!a || a->isSeparator() || !a->isVisible()) continue;
+            QString text = a->text();
+            text.remove(QLatin1Char('&'));
+            const QString full = prefix.isEmpty() ? text : (prefix + QStringLiteral(" › ") + text);
+            if (QMenu* sub = a->menu()) {
+                collect(sub, full);
+            } else if (a->isEnabled()) {
+                all.push_back({full, a->shortcut().toString(QKeySequence::NativeText), a});
+            }
+        }
+    };
+    for (QAction* top : menuBar()->actions()) {
+        if (QMenu* m = top->menu()) {
+            QString t = top->text();
+            t.remove(QLatin1Char('&'));
+            collect(m, t);
+        }
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Command Palette"));
+    dlg.setMinimumSize(460, 340);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->setContentsMargins(10, 10, 10, 10);
+    lay->setSpacing(8);
+    auto* filter = new QLineEdit(&dlg);
+    filter->setPlaceholderText(tr("Type a command (e.g. Play, Decal, Rainy Storm, Drop to Floor)…"));
+    auto* list = new QListWidget(&dlg);
+    lay->addWidget(filter);
+    lay->addWidget(list, 1);
+
+    std::vector<QAction*> shown;
+    auto rebuild = [&](const QString& q) {
+        list->clear();
+        shown.clear();
+        const QStringList terms = q.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        for (const Entry& e : all) {
+            bool match = true;
+            for (const QString& term : terms) {
+                if (!e.label.contains(term, Qt::CaseInsensitive)) {
+                    match = false;
+                    break;
+                }
+            }
+            if (!match) continue;
+            const QString display = e.shortcut.isEmpty() ? e.label : QStringLiteral("%1    [%2]").arg(e.label, e.shortcut);
+            list->addItem(display);
+            shown.push_back(e.action);
+        }
+        if (list->count() > 0) list->setCurrentRow(0);
+    };
+    rebuild({});
+    connect(filter, &QLineEdit::textChanged, &dlg, rebuild);
+    auto triggerSelected = [&] {
+        const int row = list->currentRow();
+        if (row >= 0 && row < static_cast<int>(shown.size())) {
+            QAction* act = shown[static_cast<std::size_t>(row)];
+            dlg.accept();
+            act->trigger();
+        }
+    };
+    connect(filter, &QLineEdit::returnPressed, &dlg, triggerSelected);
+    connect(list, &QListWidget::itemActivated, &dlg, [&](QListWidgetItem*) { triggerSelected(); });
+    filter->setFocus();
+    dlg.exec();
+}
+
+void EditorWindow::dropSelectedToFloor() {
+    Scene* scenePtr = ctx_.scene();
+    if (!scenePtr || ctx_.selection().empty()) return;
+    int moved = 0;
+    ctx_.edit(tr("Drop to Floor"), [&](Scene& scene) {
+        scene.updateWorldTransforms();
+        auto& reg = scene.registry();
+        std::unordered_set<entt::entity> selectedSet;
+        for (const Uuid& id : ctx_.selection()) {
+            const entt::entity e = scene.findByUuid(id);
+            if (e != entt::null) selectedSet.insert(e);
+        }
+        for (const entt::entity e : selectedSet) {
+            auto* tr = reg.try_get<TransformComponent>(e);
+            const auto* wt = reg.try_get<WorldTransformComponent>(e);
+            if (!tr || !wt) continue;
+            const glm::vec3 pos(wt->matrix[3]);
+            const float halfH = std::max(0.5f * std::abs(tr->scale.y), 0.0f);
+            float floorY = 0.0f;
+            for (auto [other, mesh, owt] : reg.view<MeshRendererComponent, WorldTransformComponent>().each()) {
+                if (selectedSet.contains(other)) continue;
+                const glm::vec3 oCenter(owt.matrix[3]);
+                const glm::mat3 om(owt.matrix);
+                const glm::vec3 oHalf = (glm::abs(om[0]) + glm::abs(om[1]) + glm::abs(om[2])) * 0.5f;
+                const float topY = oCenter.y + oHalf.y;
+                if (std::abs(pos.x - oCenter.x) <= oHalf.x && std::abs(pos.z - oCenter.z) <= oHalf.z &&
+                    topY <= pos.y - halfH + 0.05f) {
+                    floorY = std::max(floorY, topY);
+                }
+            }
+            const float targetWorldY = floorY + halfH;
+            const float deltaY = targetWorldY - pos.y;
+            if (std::abs(deltaY) > 1e-4f) {
+                tr->position.y += deltaY;
+                ++moved;
+            }
+        }
+        scene.updateWorldTransforms();
+    });
+    if (moved > 0) statusBar()->showMessage(tr("Dropped %n object(s) to floor", nullptr, moved), 2500);
+}
+
+void EditorWindow::applyEnvironmentPreset(EnvironmentPreset preset) {
+    ctx_.edit(tr("Apply Environment Preset"), [&](Scene& scene) {
+        EnvironmentSettings& env = scene.environment();
+        switch (preset) {
+            case EnvironmentPreset::SunnyDay:
+                env.timeOfDayHours = 13.5f;
+                env.skyZenithColor = {0.18f, 0.42f, 0.85f};
+                env.skyHorizonColor = {0.72f, 0.84f, 0.96f};
+                env.cloudCoverage = 0.25f;
+                env.fogDensity = 0.003f;
+                env.fogColor = {0.76f, 0.85f, 0.95f};
+                env.rainWetness = 0.0f;
+                env.bloomIntensity = 0.06f;
+                env.chromaticAberration = 0.0f;
+                env.lensFlare = 0.12f;
+                env.filmGrain = 0.0f;
+                env.exposure = 1.0f;
+                break;
+            case EnvironmentPreset::GoldenHour:
+                env.timeOfDayHours = 17.8f;
+                env.skyZenithColor = {0.16f, 0.24f, 0.52f};
+                env.skyHorizonColor = {0.98f, 0.52f, 0.24f};
+                env.cloudCoverage = 0.40f;
+                env.fogDensity = 0.009f;
+                env.fogColor = {0.95f, 0.62f, 0.36f};
+                env.rainWetness = 0.0f;
+                env.bloomIntensity = 0.16f;
+                env.chromaticAberration = 0.08f;
+                env.lensFlare = 0.45f;
+                env.filmGrain = 0.04f;
+                env.exposure = 1.05f;
+                break;
+            case EnvironmentPreset::RainyStorm:
+                env.timeOfDayHours = 15.0f;
+                env.skyZenithColor = {0.14f, 0.17f, 0.22f};
+                env.skyHorizonColor = {0.34f, 0.38f, 0.44f};
+                env.cloudCoverage = 0.82f;
+                env.fogDensity = 0.018f;
+                env.fogColor = {0.36f, 0.40f, 0.46f};
+                env.rainWetness = 0.88f;
+                env.bloomIntensity = 0.12f;
+                env.chromaticAberration = 0.05f;
+                env.lensFlare = 0.05f;
+                env.filmGrain = 0.06f;
+                env.exposure = 0.92f;
+                break;
+            case EnvironmentPreset::CyberpunkNight:
+                env.timeOfDayHours = 23.0f;
+                env.skyZenithColor = {0.02f, 0.03f, 0.09f};
+                env.skyHorizonColor = {0.16f, 0.05f, 0.24f};
+                env.cloudCoverage = 0.30f;
+                env.fogDensity = 0.014f;
+                env.fogColor = {0.14f, 0.06f, 0.22f};
+                env.rainWetness = 0.65f;
+                env.bloomIntensity = 0.28f;
+                env.chromaticAberration = 0.22f;
+                env.lensFlare = 0.55f;
+                env.filmGrain = 0.10f;
+                env.exposure = 1.15f;
+                break;
+            case EnvironmentPreset::FoggyHorror:
+                env.timeOfDayHours = 21.5f;
+                env.skyZenithColor = {0.03f, 0.04f, 0.05f};
+                env.skyHorizonColor = {0.11f, 0.13f, 0.14f};
+                env.cloudCoverage = 0.65f;
+                env.fogDensity = 0.045f;
+                env.fogColor = {0.14f, 0.16f, 0.17f};
+                env.rainWetness = 0.35f;
+                env.bloomIntensity = 0.08f;
+                env.chromaticAberration = 0.12f;
+                env.lensFlare = 0.0f;
+                env.filmGrain = 0.16f;
+                env.exposure = 0.85f;
+                break;
+        }
+    });
+    statusBar()->showMessage(tr("Applied environment preset"), 2500);
 }
 
 } // namespace lumora::editor

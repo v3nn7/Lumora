@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -13,18 +14,22 @@
 
 namespace lumora {
 
-/// Writes an encrypted, tamper-evident `Game.lpak` archive (XChaCha20-Poly1305 via Monocypher).
-/// Every file payload and the table of contents are authenticated with a per-export random salt
-/// and per-entry 192-bit nonces + Poly1305 MACs bound to the entry's normalized path.
+/// Writes a compressed, encrypted, tamper-evident `Game.lpak` archive (LZ4 block compression +
+/// XChaCha20-Poly1305 AEAD via Monocypher). Every file payload and the table of contents are
+/// authenticated with a per-export random salt and per-entry 192-bit nonces + Poly1305 MACs.
 class PakWriter {
 public:
+    using ProgressCallback = std::function<bool(std::size_t done, std::size_t total, const std::string& path)>;
+
     void addFile(std::string relativePath, std::span<const std::uint8_t> data, bool isLuaBytecode = false);
     [[nodiscard]] std::size_t fileCount() const noexcept { return entries_.size(); }
 
-    /// Encrypts and writes all queued files to `outputPath`. Empty `passphrase` uses Lumora's
-    /// built-in runtime obfuscation key (combined with a fresh random 128-bit salt per export).
+    /// Compresses (LZ4 when smaller), encrypts, and writes all queued files to `outputPath`.
+    /// Empty `passphrase` uses Lumora's built-in runtime key + random 128-bit salt.
+    /// Returning false from `progress` cancels the write cleanly.
     [[nodiscard]] Result<void> write(const std::filesystem::path& outputPath,
-                                     std::string_view passphrase = {}) const;
+                                     std::string_view passphrase = {},
+                                     ProgressCallback progress = {}) const;
 
 private:
     struct PendingEntry {
@@ -59,8 +64,10 @@ public:
 private:
     struct Entry {
         std::uint64_t dataOffset = 0;
+        std::uint64_t storedSize = 0;
         std::uint64_t plainSize = 0;
         bool isLuaBytecode = false;
+        bool isCompressed = false;
     };
     bool open_ = false;
     std::filesystem::path path_;

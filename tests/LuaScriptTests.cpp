@@ -678,7 +678,21 @@ return Hero
     PakWriter writer;
     writer.addFile("Scripts/SecretMath.lualum", helperBc, true);
     writer.addFile("Scripts/SecretHero.lualum", heroBc, true);
-    ASSERT_TRUE(writer.write(pakPath).has_value());
+    // Add a repetitive 32 KiB JSON scene to verify LZ4 block compression shrinks Game.lpak significantly.
+    std::string bigScene;
+    for (int i = 0; i < 400; ++i) {
+        bigScene += "{\"name\":\"Prop\",\"transform\":{\"position\":[0,0,0],\"scale\":[1,1,1]}},\n";
+    }
+    writer.addFile("Content/Scenes/Big.lscene",
+                   std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(bigScene.data()), bigScene.size()),
+                   false);
+    std::size_t progressCallbacks = 0;
+    ASSERT_TRUE(writer.write(pakPath, {}, [&](std::size_t, std::size_t, const std::string&) {
+        ++progressCallbacks;
+        return true;
+    }).has_value());
+    EXPECT_GE(progressCallbacks, 3u);
+    EXPECT_LT(std::filesystem::file_size(pakPath), bigScene.size() / 4) << "LZ4 compression must shrink repetitive scenes";
 
     // Tamper detection: flipping a single byte in the encrypted archive must fail authentication.
     const auto tamperedPath = dir.path() / "Tampered.lpak";
@@ -700,10 +714,13 @@ return Hero
 
     // Mount encrypted Game.lpak and run Simulation with ZERO source files on disk.
     ASSERT_TRUE(PakReader::mountGlobal(pakPath).has_value());
-    // Also verify Full VFS: fs::readBinaryFile transparently reads from Game.lpak when missing on disk.
+    // Also verify Full VFS + LZ4 decompression: fs::readBinaryFile & fs::readTextFile read from Game.lpak.
     auto vfsBytes = fs::readBinaryFile(dir.path() / "Scripts/SecretHero.lualum");
     ASSERT_TRUE(vfsBytes.has_value()) << "VFS fallback must read packed entries via fs::readBinaryFile";
     EXPECT_EQ(vfsBytes->size(), heroBc.size());
+    auto vfsScene = fs::readTextFile(dir.path() / "Content/Scenes/Big.lscene");
+    ASSERT_TRUE(vfsScene.has_value());
+    EXPECT_EQ(*vfsScene, bigScene) << "LZ4-compressed + encrypted scene must round-trip bit-identically";
 
     Scene scene("PakTest");
     const entt::entity hero = scene.createEntity("Hero");

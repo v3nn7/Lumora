@@ -915,6 +915,34 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
                 }
                 return 0;
             }
+            case 8: {  // setJointMotor (f = motorSpeed, flag = motorForce * 1000)
+                if (auto* jc = reg.try_get<JointComponent>(e)) {
+                    jc->motorSpeed = f;
+                    jc->motorForce = std::max(static_cast<float>(flag) / 1000.0f, 0.0f);
+                    return 1;
+                }
+                return 0;
+            }
+            case 9: {  // attachJoint (a = JointType 0..4, b = targetEntityId (-1=world), f = maxDistance, flag = spring * 1000)
+                auto& jc = reg.get_or_emplace<JointComponent>(e);
+                jc.type = static_cast<JointType>(std::clamp(a, 0, 4));
+                if (b >= 0) {
+                    const entt::entity target = toEntity(static_cast<std::uint64_t>(static_cast<std::uint32_t>(b)));
+                    jc.connectedTo = reg.valid(target) ? c->scene->nameOf(target) : std::string{};
+                } else {
+                    jc.connectedTo.clear();
+                }
+                if (f > 0.0f) jc.maxDistance = f;
+                jc.spring = std::max(static_cast<float>(flag) / 1000.0f, 0.0f);
+                return 1;
+            }
+            case 10: {  // breakJoint
+                if (reg.all_of<JointComponent>(e)) {
+                    reg.remove<JointComponent>(e);
+                    return 1;
+                }
+                return 0;
+            }
             default: return 0;
         }
     };

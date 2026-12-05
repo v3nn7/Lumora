@@ -1,6 +1,8 @@
 #include "TestUtils.hpp"
 
 #include "runtime/AudioWorld.hpp"
+#include "core/FileSystem.hpp"
+#include "core/PakArchive.hpp"
 #include "runtime/LuaScript.hpp"
 #include "runtime/Simulation.hpp"
 #include "scene/Hud.hpp"
@@ -642,4 +644,113 @@ return T
     EXPECT_GT(tel.gcMemoryKiB, 1.0);
     EXPECT_GE(tel.updateMs, 0.0);
     EXPECT_GE(tel.gcMs, 0.0);
+}
+
+TEST(LuaScript, EncryptedGameLpakStrippedBytecodeRunsWithoutSourceOnDisk) {
+    test::TempDir dir;
+    const std::string helperSrc = R"(
+-- TOP_SECRET_HELPER_COMMENT
+local secretMultiplierVar = 7
+return { mul = function(x) return x * secretMultiplierVar end }
+)";
+    const std::string heroSrc = R"(
+-- TOP_SECRET_HERO_COMMENT
+local M = require("SecretMath")
+local Hero = LuaLum.extend()
+function Hero:start()
+    local secretLocalVariableName = M.mul(6)
+    self:setPosition(vec3(secretLocalVariableName, 0, 0))
+end
+return Hero
+)";
+
+    std::vector<std::uint8_t> helperBc, heroBc;
+    std::string err;
+    ASSERT_TRUE(LuaHost::compileBytecode(helperSrc, "Scripts/SecretMath.lualum", helperBc, err, true)) << err;
+    ASSERT_TRUE(LuaHost::compileBytecode(heroSrc, "Scripts/SecretHero.lualum", heroBc, err, true)) << err;
+
+    // Stripped bytecode must not contain comments or local variable debug names.
+    const std::string heroBcStr(reinterpret_cast<const char*>(heroBc.data()), heroBc.size());
+    EXPECT_EQ(heroBcStr.find("TOP_SECRET_HERO_COMMENT"), std::string::npos);
+    EXPECT_EQ(heroBcStr.find("secretLocalVariableName"), std::string::npos);
+
+    const auto pakPath = dir.path() / "Game.lpak";
+    PakWriter writer;
+    writer.addFile("Scripts/SecretMath.lualum", helperBc, true);
+    writer.addFile("Scripts/SecretHero.lualum", heroBc, true);
+    ASSERT_TRUE(writer.write(pakPath).has_value());
+
+    // Tamper detection: flipping a single byte in the encrypted archive must fail authentication.
+    const auto tamperedPath = dir.path() / "Tampered.lpak";
+    std::filesystem::copy_file(pakPath, tamperedPath);
+    {
+        std::fstream f(tamperedPath, std::ios::binary | std::ios::in | std::ios::out);
+        f.seekg(64);
+        char b = 0;
+        f.read(&b, 1);
+        b ^= 0x5A;
+        f.seekp(64);
+        f.write(&b, 1);
+    }
+    PakReader badReader;
+    if (badReader.open(tamperedPath).has_value()) {
+        // If byte 64 was in payload rather than TOC, reading the entry must fail Poly1305 MAC.
+        EXPECT_FALSE(badReader.read("Scripts/SecretMath.lualum").has_value());
+    }
+
+    // Mount encrypted Game.lpak and run Simulation with ZERO source files on disk.
+    ASSERT_TRUE(PakReader::mountGlobal(pakPath).has_value());
+    // Also verify Full VFS: fs::readBinaryFile transparently reads from Game.lpak when missing on disk.
+    auto vfsBytes = fs::readBinaryFile(dir.path() / "Scripts/SecretHero.lualum");
+    ASSERT_TRUE(vfsBytes.has_value()) << "VFS fallback must read packed entries via fs::readBinaryFile";
+    EXPECT_EQ(vfsBytes->size(), heroBc.size());
+
+    Scene scene("PakTest");
+    const entt::entity hero = scene.createEntity("Hero");
+    scene.registry().emplace<ScriptComponent>(hero).behaviour = "Scripts/SecretHero.lualum";
+    Simulation sim(scene);
+    sim.setProjectRoot(dir.path());
+    sim.setScripts(nullptr);
+    sim.step();
+    PakReader::unmountGlobal();
+
+    EXPECT_FLOAT_EQ(scene.registry().get<TransformComponent>(hero).position.x, 42.0f);
+}
+
+TEST(LuaScript, PhysicsJointMotorAttachAndBreakFromLuaLum) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/JointCtrl.lualum", R"(
+local J = LuaLum.extend()
+function J:start()
+    assert(self:attachJoint("Anchor", "hinge", 2.0, 4.0))
+    assert(self:setJointMotor(90.0, 50.0))
+    self.stepCount = 0
+end
+function J:update(dt)
+    self.stepCount = self.stepCount + 1
+    if self.stepCount == 3 then
+        assert(self:breakJoint())
+    end
+end
+return J
+)");
+    const entt::entity anchor = w.scene.createEntity("Anchor");
+    w.scene.registry().emplace<ColliderComponent>(anchor);
+
+    const entt::entity door = w.add("Door", "Scripts/JointCtrl.lualum");
+    w.scene.registry().emplace<ColliderComponent>(door);
+    w.scene.registry().emplace<RigidBodyComponent>(door);
+
+    w.start();
+    w.sim->step();
+    ASSERT_TRUE(w.scene.registry().all_of<JointComponent>(door));
+    const auto& jc = w.scene.registry().get<JointComponent>(door);
+    EXPECT_EQ(jc.type, JointType::Hinge);
+    EXPECT_EQ(jc.connectedTo, "Anchor");
+    EXPECT_FLOAT_EQ(jc.motorSpeed, 90.0f);
+    EXPECT_FLOAT_EQ(jc.motorForce, 50.0f);
+
+    w.sim->step();
+    w.sim->step();
+    EXPECT_FALSE(w.scene.registry().all_of<JointComponent>(door)) << "breakJoint() detached the joint";
 }

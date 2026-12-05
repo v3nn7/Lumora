@@ -263,6 +263,12 @@ void Simulation::setWorldStreamer(std::filesystem::path sectorRoot, StreamingCon
 
 std::size_t Simulation::scriptInstances() const noexcept { return scripts_ ? scripts_->instanceCount() : 0; }
 
+Simulation::ScriptTelemetry Simulation::scriptTelemetry() const noexcept {
+    if (!scripts_) return {};
+    const auto s = scripts_->stats();
+    return {s.updateMs, s.gcMs, s.gcMemoryKiB, s.instanceCount};
+}
+
 bool Simulation::reloadUi(const std::filesystem::path& file) { return scripts_ ? scripts_->reloadUi(file) : false; }
 
 bool Simulation::reloadScript(const std::filesystem::path& file) {

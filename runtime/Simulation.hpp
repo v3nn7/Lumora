@@ -111,6 +111,14 @@ public:
     [[nodiscard]] net::NetSession& network() noexcept { return *net_; }
     /// Behaviour instances currently running (0 before the first step).
     [[nodiscard]] std::size_t scriptInstances() const noexcept;
+    /// Per-frame LuaLum VM timing & GC telemetry for the editor Profiler.
+    struct ScriptTelemetry {
+        double updateMs = 0.0;
+        double gcMs = 0.0;
+        double gcMemoryKiB = 0.0;
+        std::size_t instanceCount = 0;
+    };
+    [[nodiscard]] ScriptTelemetry scriptTelemetry() const noexcept;
     /// Immediately reloads an open .lui UI document (e.g. after saving in the UI Editor).
     bool reloadUi(const std::filesystem::path& file);
     /// Immediately hot-reloads a saved Luau (.luau/.lua) script in the running simulation.

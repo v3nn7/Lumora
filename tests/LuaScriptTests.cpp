@@ -542,3 +542,104 @@ return Controller
     EXPECT_NEAR(l2d.intensity, 3.5f, 0.01f);
     EXPECT_NEAR(l2d.radius, 12.0f, 0.01f);
 }
+
+TEST(LuaScript, ParseLuaLumParamAnnotationsAndCalls) {
+    const std::string src = R"(
+--@param speed number 5 0..20
+--@param jumpForce = 12.5
+-- @param doubleJump bool true
+local Player = LuaLum.extend()
+function Player:start()
+    self.speed = self:param("speed", 5)
+    self.gravity = self:param("gravity", 9.81)
+end
+return Player
+)";
+    const auto params = parseLuaLumParams(src);
+    ASSERT_EQ(params.size(), 4u);
+
+    EXPECT_EQ(params[0].name, "speed");
+    EXPECT_EQ(params[0].kind, LuaParamDecl::Kind::Number);
+    EXPECT_FLOAT_EQ(params[0].defaultValue, 5.0f);
+    EXPECT_TRUE(params[0].hasRange);
+    EXPECT_FLOAT_EQ(params[0].minValue, 0.0f);
+    EXPECT_FLOAT_EQ(params[0].maxValue, 20.0f);
+
+    EXPECT_EQ(params[1].name, "jumpForce");
+    EXPECT_EQ(params[1].kind, LuaParamDecl::Kind::Number);
+    EXPECT_FLOAT_EQ(params[1].defaultValue, 12.5f);
+    EXPECT_FALSE(params[1].hasRange);
+
+    EXPECT_EQ(params[2].name, "doubleJump");
+    EXPECT_EQ(params[2].kind, LuaParamDecl::Kind::Bool);
+    EXPECT_FLOAT_EQ(params[2].defaultValue, 1.0f);
+
+    EXPECT_EQ(params[3].name, "gravity");
+    EXPECT_EQ(params[3].kind, LuaParamDecl::Kind::Number);
+    EXPECT_NEAR(params[3].defaultValue, 9.81f, 1e-3f);
+}
+
+TEST(LuaScript, HotReloadPreservesSelfStateAndCallsOnReload) {
+    LuaWorld w;
+    const auto scriptPath = w.dir.path() / "Scripts/Stateful.lualum";
+    write(scriptPath, R"(
+local Stateful = LuaLum.extend()
+function Stateful:start()
+    self.hp = 77
+    self.reloads = 0
+end
+function Stateful:update(dt)
+    self.hp = self.hp + 1
+    self:setPosition(vec3(self.hp, self.reloads, 0))
+end
+return Stateful
+)");
+    const entt::entity e = w.add("Hero", "Scripts/Stateful.lualum");
+    w.start();
+    w.sim->step();
+    EXPECT_FLOAT_EQ(w.position(e).x, 78.0f);
+    EXPECT_FLOAT_EQ(w.position(e).y, 0.0f);
+
+    // Hot-reload with updated logic + onReload(): self.hp (78) must be preserved, NOT reset to 77!
+    write(scriptPath, R"(
+local Stateful = LuaLum.extend()
+function Stateful:start()
+    self.hp = 1
+    self.reloads = 0
+end
+function Stateful:onReload()
+    self.reloads = (self.reloads or 0) + 1
+end
+function Stateful:update(dt)
+    self.hp = self.hp + 10
+    self:setPosition(vec3(self.hp, self.reloads, 0))
+end
+return Stateful
+)");
+    ASSERT_TRUE(w.sim->reloadScript(scriptPath));
+    w.sim->step();
+
+    EXPECT_FLOAT_EQ(w.position(e).x, 88.0f) << "self.hp=78 was preserved and +10 applied";
+    EXPECT_FLOAT_EQ(w.position(e).y, 1.0f) << "onReload() was invoked on the live instance";
+}
+
+TEST(LuaScript, ReportsVmTelemetryAndGcMemory) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/Tel.lualum", R"(
+local T = LuaLum.extend()
+function T:update(dt)
+    local tmp = { 1, 2, 3, 4 }
+    self.acc = (self.acc or 0) + tmp[4]
+end
+return T
+)");
+    (void)w.add("Tel", "Scripts/Tel.lualum");
+    w.start();
+    w.sim->step();
+
+    const auto tel = w.sim->scriptTelemetry();
+    EXPECT_EQ(tel.instanceCount, 1u);
+    EXPECT_GT(tel.gcMemoryKiB, 1.0);
+    EXPECT_GE(tel.updateMs, 0.0);
+    EXPECT_GE(tel.gcMs, 0.0);
+}

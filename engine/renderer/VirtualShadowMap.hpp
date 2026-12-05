@@ -79,7 +79,7 @@ public:
     static constexpr int kPageTexels = 128;
     static constexpr int kPoolPages = 32;  // per side
     static constexpr int kMaxLevels = 12;  // (VsmFrame::windowMin's size)
-    static constexpr float kFirstHalf = 4.0f;  // level 0 is 8 m across: 4 mm texels
+    static constexpr float kFirstHalf = 2.5f;  // level 0 is 5 m across: ~2.4 mm texels (2.56x denser near-field shadows)
     [[nodiscard]] static constexpr std::uint32_t poolSize() noexcept { return kPoolPages * kPageTexels; }
 
     /// Coarsest levels always requested from the view frustum (the fallback for what the GPU

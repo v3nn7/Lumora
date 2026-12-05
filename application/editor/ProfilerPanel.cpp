@@ -75,11 +75,13 @@ ProfilerPanel::ProfilerPanel(render::RenderContext* context, StatsProvider stats
     fps_ = new QLabel(QStringLiteral("-"));
     cpu_ = new QLabel(QStringLiteral("-"));
     gpu_ = new QLabel(QStringLiteral("-"));
+    lualum_ = new QLabel(tr("Idle"));
     scene_ = new QLabel(QStringLiteral("-"));
     fps_->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 600;"));
     form->addRow(tr("Frame rate"), fps_);
     form->addRow(tr("CPU record"), cpu_);
     form->addRow(tr("GPU frame"), gpu_);
+    form->addRow(tr("LuaLum VM"), lualum_);
     form->addRow(tr("Scene"), scene_);
     layout->addLayout(form);
 
@@ -139,6 +141,18 @@ void ProfilerPanel::refresh() {
     }
     if (lastIntervalMs_ > 0.0) {
         fps_->setText(QStringLiteral("%1 fps  (%2 ms)").arg(1000.0 / lastIntervalMs_, 0, 'f', 0).arg(lastIntervalMs_, 0, 'f', 2));
+    }
+    if (scriptStats_) {
+        const ScriptMetrics m = scriptStats_();
+        if (m.active) {
+            lualum_->setText(tr("%1 ms (GC %2 ms) · %3 KiB · %4 scripts")
+                                 .arg(m.updateMs, 0, 'f', 3)
+                                 .arg(m.gcMs, 0, 'f', 3)
+                                 .arg(m.gcMemoryKiB, 0, 'f', 1)
+                                 .arg(m.instanceCount));
+        } else {
+            lualum_->setText(tr("Idle"));
+        }
     }
     const render::FrameStats* s = stats_ ? stats_() : nullptr;
     if (s == nullptr) return;

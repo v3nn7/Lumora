@@ -43,6 +43,21 @@ struct NetScriptEvent;
 
 namespace lumora {
 
+/// One Inspector-exposed script parameter parsed from `--@param` or `self:param(...)`.
+struct LuaParamDecl {
+    enum class Kind { Number, Bool };
+    std::string name;
+    Kind kind = Kind::Number;
+    float defaultValue = 0.0f;
+    bool hasRange = false;
+    float minValue = 0.0f;
+    float maxValue = 100.0f;
+};
+
+/// Parses `--@param <name> [number|bool] [=] [default] [min..max]` comments and
+/// `self:param("name", default)` calls from a LuaLum script for Inspector auto-fields.
+[[nodiscard]] std::vector<LuaParamDecl> parseLuaLumParams(std::string_view source);
+
 namespace lua_debug {
 
 enum class Action { Continue, StepOver, StepInto, StepOut, Stop };
@@ -94,6 +109,7 @@ public:
 
     bool start();
     bool update(float dt);
+    bool onReload();
     bool collision(script::Entity other);
     bool network(const net::NetScriptEvent& event);  // onRpc, onPlayerJoined, ...
     [[nodiscard]] const std::string& error() const noexcept { return error_; }
@@ -123,6 +139,10 @@ public:
     /// attached to `entity`; nullptr with `error` set if the script does not load.
     [[nodiscard]] std::unique_ptr<LuaInstance> create(const std::string& file, script::Entity entity, std::string& error);
 
+    /// Rebinds an existing live instance to the freshly compiled class of its script file,
+    /// preserving every field on `self` (state-preserving hot-reload in Play mode).
+    bool rebindInstance(LuaInstance& instance, std::string& error);
+
     /// Files whose modification time changed since they were loaded. Their classes are
     /// forgotten, so the next create() loads the new code.
     [[nodiscard]] std::vector<std::string> changedFiles();
@@ -147,6 +167,8 @@ public:
     /// Most memory the Luau state may hold; allocations beyond it fail inside the script.
     void setMemoryLimit(std::size_t bytes) noexcept { memory_.limit = bytes; }
     [[nodiscard]] std::size_t memoryUsed() const noexcept { return memory_.used; }
+    /// Current Lua 5.4 GC heap size in KiB (reported directly by `lua_gc(LUA_GCCOUNT/B)`).
+    [[nodiscard]] double gcMemoryKiB() const noexcept;
     /// Drives a bounded generational GC step from C++ (e.g. end of frame) to keep frame times smooth.
     void stepGarbageCollector(int kbBudget = 32) noexcept;
     /// Runs a full GC collection cycle (used on scene restart / stop).

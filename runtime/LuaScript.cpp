@@ -21,6 +21,7 @@ extern "C" {
 #include <mutex>
 #include <sstream>
 #include <system_error>
+#include <unordered_set>
 
 namespace lumora {
 
@@ -1071,6 +1072,27 @@ std::unique_ptr<LuaInstance> LuaHost::create(const std::string& file, Entity ent
     return std::unique_ptr<LuaInstance>(new LuaInstance(*this, ref, file));
 }
 
+bool LuaHost::rebindInstance(LuaInstance& instance, std::string& error) {
+    if (L_ == nullptr || !ready_ || instance.ref_ == LUA_NOREF) {
+        error = "LuaLum is not available";
+        return false;
+    }
+    const int classRef = loadClass(instance.file_, error);
+    if (classRef == LUA_NOREF) return false;
+    pushRef(L_, instance.ref_);
+    pushRef(L_, classRef);
+    lua_setmetatable(L_, -2);
+    lua_pop(L_, 1);
+    return true;
+}
+
+double LuaHost::gcMemoryKiB() const noexcept {
+    if (L_ == nullptr) return 0.0;
+    const int kb = lua_gc(L_, LUA_GCCOUNT, 0);
+    const int rem = lua_gc(L_, LUA_GCCOUNTB, 0);
+    return static_cast<double>(kb) + static_cast<double>(rem) / 1024.0;
+}
+
 std::vector<std::string> LuaHost::changedFiles() {
     std::vector<std::string> changed;
     for (auto it = classes_.begin(); it != classes_.end();) {
@@ -1148,6 +1170,8 @@ bool LuaInstance::call(const char* method, int kind, double number) {
 
 bool LuaInstance::start() { return call("start", 0, 0.0); }
 
+bool LuaInstance::onReload() { return call("onReload", 0, 0.0); }
+
 bool LuaInstance::update(float dt) {
     if (!call("_tick", 1, dt)) return false;
     return call("update", 1, dt);
@@ -1207,6 +1231,144 @@ bool LuaHost::checkSyntax(std::string_view code, std::string_view chunkName, std
     }
     lua_close(L);
     return true;
+}
+
+std::vector<LuaParamDecl> parseLuaLumParams(std::string_view source) {
+    std::vector<LuaParamDecl> out;
+    std::unordered_set<std::string> seen;
+
+    auto trim = [](std::string_view sv) -> std::string_view {
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r')) sv.remove_prefix(1);
+        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r')) sv.remove_suffix(1);
+        return sv;
+    };
+
+    auto tryParseFloat = [](std::string_view tok, float& value) -> bool {
+        if (tok.empty()) return false;
+        std::string s(tok);
+        char* end = nullptr;
+        const float v = std::strtof(s.c_str(), &end);
+        if (end == s.c_str() || *end != '\0') return false;
+        value = v;
+        return true;
+    };
+
+    auto tokenize = [](std::string_view sv) -> std::vector<std::string_view> {
+        std::vector<std::string_view> toks;
+        std::size_t i = 0;
+        while (i < sv.size()) {
+            while (i < sv.size() && (sv[i] == ' ' || sv[i] == '\t' || sv[i] == ',')) ++i;
+            if (i >= sv.size()) break;
+            if (sv[i] == '=') {
+                toks.push_back(sv.substr(i, 1));
+                ++i;
+                continue;
+            }
+            const std::size_t start = i;
+            while (i < sv.size() && sv[i] != ' ' && sv[i] != '\t' && sv[i] != ',' && sv[i] != '=') ++i;
+            toks.push_back(sv.substr(start, i - start));
+        }
+        return toks;
+    };
+
+    // Pass 1: explicit `--@param <name> [number|bool] [=] [default] [min..max]` annotations.
+    std::size_t pos = 0;
+    while (pos < source.size()) {
+        const std::size_t nl = source.find('\n', pos);
+        const std::string_view line = trim(source.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos));
+        pos = nl == std::string_view::npos ? source.size() : nl + 1;
+
+        if (line.size() < 8 || line.substr(0, 2) != "--") continue;
+        std::string_view rest = trim(line.substr(2));
+        if (!rest.starts_with("@param")) continue;
+        rest = trim(rest.substr(6));
+        const auto toks = tokenize(rest);
+        if (toks.empty()) continue;
+
+        LuaParamDecl decl;
+        decl.name = std::string(toks[0]);
+        if (decl.name.empty() || seen.contains(decl.name)) continue;
+
+        std::size_t idx = 1;
+        if (idx < toks.size()) {
+            std::string t(toks[idx]);
+            std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (t == "bool" || t == "boolean") {
+                decl.kind = LuaParamDecl::Kind::Bool;
+                ++idx;
+            } else if (t == "number" || t == "float" || t == "int" || t == "integer") {
+                decl.kind = LuaParamDecl::Kind::Number;
+                ++idx;
+            }
+        }
+        if (idx < toks.size() && toks[idx] == "=") ++idx;
+        if (idx < toks.size()) {
+            std::string v(toks[idx]);
+            std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (decl.kind == LuaParamDecl::Kind::Bool) {
+                if (v == "true" || v == "1") {
+                    decl.defaultValue = 1.0f;
+                    ++idx;
+                } else if (v == "false" || v == "0") {
+                    decl.defaultValue = 0.0f;
+                    ++idx;
+                }
+            } else {
+                float num = 0.0f;
+                if (tryParseFloat(toks[idx], num)) {
+                    decl.defaultValue = num;
+                    ++idx;
+                }
+            }
+        }
+        if (idx < toks.size() && decl.kind == LuaParamDecl::Kind::Number) {
+            const std::size_t dots = toks[idx].find("..");
+            if (dots != std::string_view::npos) {
+                float lo = 0.0f;
+                float hi = 0.0f;
+                if (tryParseFloat(toks[idx].substr(0, dots), lo) &&
+                    tryParseFloat(toks[idx].substr(dots + 2), hi) && hi > lo) {
+                    decl.hasRange = true;
+                    decl.minValue = lo;
+                    decl.maxValue = hi;
+                }
+            }
+        }
+        seen.insert(decl.name);
+        out.push_back(std::move(decl));
+    }
+
+    // Pass 2: discover `self:param("name", default)` calls not already declared via `--@param`.
+    std::size_t search = 0;
+    while (search < source.size()) {
+        const std::size_t hit = source.find(":param(", search);
+        if (hit == std::string_view::npos) break;
+        search = hit + 7;
+        while (search < source.size() && (source[search] == ' ' || source[search] == '\t')) ++search;
+        if (search >= source.size() || (source[search] != '"' && source[search] != '\'')) continue;
+        const char quote = source[search++];
+        const std::size_t endQuote = source.find(quote, search);
+        if (endQuote == std::string_view::npos) break;
+        const std::string name(source.substr(search, endQuote - search));
+        search = endQuote + 1;
+        if (name.empty() || seen.contains(name)) continue;
+
+        float def = 0.0f;
+        const std::size_t comma = source.find(',', search);
+        const std::size_t close = source.find(')', search);
+        if (comma != std::string_view::npos && close != std::string_view::npos && comma < close) {
+            const std::string_view defTok = trim(source.substr(comma + 1, close - comma - 1));
+            (void)tryParseFloat(defTok, def);
+        }
+        LuaParamDecl decl;
+        decl.name = name;
+        decl.kind = LuaParamDecl::Kind::Number;
+        decl.defaultValue = def;
+        seen.insert(decl.name);
+        out.push_back(std::move(decl));
+    }
+
+    return out;
 }
 
 namespace lua_debug {

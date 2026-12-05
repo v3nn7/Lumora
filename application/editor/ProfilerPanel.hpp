@@ -32,12 +32,22 @@ private:
     std::deque<double> samples_;
 };
 
-/// CPU/GPU timings (GPU per render-graph pass from timestamp queries), draw statistics and VRAM.
+/// CPU/GPU timings (GPU per render-graph pass from timestamp queries), draw statistics, LuaLum VM and VRAM.
 class LUMORA_EDITOR_API ProfilerPanel final : public QWidget {
     Q_OBJECT
 public:
+    struct ScriptMetrics {
+        bool active = false;
+        double updateMs = 0.0;
+        double gcMs = 0.0;
+        double gcMemoryKiB = 0.0;
+        std::size_t instanceCount = 0;
+    };
     using StatsProvider = std::function<const render::FrameStats*()>;
+    using ScriptStatsProvider = std::function<ScriptMetrics()>;
     ProfilerPanel(render::RenderContext* context, StatsProvider stats, QWidget* parent = nullptr);
+
+    void setScriptStatsProvider(ScriptStatsProvider provider) { scriptStats_ = std::move(provider); }
 
     /// Called every rendered frame with the CPU frame interval.
     void onFrame(double frameIntervalMs);
@@ -47,10 +57,12 @@ private:
 
     render::RenderContext* context_;
     StatsProvider stats_;
+    ScriptStatsProvider scriptStats_;
     FrameTimeGraph* graph_ = nullptr;
     QLabel* fps_ = nullptr;
     QLabel* cpu_ = nullptr;
     QLabel* gpu_ = nullptr;
+    QLabel* lualum_ = nullptr;
     QLabel* scene_ = nullptr;
     QTreeWidget* passes_ = nullptr;
     QProgressBar* vram_ = nullptr;

@@ -1146,9 +1146,25 @@ void ScriptRunner::destroyInstances() {
 }
 
 void ScriptRunner::restartBehaviour(const std::string& behaviour) {
+    std::size_t rebound = 0;
     std::size_t restarted = 0;
+    std::unordered_set<std::uint64_t> preserved;
     for (auto it = instances_.begin(); it != instances_.end();) {
         if (it->behaviour == behaviour) {
+            if (it->kind == Kind::Lua && it->lua && lua_) {
+                std::string err;
+                if (lua_->rebindInstance(*it->lua, err)) {
+                    if (!it->lua->onReload()) reportFailure(*it, "onReload");
+                    preserved.insert(it->entity);
+                    ++rebound;
+                    ++it;
+                    continue;
+                }
+                log::warn("Script", "hot-reload failed for {} (keeping live state): {}", behaviour, err);
+                preserved.insert(it->entity);
+                ++it;
+                continue;
+            }
             release(*it);
             it = instances_.erase(it);
             ++restarted;
@@ -1156,11 +1172,16 @@ void ScriptRunner::restartBehaviour(const std::string& behaviour) {
             ++it;
         }
     }
-    // Entities whose behaviour failed to load before get another chance too.
+    // Entities whose behaviour failed to load before (not in `preserved`) get another chance too.
     for (auto [e, script] : scene_.registry().view<ScriptComponent>().each()) {
-        if (script.behaviour == behaviour) scripted_.erase(static_cast<std::uint64_t>(entt::to_integral(e)));
+        const auto id = static_cast<std::uint64_t>(entt::to_integral(e));
+        if (script.behaviour == behaviour && !preserved.contains(id)) scripted_.erase(id);
     }
-    log::info("Script", "reloaded {} ({} instances)", behaviour, restarted);
+    if (rebound > 0) {
+        log::info("Script", "hot-reloaded {} ({} live instances preserved)", behaviour, rebound);
+    } else {
+        log::info("Script", "reloaded {} ({} instances)", behaviour, restarted);
+    }
 }
 
 void ScriptRunner::checkScriptFiles(double now) {
@@ -1242,6 +1263,7 @@ void ScriptRunner::update(float dt, double simulatedSeconds) {
         checkScriptFiles(simulatedSeconds);
     }
     // Index loop: behaviours may clone entities (appending instances only in finishStep).
+    const auto tUpdateStart = std::chrono::steady_clock::now();
     for (std::size_t i = 0; i < instances_.size();) {
         Instance& instance = instances_[i];
         if (!scene_.registry().valid(toEntity(instance.entity))) {
@@ -1257,8 +1279,14 @@ void ScriptRunner::update(float dt, double simulatedSeconds) {
         }
     }
     finishStep();
+    const auto tGcStart = std::chrono::steady_clock::now();
     // Hybrid C++-managed GC: bounded generational sweep at frame end keeps frame times smooth.
     if (lua_) lua_->stepGarbageCollector(32);
+    const auto tEnd = std::chrono::steady_clock::now();
+    stats_.updateMs = std::chrono::duration<double, std::milli>(tGcStart - tUpdateStart).count();
+    stats_.gcMs = std::chrono::duration<double, std::milli>(tEnd - tGcStart).count();
+    stats_.gcMemoryKiB = lua_ ? lua_->gcMemoryKiB() : 0.0;
+    stats_.instanceCount = instances_.size();
 }
 
 void ScriptRunner::setProjectRoot(std::filesystem::path root) {

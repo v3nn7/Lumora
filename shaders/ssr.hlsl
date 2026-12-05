@@ -86,7 +86,7 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     const float frame = gPush.param3;
     float3 R = reflect(-V, N);
     // Dead-on camera-facing reflections have cameraFade == 0 anyway; skip the 64-step march.
-    if (!jitter && dot(R, V) >= 0.98) {
+    if (!jitter && dot(R, V) >= 0.995) {
         gOut[p] = 0.0;
         return;
     }
@@ -166,8 +166,9 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         float rawDepth = depthTex.Load(int3(q, 0)).r;
         float sceneDepth = viewDepth(rawDepth, near);
         float stepDepth = abs(rayDepth - prevRayDepth);
-        // Bound thickness so rays clipped near the camera do not snap onto foreground walls.
-        float thickness = 0.04 + 0.015 * sceneDepth + min(stepDepth, 0.15 + 0.03 * sceneDepth);
+        // Generous distance-scaled slab thickness so curved surfaces (cylinders/spheres) do not
+        // slip through between depth-march steps while still rejecting distant foreground walls.
+        float thickness = 0.08 + 0.025 * sceneDepth + min(stepDepth * 1.35, 0.35 + 0.05 * sceneDepth);
         float depthDiff = rayDepth - sceneDepth;
         bool awayFromOrigin = dot(float2(q - fullP), float2(q - fullP)) >= 2.25;
         if (rawDepth > 0.0 && awayFromOrigin && prevInFront && depthDiff > 0.0 && depthDiff < thickness) {
@@ -201,19 +202,19 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         float hitSceneDepth = viewDepth(hitRawDepth, near);
         float hitRayDepth = 1.0 / lerp(k0, k1, hi);
         float finalStepDepth = abs(hitRayDepth - 1.0 / lerp(k0, k1, lo));
-        float finalThickness = 0.06 + 0.02 * hitSceneDepth + min(finalStepDepth, 0.15 + 0.03 * hitSceneDepth);
+        float finalThickness = 0.12 + 0.035 * hitSceneDepth + min(finalStepDepth * 1.5, 0.35 + 0.05 * hitSceneDepth);
         float3 hitNormal = normalTex.Load(int3(hitPixel, 0)).xyz;
         float hitNormalLen2 = dot(hitNormal, hitNormal);
         bool awayFromOrigin = dot(float2(hitPixel - fullP), float2(hitPixel - fullP)) >= 2.25;
-        // Validate after bisection: must be a real front-facing surface (never a back face,
-        // coplanar self-hit, sky pixel, or silhouette snap onto a closer foreground wall).
+        // Validate after bisection: allow grazing hits on curved geometry (dot < 0.25) while still
+        // rejecting true back-faces, coplanar self-hits, sky pixels, and foreground wall snaps.
         bool validDepth = hitRawDepth > 0.0 && abs(hitRayDepth - hitSceneDepth) < finalThickness;
-        bool frontFacing = hitNormalLen2 >= 0.25 && dot(hitNormal * rsqrt(hitNormalLen2), R) < -0.02;
+        bool frontFacing = hitNormalLen2 >= 0.25 && dot(hitNormal * rsqrt(hitNormalLen2), R) < 0.25;
         if (awayFromOrigin && validDepth && frontFacing) {
             float3 reflected = colorTex.SampleLevel(gSamplers[0], hitUv, 0.0).rgb;
-            float2 edge = smoothstep(0.0, 0.08, min(hitUv, 1.0 - hitUv));
-            float cameraFade = 1.0 - smoothstep(0.75, 0.98, dot(R, V));
-            float confidence = edge.x * edge.y * (1.0 - smoothstep(0.85, 1.0, hi)) * cameraFade;
+            float2 edge = smoothstep(0.0, 0.06, min(hitUv, 1.0 - hitUv));
+            float cameraFade = 1.0 - smoothstep(0.90, 0.995, dot(R, V));
+            float confidence = edge.x * edge.y * (1.0 - smoothstep(0.92, 1.0, hi)) * cameraFade;
             result = float4(min(reflected, 256.0), confidence);
         }
     }
@@ -297,10 +298,9 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     float3 result = color.rgb;
     if (totalWeight > 1e-5) {
         float3 reflected = radiance / totalWeight;
-        // Smooth confidence curve: isolated noisy hits fade cleanly into environment IBL instead of sparkling.
-        float rawTrust = confidence / max(hitTotal, 1e-5);
-        float trust = smoothstep(0.08, 0.75, rawTrust);
-        trust *= 1.0 - smoothstep(fadeRoughness * 0.55, fadeRoughness, roughness);
+        // `sampleColor` already blends misses to `environment` via `ray.a`, so avoid squaring
+        // confidence here (which previously dimmed and clipped valid reflections near edges).
+        float trust = 1.0 - smoothstep(fadeRoughness * 0.55, fadeRoughness, roughness);
         float3 weight = gTextures[asuint(gPush.param1)].Load(int3(p, 0)).rgb;
         result = max(color.rgb + weight * (reflected - environment) * trust, 0.0);
     }

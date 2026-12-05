@@ -15,10 +15,10 @@ float2 shadowVogelDisk(int sampleIndex, int sampleCount, float phi) {
     return float2(cos(theta), sin(theta)) * r;
 }
 
-/// Deterministic world-anchored rotation angle (avoids swimming while breaking up shadow texel stair-steps).
+/// Smooth high-frequency world-anchored rotation angle (avoids swimming and eliminates coarse 1.5 cm stair-steps).
 float shadowDiskAngle(float3 worldPos) {
-    float3 q = floor(worldPos * 64.0);
-    return frac(sin(dot(q, float3(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2831853;
+    float2 seed = worldPos.xz * 192.0 + float2(worldPos.y * 73.1, -worldPos.y * 41.7);
+    return frac(52.9829189 * frac(dot(seed, float2(0.06711056, 0.00583715)))) * 6.2831853;
 }
 
 // ---- Spot and point light shadows: 8x8 tiles of a second depth atlas ----------------------
@@ -36,7 +36,7 @@ float localShadow(GpuLight light, float3 position, float3 normal, float distance
         tile += a.x >= a.y && a.x >= a.z ? (d.x > 0.0 ? 0 : 1) : (a.y >= a.z ? (d.y > 0.0 ? 2 : 3) : (d.z > 0.0 ? 4 : 5));
     }
     // Normal offset grows with the distance (texels get larger further from the light).
-    float3 p = position + normal * (0.015 + distance * 0.005);
+    float3 p = position + normal * (0.008 + distance * 0.003);
     float4 clip = mul(gFrame.localShadowMatrices[tile], float4(p, 1.0));
     if (clip.w <= 0.0) {
         return 1.0;
@@ -53,9 +53,9 @@ float localShadow(GpuLight light, float3 position, float3 normal, float distance
     float2 uv = clamp(tileOrigin + (ndc.xy * 0.5 + 0.5) / grid, tileMin, tileMax);
     uint atlas = asuint(gPush.param0);
     uint smp = (uint)gFrame.shadowParams.y;
-    float depth = ndc.z - 0.0005;
+    float depth = ndc.z - 0.00025;
     float phi = shadowDiskAngle(position);
-    float radius = texel * 2.25;
+    float radius = texel * 1.85;
     // Adaptive 12-tap Vogel-disk PCF: 4-tap early-out for interior lit/shadowed pixels (~85% of screen),
     // Adaptive 24-tap rotated Vogel-disk soft PCF: 4-tap pre-check skips 20 taps in fully lit/shadowed
     // interiors while delivering ultra-smooth 24-tap soft penumbra on every shadow edge.
@@ -142,7 +142,7 @@ float filteredShadow(float3 coords, float2 depthSlope) {
 /// Visibility in one cascade: normal offset scaled to the cascade's texel size (more at grazing
 /// angles), then the filtered comparison with a receiver-plane bias from the depth gradient.
 float cascadeVisibility(uint c, float3 worldPosition, float3 normal, float ndotl, float3 dpdx, float3 dpdy) {
-    float offset = gFrame.cascadeTexelWorld[c] * (0.75 + 2.0 * (1.0 - ndotl));
+    float offset = gFrame.cascadeTexelWorld[c] * (0.55 + 1.4 * (1.0 - ndotl));
     float3 coords = cascadeCoords(c, worldPosition + normal * offset);
     if (coords.z >= 1.0) {
         return 1.0;
@@ -199,7 +199,7 @@ float vsmShadow(float3 worldPosition, float3 normal, float3 toLight) {
     [loop] for (uint l = vsmFirstLevel(worldPosition); l < levels; ++l) {
         float pageWorld = 2.0 * gFrame.vsmParams.y * exp2((float)l) / pages;
         float texelWorld = pageWorld / texels;
-        float3 p = worldPosition + normal * texelWorld * (1.0 + 2.0 * (1.0 - ndotl));
+        float3 p = worldPosition + normal * texelWorld * (0.45 + 1.05 * (1.0 - ndotl));
         float3 ls = mul(gFrame.vsmLightView, float4(p, 1.0)).xyz;
         float2 pageCoords = ls.xy / pageWorld;
         float2 page = floor(pageCoords);
@@ -214,11 +214,32 @@ float vsmShadow(float3 worldPosition, float3 normal, float3 toLight) {
         float2 pageMin = (physical + 1.5 / texels) / pool;
         float2 pageMax = (physical + 1.0 - 1.5 / texels) / pool;
         float2 uv = (physical + inPage) / pool;
-        float depth = (ls.z - gFrame.vsmDepth.x) * gFrame.vsmDepth.y - texelWorld * 1.6 * gFrame.vsmDepth.y;
-        // Adaptive 32-tap rotated Vogel-disk soft PCF: 4-tap pre-check skips 28 taps in fully lit/shadowed
-        // interiors while delivering cinema-grade 32-tap ultra-smooth penumbra on every shadow edge.
+        float depth = (ls.z - gFrame.vsmDepth.x) * gFrame.vsmDepth.y - texelWorld * 0.85 * gFrame.vsmDepth.y;
+        // PCSS-style 8-tap blocker search for physically realistic distance-based penumbra softening:
+        // razor-sharp contact shadows near occluders, smoothly widening penumbra further away.
         float phi = shadowDiskAngle(worldPosition);
-        float radius = inv * 2.75;
+        float searchRadius = inv * 5.0;
+        float poolTexels = pool * texels;
+        int maxPoolCoord = (int)poolTexels - 1;
+        float blockerSum = 0.0;
+        float blockerCount = 0.0;
+        [unroll] for (int b = 0; b < 8; ++b) {
+            float2 bUv = clamp(uv + shadowVogelDisk(b, 8, phi) * searchRadius, pageMin, pageMax);
+            int2 bCoord = clamp(int2(bUv * poolTexels), int2(0, 0), int2(maxPoolCoord, maxPoolCoord));
+            float occDepth = gTextures[gPush.index1].Load(int3(bCoord, 0)).r;
+            if (occDepth < depth) {
+                blockerSum += occDepth;
+                blockerCount += 1.0;
+            }
+        }
+        if (blockerCount < 0.5) {
+            return 1.0;  // fully lit interior: skip PCF entirely
+        }
+        float avgBlocker = blockerSum / blockerCount;
+        float blockerDist = max(depth - avgBlocker, 0.0);
+        float radius = clamp(0.85 + blockerDist * 110.0, 0.85, 5.5) * inv;
+        // Adaptive 32-tap rotated Vogel-disk soft PCF: 4-tap pre-check skips 28 taps in fully shadowed
+        // interiors while delivering cinema-grade 32-tap ultra-smooth PCSS penumbra on every shadow edge.
         float sum = 0.0;
         [unroll] for (int i = 0; i < 4; ++i) {
             float2 sampleUv = clamp(uv + shadowVogelDisk(i * 8, 32, phi) * radius, pageMin, pageMax);

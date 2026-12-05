@@ -18,6 +18,7 @@ lumora_engine_module(core
     SOURCES
         core/Log.cpp
         core/CrashHandler.cpp
+        core/PakArchive.cpp
         core/Uuid.cpp
         core/FileSystem.cpp
         core/JobSystem.cpp
@@ -27,6 +28,7 @@ lumora_engine_module(core
         core/FiberJobSystem.cpp
         platform/Paths.cpp
     DEPS Threads::Threads)
+target_link_libraries(lumora_core PRIVATE lumora_monocypher)
 if(LUMORA_ENABLE_TRACY)
     target_link_libraries(lumora_core PUBLIC Tracy::TracyClient)
     target_compile_definitions(lumora_core PUBLIC LUMORA_TRACY_ENABLED=1)

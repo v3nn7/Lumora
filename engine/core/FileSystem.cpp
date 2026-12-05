@@ -1,5 +1,8 @@
 #include "core/FileSystem.hpp"
 
+#include "core/PakArchive.hpp"
+
+#include <cstring>
 #include <fstream>
 #include <system_error>
 
@@ -10,6 +13,12 @@ template <class Container>
 Result<Container> readWhole(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
+        // VFS fallback: read transparently from mounted encrypted Game.lpak in exported games.
+        if (auto pakBytes = PakReader::readGlobalByPath(path)) {
+            Container data(pakBytes->size(), typename Container::value_type{});
+            if (!pakBytes->empty()) std::memcpy(data.data(), pakBytes->data(), pakBytes->size());
+            return data;
+        }
         return makeError("cannot open '{}' for reading", path.string());
     }
     const std::streamsize size = file.tellg();

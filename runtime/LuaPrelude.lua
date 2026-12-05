@@ -146,6 +146,24 @@ end
 function Behaviour:setLight2D(intensity, radius, e)
     return engine.sprite2d(e or self.entity, 7, math.floor((intensity or 1.0) * 1000), 0, radius or 0, 0) ~= 0
 end
+-- Physics Joints (Fixed=0, Hinge=1, Ball=2, Slider=3, Distance=4)
+function Behaviour:setJointMotor(speed, force, e)
+    return engine.sprite2d(e or self.entity, 8, 0, 0, speed or 0, math.floor((force or 0) * 1000)) ~= 0
+end
+local kJointTypes = { fixed = 0, hinge = 1, ball = 2, slider = 3, distance = 4 }
+function Behaviour:attachJoint(target, jointType, maxDistance, spring, e)
+    local targetEnt = -1
+    if type(target) == "string" then
+        targetEnt = self:find(target) or -1
+    elseif type(target) == "number" then
+        targetEnt = target
+    end
+    local tId = type(jointType) == "string" and (kJointTypes[string.lower(jointType)] or 4) or (jointType or 4)
+    return engine.sprite2d(e or self.entity, 9, tId, targetEnt, maxDistance or 1.0, math.floor((spring or 0.0) * 1000)) ~= 0
+end
+function Behaviour:breakJoint(e)
+    return engine.sprite2d(e or self.entity, 10, 0, 0, 0, 0) ~= 0
+end
 function Behaviour:addImpulse(v, e) engine.addForce(e or self.entity, v.x, v.y, v.z, true) end
 --- Returns nil, or { entity, point, normal, distance }.
 function Behaviour:raycast(origin, direction, maxDistance)

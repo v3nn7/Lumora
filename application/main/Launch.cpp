@@ -8,6 +8,7 @@
 #include "common/Theme.hpp"
 #include "core/CrashHandler.hpp"
 #include "core/Log.hpp"
+#include "core/PakArchive.hpp"
 #include "core/Version.hpp"
 #include "editor/EditorWindow.hpp"
 #include "main/Application.hpp"
@@ -76,12 +77,22 @@ int runGui(int argc, char** argv, lumora::app::AppOptions options, lumora::app::
             });
             break;
         }
-        case AppMode::Play:
+        case AppMode::Play: {
+            const std::filesystem::path pakPath = std::filesystem::path(options.projectPath) / "Game.lpak";
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(pakPath, ec)) {
+                if (auto mounted = lumora::PakReader::mountGlobal(pakPath); !mounted) {
+                    lumora::log::error("Pak", "failed to mount {}: {}", pakPath.string(), mounted.error().message);
+                    return 1;
+                }
+                lumora::log::info("Pak", "mounted encrypted archive {}", pakPath.string());
+            }
             if (!application.runPlayer(QString::fromStdString(options.projectPath),
                                        {options.hostGamePort, options.joinGameAddress, options.sessionPassword})) {
                 return 1;
             }
             break;
+        }
         case AppMode::Headless:
             break;
     }

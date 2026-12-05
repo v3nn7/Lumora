@@ -3207,6 +3207,7 @@ void EditorWindow::exportGameDialog() {
         QCoreApplication::processEvents();
         return !progress.wasCanceled();
     };
+    request.packAndEncrypt = true;
     auto launcher = app::exportGame(request);
     progress.reset();
     if (!launcher) {

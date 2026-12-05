@@ -2,7 +2,9 @@
 
 #include "common/ProjectUi.hpp"
 #include "core/Log.hpp"
+#include "core/PakArchive.hpp"
 #include "renderer/TextureCooker.hpp"
+#include "runtime/LuaScript.hpp"
 
 #include <QCoreApplication>
 
@@ -230,15 +232,58 @@ Result<fs::path> exportGame(const GameExport& request) {
         if (fs::is_regular_file(runtime / file, ec)) fs::copy_file(runtime / file, request.output / file, ec);
     }
 
-    // The project, without editor state: Saved/ holds caches and thumbnails; Luau (.luau/.lua) and
-    // visual scripts (.lgraph) run directly from source on every platform.
+    // The project, without editor state: Saved/ holds caches and thumbnails; LuaLum (.lualum/.luau/.lua) and
+    // visual scripts (.lgraph) run on every platform. When `packAndEncrypt` is enabled, all scripts are compiled
+    // to stripped Lua 5.4 bytecode and packed + encrypted (XChaCha20-Poly1305) into `Game/Game.lpak`.
+    if (request.packAndEncrypt) {
+        PakWriter pak;
+        for (auto it = fs::recursive_directory_iterator(request.projectRoot, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            const fs::path rel = fs::relative(it->path(), request.projectRoot, ec);
+            if (rel.empty()) continue;
+            const std::string first = rel.begin()->string();
+            if (first == "Saved" || first == ".git" || first == "Cooked") {
+                if (it->is_directory()) it.disable_recursion_pending();
+                continue;
+            }
+            if (!it->is_regular_file()) continue;
+            std::ifstream in(it->path(), std::ios::binary);
+            if (!in) return makeError("cannot read {} for Game.lpak", it->path().string());
+            const std::string raw((std::istreambuf_iterator<char>(in)), {});
+            const auto ext = rel.extension();
+            const bool isLua = (first == "Scripts") && (ext == ".lualum" || ext == ".luau" || ext == ".lua");
+            if (isLua) {
+                std::vector<std::uint8_t> bytecode;
+                std::string compileErr;
+                if (!LuaHost::compileBytecode(raw, rel.generic_string(), bytecode, compileErr, true)) {
+                    return makeError("cannot compile {}: {}", rel.generic_string(), compileErr);
+                }
+                pak.addFile(rel.generic_string(), bytecode, true);
+            } else {
+                const auto* bytes = reinterpret_cast<const std::uint8_t*>(raw.data());
+                pak.addFile(rel.generic_string(), std::span<const std::uint8_t>(bytes, raw.size()), false);
+            }
+        }
+        if (auto written = pak.write(request.output / "Game" / "Game.lpak", request.encryptionPassphrase); !written) {
+            return std::unexpected(written.error());
+        }
+        log::info("Export", "packed & encrypted {} files into Game/Game.lpak (stripped LuaLum bytecode)", pak.fileCount());
+    }
+
     auto copied = copyTree(request.projectRoot, request.output / "Game", [&](const fs::path& relative) {
         const std::string first = relative.begin()->string();
         if (first == "Saved" || first == ".git" || first == "Cooked") return true;
-        if (first != "Scripts") return false;
         std::error_code e;
         if (fs::is_directory(request.projectRoot / relative, e)) return false;
         const auto ext = relative.extension();
+        if (request.packAndEncrypt) {
+            // Everything packed & encrypted inside Game/Game.lpak; keep only the .lumora descriptor on disk.
+            if (ext == ".lualum" || ext == ".luau" || ext == ".lua" || ext == ".lgraph" ||
+                ext == ".lscene" || ext == ".lmat" || ext == ".lmgraph" || ext == ".lprefab" || ext == ".lui") {
+                return true;
+            }
+        }
+        if (first != "Scripts") return false;
         return ext != ".lualum" && ext != ".luau" && ext != ".lua" && ext != ".lgraph";
     });
     if (!copied) return std::unexpected(copied.error());

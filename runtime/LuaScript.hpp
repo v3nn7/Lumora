@@ -162,6 +162,12 @@ public:
     /// Checks Lua source syntax without executing it; returns false with `error` set on syntax error.
     [[nodiscard]] static bool checkSyntax(std::string_view code, std::string_view chunkName, std::string& error);
 
+    /// Compiles LuaLum source into Lua 5.4 binary bytecode (`lua_dump`). When `stripDebugInfo` is true,
+    /// all source strings, comments, local variable names, and line tables are stripped for exported builds.
+    [[nodiscard]] static bool compileBytecode(std::string_view code, std::string_view chunkName,
+                                              std::vector<std::uint8_t>& outBytecode, std::string& error,
+                                              bool stripDebugInfo = true);
+
     /// Longest time a single call may take before it is aborted.
     void setTimeLimit(std::chrono::milliseconds limit) noexcept { timeLimit_ = limit; }
     /// Most memory the Luau state may hold; allocations beyond it fail inside the script.

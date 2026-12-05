@@ -3,6 +3,7 @@
 #include "TestUtils.hpp"
 
 #include "common/GameExporter.hpp"
+#include "core/PakArchive.hpp"
 #include "input/InputState.hpp"
 #include "project/Project.hpp"
 #include "runtime/LuaScript.hpp"
@@ -174,4 +175,43 @@ TEST(GameExport, WritesARunnableStandaloneGame) {
     ASSERT_TRUE(run.waitForFinished(60000));
     EXPECT_EQ(run.exitCode(), 0) << run.readAllStandardError().toStdString();
     EXPECT_TRUE(run.readAllStandardOutput().contains("Project 'Demo' OK"));
+}
+
+TEST(GameExport, PacksAndEncryptsScriptsIntoGameLpak) {
+    test::TempDir dir;
+    auto project = Project::create(dir.path() / "Demo", "Demo", ProjectTemplate::BasicScene);
+    ASSERT_TRUE(project.has_value()) << project.error().message;
+    std::filesystem::create_directories(dir.path() / "Demo" / "Scripts");
+    std::ofstream(dir.path() / "Demo" / "Scripts" / "Hero.lualum")
+        << "-- SECRET_EXPORT_COMMENT\nlocal H = LuaLum.extend()\nfunction H:start() local hiddenName = 99 end\nreturn H\n";
+
+    const std::string target = app::hostPlatform();
+    const auto fakeRuntime = dir.path() / "Runtime";
+    std::filesystem::create_directories((fakeRuntime / app::playerExecutable(target)).parent_path());
+    std::ofstream(fakeRuntime / app::playerExecutable(target)) << "player";
+
+    app::GameExport req;
+    req.projectRoot = dir.path() / "Demo";
+    req.name = "Demo";
+    req.output = dir.path() / "ExportPacked";
+    req.runtimeRoot = fakeRuntime;
+    req.platform = target;
+    req.packAndEncrypt = true;
+
+    auto launcher = app::exportGame(req);
+    ASSERT_TRUE(launcher.has_value()) << launcher.error().message;
+    const auto pakPath = req.output / "Game" / "Game.lpak";
+    ASSERT_TRUE(std::filesystem::exists(pakPath));
+    EXPECT_FALSE(std::filesystem::exists(req.output / "Game" / "Scripts" / "Hero.lualum"))
+        << "plain-text LuaLum source must not be shipped when packAndEncrypt is enabled";
+
+    PakReader reader;
+    ASSERT_TRUE(reader.open(pakPath).has_value());
+    bool isBytecode = false;
+    auto bytes = reader.read("Scripts/Hero.lualum", &isBytecode);
+    ASSERT_TRUE(bytes.has_value());
+    EXPECT_TRUE(isBytecode);
+    const std::string bc(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+    EXPECT_EQ(bc.find("SECRET_EXPORT_COMMENT"), std::string::npos);
+    EXPECT_EQ(bc.find("hiddenName"), std::string::npos);
 }

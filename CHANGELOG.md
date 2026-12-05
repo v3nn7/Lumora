@@ -3,6 +3,27 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.2.6 — Encrypted Game.lpak VFS, Stripped LuaLum Bytecode & LuaLum Physics Joint API
+
+Security, distribution, and physics scripting release adding encrypted asset/script packaging for
+exported games and runtime Jolt Physics joint control from LuaLum:
+
+- **Encrypted `Game.lpak` Container + Full VFS**:
+  - Added `PakWriter` / `PakReader` (`engine/core/PakArchive.hpp/.cpp`) using **XChaCha20-Poly1305**
+    authenticated encryption (via Monocypher) with a fresh 128-bit random salt per export, per-file
+    192-bit nonces, path-bound AAD, encrypted table of contents, and Poly1305 tamper detection.
+  - Wired transparent VFS fallback into `fs::readTextFile` / `fs::readBinaryFile`, `LuaHost::loadClass`,
+    `require()`, and `Launch.cpp` (`--play`), so exported games mount `Game/Game.lpak` automatically
+    with zero plain-text scripts, scenes, graphs, or materials exposed on disk.
+- **Stripped LuaLum Bytecode Compilation**:
+  - Added `LuaHost::compileBytecode(..., strip=true)` (`lua_dump` with debug stripping) to compile
+    `.lualum`/`.lua` scripts into binary Lua 5.4 bytecode without source code, comments, local
+    variable names, or line tables during `GameExporter` release exports.
+- **LuaLum Physics Joint API**:
+  - Added `self:attachJoint(target, type, maxDistance, spring)`, `self:setJointMotor(speed, force)`,
+    and `self:breakJoint()` for runtime Jolt Physics doors, hinges, ropes/grappling hooks, and
+    breakable chains, plus IDE autocomplete in `LuauAnalyzer`.
+
 ## 0.2.5 — LuaLum VM (Lua 5.4.8), Projected PBR Decals, PCSS Shadows & Fixed SSR, 2D Lighting, Multi-Core Transforms & Crash Handler
 
 Major stable release replacing Luau with Lumora's vendored single-TU Lua 5.4.8 **LuaLum** runtime,

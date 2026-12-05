@@ -1,5 +1,6 @@
 #include "runtime/LuaScript.hpp"
 
+#include "core/PakArchive.hpp"
 #include "runtime/net/NetSession.hpp"
 
 #include "runtime/ScriptNames.hpp"
@@ -555,14 +556,35 @@ int lRequire(lua_State* L) {
     lua_pop(L, 1);
     std::string base = name;
     std::replace(base.begin(), base.end(), '.', '/');
-    std::string relative = "Scripts/" + base + ".luau";
+    std::string relative = "Scripts/" + base + ".lualum";
     if (!safeRelative(relative)) {
         luaL_error(L, "require: invalid module name '%s'", name.c_str());
     }
+
+    // 1. Check mounted encrypted Game.lpak first (supports stripped binary bytecode).
+    for (const char* ext : {".lualum", ".luau", ".lua"}) {
+        const std::string candidate = "Scripts/" + base + ext;
+        bool isBytecode = false;
+        if (auto pakBytes = PakReader::readGlobal(candidate, &isBytecode)) {
+            const std::string chunk = "@" + candidate;
+            const int status = luaL_loadbufferx(L, reinterpret_cast<const char*>(pakBytes->data()), pakBytes->size(),
+                                                chunk.c_str(), isBytecode ? "b" : "t");
+            if (status != LUA_OK) lua_error(L);
+            lua_call(L, 0, 1);
+            if (lua_isnil(L, -1)) {
+                lua_pop(L, 1);
+                lua_pushboolean(L, 1);
+            }
+            lua_pushvalue(L, -1);
+            lua_setfield(L, -3, name.c_str());
+            return 1;
+        }
+    }
+
     bool ok = false;
     std::string code = readFile(hostOf(L).projectRoot() / relative, ok);
     if (!ok) {
-        relative = "Scripts/" + base + ".lualum";
+        relative = "Scripts/" + base + ".luau";
         code = readFile(hostOf(L).projectRoot() / relative, ok);
     }
     if (!ok) {
@@ -1016,21 +1038,38 @@ int LuaHost::loadClass(const std::string& file, std::string& error) {
         error = std::format("'{}' must be a path inside the project", file);
         return LUA_NOREF;
     }
-    const std::filesystem::path path = root_ / file;
-    bool ok = false;
-    const std::string code = readFile(path, ok);
-    if (!ok) {
-        error = std::format("{} not found", file);
-        return LUA_NOREF;
-    }
-    std::error_code ec;
-    const auto modified = std::filesystem::last_write_time(path, ec);
-
     const std::string chunk = "@" + file;
-    const bool compileNative = codeGenReady_ && !debuggerActive();
-    if (!compileAndLoad(L_, code, chunk, 0, compileNative, error)) {
-        classes_[file] = {LUA_NOREF, modified};  // remembered so the editor only reports it again after a change
-        return LUA_NOREF;
+    std::filesystem::file_time_type modified{};
+    bool loadedFromPak = false;
+    bool isBytecode = false;
+    if (auto pakBytes = PakReader::readGlobal(file, &isBytecode)) {
+        const int status = luaL_loadbufferx(L_, reinterpret_cast<const char*>(pakBytes->data()), pakBytes->size(),
+                                            chunk.c_str(), isBytecode ? "b" : "t");
+        if (status != LUA_OK) {
+            const char* msg = lua_tostring(L_, -1);
+            error = msg != nullptr ? msg : "bytecode load error";
+            lua_pop(L_, 1);
+            classes_[file] = {LUA_NOREF, modified};
+            return LUA_NOREF;
+        }
+        loadedFromPak = true;
+    }
+    if (!loadedFromPak) {
+        const std::filesystem::path path = root_ / file;
+        bool ok = false;
+        const std::string code = readFile(path, ok);
+        if (!ok) {
+            error = std::format("{} not found", file);
+            return LUA_NOREF;
+        }
+        std::error_code ec;
+        modified = std::filesystem::last_write_time(path, ec);
+
+        const bool compileNative = codeGenReady_ && !debuggerActive();
+        if (!compileAndLoad(L_, code, chunk, 0, compileNative, error)) {
+            classes_[file] = {LUA_NOREF, modified};  // remembered so the editor only reports it again after a change
+            return LUA_NOREF;
+        }
     }
     if (!protectedCall(0, 1, error)) {
         classes_[file] = {LUA_NOREF, modified};
@@ -1230,6 +1269,38 @@ bool LuaHost::checkSyntax(std::string_view code, std::string_view chunkName, std
         return false;
     }
     lua_close(L);
+    return true;
+}
+
+bool LuaHost::compileBytecode(std::string_view code, std::string_view chunkName,
+                              std::vector<std::uint8_t>& outBytecode, std::string& error, bool stripDebugInfo) {
+    outBytecode.clear();
+    error.clear();
+    lua_State* L = luaL_newstate();
+    if (L == nullptr) {
+        error = "out of memory";
+        return false;
+    }
+    const std::string label = chunkName.empty() ? std::string("=script.lualum") : ("=" + std::string(chunkName));
+    if (luaL_loadbufferx(L, code.data(), code.size(), label.c_str(), "t") != LUA_OK) {
+        const char* msg = lua_tostring(L, -1);
+        error = msg != nullptr ? msg : "syntax error";
+        lua_close(L);
+        return false;
+    }
+    auto writer = [](lua_State*, const void* p, std::size_t sz, void* ud) -> int {
+        auto* dst = static_cast<std::vector<std::uint8_t>*>(ud);
+        const auto* bytes = static_cast<const std::uint8_t*>(p);
+        dst->insert(dst->end(), bytes, bytes + sz);
+        return 0;
+    };
+    const int dumpStatus = lua_dump(L, writer, &outBytecode, stripDebugInfo ? 1 : 0);
+    lua_close(L);
+    if (dumpStatus != 0) {
+        outBytecode.clear();
+        error = "lua_dump failed";
+        return false;
+    }
     return true;
 }
 

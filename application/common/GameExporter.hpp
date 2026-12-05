@@ -50,6 +50,12 @@ struct GameExport {
     std::vector<std::string>* warnings = nullptr;
     /// Texture cooking progress (see render::cookTextures); returning false cancels the export.
     std::function<bool(std::size_t done, std::size_t total, const std::string& key)> progress;
+    /// When true, compiles LuaLum scripts into stripped Lua 5.4 bytecode (`lua_dump(..., strip=1)`)
+    /// and packs + encrypts scripts and game files into `Game/Game.lpak` (XChaCha20-Poly1305),
+    /// omitting plain-text `.lualum`/`.luau`/`.lua` files from the exported folder.
+    bool packAndEncrypt = false;
+    /// Optional custom encryption key for `Game.lpak` (empty = built-in runtime key + random salt).
+    std::string encryptionPassphrase;
 };
 [[nodiscard]] Result<std::filesystem::path> exportGame(const GameExport& request);
 

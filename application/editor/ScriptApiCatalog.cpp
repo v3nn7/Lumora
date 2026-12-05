@@ -83,6 +83,11 @@ constexpr ScriptApiEntry kApi[] = {
     {S::Behaviour, "gamepadButton", "gamepadButton(button)", "Controller button held"},
     {S::Behaviour, "gamepadPressed", "gamepadPressed(button)", "Controller button pressed this step"},
     {S::Behaviour, "gamepadAxis", "gamepadAxis(axis)", "Stick -1..1, trigger 0..1"},
+    {S::Behaviour, "touchCount", "touchCount()", "Number of active touch points on a touchscreen"},
+    {S::Behaviour, "touchPosition", "touchPosition(index)", "Active touch screen position (1-based index) as Vec3"},
+    {S::Behaviour, "touchDelta", "touchDelta(index)", "Active touch movement delta this frame (1-based index) as Vec3"},
+    {S::Behaviour, "pinchDelta", "pinchDelta()", "Two-finger pinch zoom delta this frame"},
+    {S::Behaviour, "isMobile", "isMobile()", "True when running on a mobile platform (Android)"},
     // Time, logging, timers
     {S::Behaviour, "time", "time()", "Simulated seconds since play started"},
     {S::Behaviour, "log", "log(...)", "Write to the Console"},

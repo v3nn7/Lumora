@@ -580,6 +580,13 @@ float apiInput(void* c, int kind, int code, const char* name) {
             return input != nullptr && code >= 0 && code < static_cast<int>(GamepadAxis::Count)
                        ? input->axis(static_cast<GamepadAxis>(code))
                        : 0.0f;
+        case 7: return input != nullptr ? static_cast<float>(input->touchCount()) : 0.0f;
+        case 8: return input != nullptr && code >= 0 ? input->touchAt(static_cast<std::size_t>(code)).position.x : 0.0f;
+        case 9: return input != nullptr && code >= 0 ? input->touchAt(static_cast<std::size_t>(code)).position.y : 0.0f;
+        case 10: return input != nullptr && code >= 0 ? input->touchAt(static_cast<std::size_t>(code)).delta.x : 0.0f;
+        case 11: return input != nullptr && code >= 0 ? input->touchAt(static_cast<std::size_t>(code)).delta.y : 0.0f;
+        case 12: return input != nullptr ? input->pinchDelta() : 0.0f;
+        case 13: return InputState::isMobilePlatform() ? 1.0f : 0.0f;
         default: return 0.0f;
     }
 }

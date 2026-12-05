@@ -199,6 +199,17 @@ function Behaviour:gamepadConnected() return engine.input(3, 0, "") ~= 0 end
 function Behaviour:gamepadButton(b) return engine.input(4, index(padButtons, b, "gamepad button"), "") ~= 0 end
 function Behaviour:gamepadPressed(b) return engine.input(5, index(padButtons, b, "gamepad button"), "") ~= 0 end
 function Behaviour:gamepadAxis(a) return engine.input(6, index(padAxes, a, "gamepad axis"), "") end
+function Behaviour:touchCount() return engine.input(7, 0, "") end
+function Behaviour:touchPosition(i)
+    local idx = math.max(0, math.floor((i or 1) - 1))
+    return vec3(engine.input(8, idx, ""), engine.input(9, idx, ""), 0)
+end
+function Behaviour:touchDelta(i)
+    local idx = math.max(0, math.floor((i or 1) - 1))
+    return vec3(engine.input(10, idx, ""), engine.input(11, idx, ""), 0)
+end
+function Behaviour:pinchDelta() return engine.input(12, 0, "") end
+function Behaviour:isMobile() return engine.input(13, 0, "") ~= 0 end
 
 -- Time and logging
 function Behaviour:time() return engine.time() end

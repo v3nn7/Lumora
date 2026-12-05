@@ -78,6 +78,11 @@ void EditorViewportClient::viewportTick(float dt, const InputState& input, bool 
                 const float worldPerPixel = (2.0f * orthoSize2D) / vpH;
                 camera2DPos.x -= input.mouseDelta().x * worldPerPixel;
                 camera2DPos.y += input.mouseDelta().y * worldPerPixel;
+            } else if (input.touchCount() == 1) {
+                const TouchPoint tp = input.touchAt(0);
+                const float worldPerPixel = (2.0f * orthoSize2D) / vpH;
+                camera2DPos.x -= tp.delta.x * worldPerPixel;
+                camera2DPos.y += tp.delta.y * worldPerPixel;
             }
             const float scroll = input.scrollDelta();
             if (std::abs(scroll) > 1e-4f) {

@@ -30,6 +30,15 @@ enum class GamepadButton : std::uint8_t {
 /// Sticks -1..1 (x right, y down, dead zone applied), triggers 0..1.
 enum class GamepadAxis : std::uint8_t { LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger, Count };
 
+struct TouchPoint {
+    int id = -1;
+    glm::vec2 position{0.0f};
+    glm::vec2 delta{0.0f};
+    bool active = false;
+};
+
+inline constexpr std::size_t kMaxTouches = 10;
+
 /// Platform-agnostic input snapshot. The windowing layer feeds events; consumers read it
 /// once per frame and call endFrame() to reset per-frame deltas.
 class InputState {
@@ -39,6 +48,9 @@ public:
     void setMousePosition(glm::vec2 position) noexcept;
     void addMouseDelta(glm::vec2 delta) noexcept;
     void addScroll(float steps) noexcept;
+    void setTouch(int id, glm::vec2 position, glm::vec2 delta, bool active) noexcept;
+    void clearTouches() noexcept;
+    void addPinchDelta(float delta) noexcept;
     void setGamepadConnected(bool connected) noexcept;
     void setGamepadButton(GamepadButton button, bool down) noexcept;
     void setGamepadAxis(GamepadAxis axis, float value) noexcept;
@@ -51,6 +63,16 @@ public:
     [[nodiscard]] glm::vec2 mousePosition() const noexcept { return mousePosition_; }
     [[nodiscard]] glm::vec2 mouseDelta() const noexcept { return mouseDelta_; }
     [[nodiscard]] float scrollDelta() const noexcept { return scroll_; }
+    [[nodiscard]] std::size_t touchCount() const noexcept;
+    [[nodiscard]] TouchPoint touchAt(std::size_t activeIndex) const noexcept;
+    [[nodiscard]] float pinchDelta() const noexcept { return pinchDelta_; }
+    [[nodiscard]] static bool isMobilePlatform() noexcept {
+#if defined(__ANDROID__) || defined(ANDROID)
+        return true;
+#else
+        return false;
+#endif
+    }
     /// Presses and releases so far (never reset): a consumer that runs at its own rate (the
     /// fixed-step simulation) compares counts to see every click, even one shorter than a frame.
     [[nodiscard]] std::uint32_t pressCount(MouseButton b) const noexcept { return buttonPresses_[index(b)]; }
@@ -79,6 +101,8 @@ private:
     glm::vec2 mousePosition_{0.0f};
     glm::vec2 mouseDelta_{0.0f};
     float scroll_ = 0.0f;
+    std::array<TouchPoint, kMaxTouches> touches_{};
+    float pinchDelta_ = 0.0f;
 };
 
 } // namespace lumora

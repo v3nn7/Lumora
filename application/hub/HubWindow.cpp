@@ -38,6 +38,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
+#include <QScroller>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QTimer>
@@ -84,8 +85,12 @@ protected:
 HubWindow::HubWindow(AppContext& app, QWidget* parent) : QWidget(parent), app_(app) {
     setWindowTitle(tr("Lumora Hub"));
     setWindowIcon(theme::icon(QStringLiteral("logo")));
+#if defined(Q_OS_ANDROID)
+    setMinimumSize(320, 480);
+#else
     resize(1240, 780);
     setMinimumSize(900, 600);
+#endif
     setObjectName(QStringLiteral("hubRoot"));
     setAttribute(Qt::WA_StyledBackground);
     setStyleSheet(QStringLiteral("#hubRoot { background: #0f1014; }"));
@@ -341,6 +346,7 @@ QWidget* HubWindow::buildProjectsPage() {
     list_->setModel(filter_);
     list_->setItemDelegate(new ProjectCardDelegate(list_));
     list_->setViewMode(QListView::IconMode);
+    QScroller::grabGesture(list_->viewport(), QScroller::TouchGesture);
     list_->setResizeMode(QListView::Adjust);
     list_->setMovement(QListView::Static);
     list_->setUniformItemSizes(true);

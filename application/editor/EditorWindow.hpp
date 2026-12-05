@@ -97,7 +97,7 @@ public:
     /// Brings a panel to the front, wherever it is.
     void revealDock(QDockWidget* dock);
     /// Predefined workspace arrangements (also available under View > Workspace Layout).
-    enum class LayoutPreset { Default, Scripting, LevelDesign };
+    enum class LayoutPreset { Default, Scripting, LevelDesign, Mobile };
     void applyLayoutPreset(LayoutPreset preset);
     /// The code editor in the middle of the window (a tab next to the scene) or in its dock.
     void setCodeInMainArea(bool inMainArea);

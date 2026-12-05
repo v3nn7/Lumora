@@ -56,6 +56,11 @@ struct GameExport {
     bool packAndEncrypt = false;
     /// Optional custom encryption key for `Game.lpak` (empty = built-in runtime key + random salt).
     std::string encryptionPassphrase;
+    /// Android export metadata (used when `platform` is "android" or "android-arm64").
+    std::string androidPackageId;          // e.g. "com.lumora.mygame" (auto-derived from name if empty)
+    std::string androidVersionName = "1.0.0";
+    int androidVersionCode = 1;
+    std::string androidOrientation = "sensorLandscape";
 };
 [[nodiscard]] Result<std::filesystem::path> exportGame(const GameExport& request);
 

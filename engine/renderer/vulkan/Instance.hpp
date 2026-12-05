@@ -19,7 +19,12 @@ struct InstanceConfig {
 /// VkInstance with Vulkan 1.4 API, optional Khronos validation and debug-utils messenger.
 class Instance {
 public:
+#if defined(__ANDROID__)
+    // Most Android phones ship Vulkan 1.1–1.3 drivers; desktop requires Vulkan 1.4.
+    static constexpr std::uint32_t kRequiredApiVersion = VK_API_VERSION_1_1;
+#else
     static constexpr std::uint32_t kRequiredApiVersion = VK_API_VERSION_1_4;
+#endif
 
     explicit Instance(const InstanceConfig& config);
     ~Instance();

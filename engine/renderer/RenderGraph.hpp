@@ -4,11 +4,12 @@
 
 #include <glm/vec4.hpp>
 
+#include <array>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace lumora::render {
@@ -84,11 +85,28 @@ public:
     void clear() { entries_.clear(); }
 
 private:
+    struct Key {
+        std::array<const void*, 9> textures{};  // up to 8 color attachments + 1 depth attachment
+        std::uint8_t colorCount = 0;
+        bool depthReadOnly = false;
+        bool operator==(const Key&) const = default;
+    };
+    struct KeyHash {
+        std::size_t operator()(const Key& k) const noexcept {
+            std::size_t h = 1469598103934665603ull;
+            auto mix = [&](std::size_t v) noexcept { h = (h ^ v) * 1099511628211ull; };
+            mix(k.colorCount);
+            mix(k.depthReadOnly ? 1u : 0u);
+            for (std::uint8_t i = 0; i < k.colorCount; ++i) mix(reinterpret_cast<std::uintptr_t>(k.textures[i]));
+            mix(reinterpret_cast<std::uintptr_t>(k.textures[8]));
+            return h;
+        }
+    };
     struct Entry {
         nvrhi::FramebufferHandle framebuffer;
         std::uint64_t lastUsed = 0;
     };
-    std::map<std::vector<const void*>, Entry> entries_;
+    std::unordered_map<Key, Entry, KeyHash> entries_;
 };
 
 /// What the graph needs from the renderer to run.

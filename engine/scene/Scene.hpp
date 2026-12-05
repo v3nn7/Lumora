@@ -50,6 +50,8 @@ public:
 
     void updateWorldTransforms();
     [[nodiscard]] glm::mat4 worldMatrix(entt::entity entity) const;
+    /// Fast O(1) lookup of the cached WorldTransformComponent matrix (requires updateWorldTransforms()).
+    [[nodiscard]] glm::mat4 worldMatrixCached(entt::entity entity) const;
 
     /// First entity with a primary CameraComponent (or any camera), entt::null otherwise.
     [[nodiscard]] entt::entity primaryCamera() const;

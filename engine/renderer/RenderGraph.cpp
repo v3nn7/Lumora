@@ -13,10 +13,11 @@ namespace lumora::render {
 // ---- FramebufferCache --------------------------------------------------------------------------
 
 nvrhi::IFramebuffer* FramebufferCache::get(nvrhi::IDevice* device, const nvrhi::FramebufferDesc& desc, std::uint64_t frame) {
-    std::vector<const void*> key;
-    for (const auto& a : desc.colorAttachments) key.push_back(a.texture);
-    key.push_back(desc.depthAttachment.texture);
-    key.push_back(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(desc.depthAttachment.isReadOnly ? 1 : 0)));
+    Key key{};
+    key.colorCount = static_cast<std::uint8_t>(std::min<std::size_t>(desc.colorAttachments.size(), 8u));
+    for (std::uint8_t i = 0; i < key.colorCount; ++i) key.textures[i] = desc.colorAttachments[i].texture;
+    key.textures[8] = desc.depthAttachment.texture;
+    key.depthReadOnly = desc.depthAttachment.isReadOnly;
     Entry& entry = entries_[key];
     if (!entry.framebuffer) {
         entry.framebuffer = device->createFramebuffer(desc);

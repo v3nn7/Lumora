@@ -41,10 +41,11 @@ namespace lumora::render {
 namespace {
 
 /// Joint matrices of a skinned mesh entity: inverse(mesh world) * joint world * inverse bind, for
-/// every joint of its skin, appended to `out`. The joints are the entities that mirror the skin's
-/// joint nodes under the same model root. False (palette of identities) if anything is missing.
+/// every joint of its skin, appended to `out`. Uses a per-entity cache of resolved joint entities
+/// and O(1) WorldTransformComponent reads so we don't traverse the model tree every frame.
+template <typename CacheMap>
 bool appendSkinPalette(const Scene& scene, entt::entity entity, const MeshRendererComponent& mesh, AssetLibrary* assets,
-                       std::vector<glm::mat4>& out) {
+                       std::vector<glm::mat4>& out, CacheMap& jointCache, std::uint64_t frameCounter) {
     const auto& reg = scene.registry();
     const auto* skinComponent = reg.try_get<SkinComponent>(entity);
     const ImportedModel* model = nullptr;
@@ -58,27 +59,52 @@ bool appendSkinPalette(const Scene& scene, entt::entity entity, const MeshRender
         return false;
     }
     const ImportedSkin& skin = model->skins[static_cast<std::size_t>(skinComponent->skin)];
-    // The model root: the first ancestor that does not mirror a model node (the mesh entity is a
-    // node itself, or a material part under one).
-    entt::entity root = scene.parentOf(entity);
-    while (root != entt::null && reg.all_of<ModelNodeComponent>(root)) root = scene.parentOf(root);
-    std::vector<entt::entity> nodes(model->nodes.size(), entt::entity{entt::null});
-    auto collect = [&](auto& self, entt::entity e) -> void {
-        for (entt::entity child : scene.childrenOf(e)) {
-            if (const auto* node = reg.try_get<ModelNodeComponent>(child)) {
-                if (node->node >= 0 && static_cast<std::size_t>(node->node) < nodes.size()) {
-                    nodes[static_cast<std::size_t>(node->node)] = child;
-                }
+    const std::uint64_t cacheKey = (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&scene)) * 0x9E3779B97F4A7C15ull) ^
+                                   (static_cast<std::uint64_t>(entt::to_integral(entity)) << 8) ^
+                                   static_cast<std::uint64_t>(skinComponent->skin);
+    auto& entry = jointCache[cacheKey];
+    bool cacheValid = entry.modelPtr == model && entry.skinIndex == skinComponent->skin &&
+                      entry.joints.size() == skin.joints.size();
+    if (cacheValid) {
+        for (entt::entity je : entry.joints) {
+            if (je != entt::null && !reg.valid(je)) {
+                cacheValid = false;
+                break;
             }
-            self(self, child);
         }
-    };
-    if (root != entt::null) collect(collect, root);
-    const glm::mat4 toMesh = glm::inverse(scene.worldMatrix(entity));
+    }
+    if (!cacheValid) {
+        entt::entity root = scene.parentOf(entity);
+        while (root != entt::null && reg.all_of<ModelNodeComponent>(root)) root = scene.parentOf(root);
+        std::vector<entt::entity> nodes(model->nodes.size(), entt::entity{entt::null});
+        auto collect = [&](auto& self, entt::entity e) -> void {
+            for (entt::entity child : scene.childrenOf(e)) {
+                if (const auto* node = reg.try_get<ModelNodeComponent>(child)) {
+                    if (node->node >= 0 && static_cast<std::size_t>(node->node) < nodes.size()) {
+                        nodes[static_cast<std::size_t>(node->node)] = child;
+                    }
+                }
+                self(self, child);
+            }
+        };
+        if (root != entt::null) collect(collect, root);
+        entry.modelPtr = model;
+        entry.skinIndex = skinComponent->skin;
+        entry.joints.resize(skin.joints.size(), entt::entity{entt::null});
+        for (std::size_t j = 0; j < skin.joints.size(); ++j) {
+            const int node = skin.joints[j];
+            entry.joints[j] = (node >= 0 && static_cast<std::size_t>(node) < nodes.size())
+                                  ? nodes[static_cast<std::size_t>(node)]
+                                  : entt::entity{entt::null};
+        }
+    }
+    entry.lastFrame = frameCounter;
+
+    const glm::mat4 toMesh = glm::inverse(scene.worldMatrixCached(entity));
+    out.reserve(out.size() + skin.joints.size());
     for (std::size_t j = 0; j < skin.joints.size(); ++j) {
-        const int node = skin.joints[j];
-        const entt::entity joint = node >= 0 && static_cast<std::size_t>(node) < nodes.size() ? nodes[static_cast<std::size_t>(node)] : entt::null;
-        out.push_back(joint != entt::null ? toMesh * scene.worldMatrix(joint) * skin.inverseBind[j] : glm::mat4(1.0f));
+        const entt::entity joint = entry.joints[j];
+        out.push_back(joint != entt::null ? toMesh * scene.worldMatrixCached(joint) * skin.inverseBind[j] : glm::mat4(1.0f));
     }
     return true;
 }
@@ -166,6 +192,7 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
         for (const glm::mat4& m : entry.worlds) candidates.push_back({e, &entry.look, &m, gpuMesh, material});
     }
     std::erase_if(landscape_, [&](const auto& item) { return item.second.lastFrame + 300 < frameCounter_; });
+    std::erase_if(skinJointCache_, [&](const auto& item) { return item.second.lastFrame + 300 < frameCounter_; });
     // Meshes with blend shapes at non-zero weights: deformed on the CPU into one buffer for the
     // frame, each drawn from its own range (no instancing, no coarser levels of detail).
     frame.morphedMeshes.clear();
@@ -223,8 +250,10 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
             p.center = glm::vec3(world * glm::vec4(localCenter, 1.0f));
             const glm::mat3 m(world);
             p.extent = glm::abs(m[0]) * localExtent.x + glm::abs(m[1]) * localExtent.y + glm::abs(m[2]) * localExtent.z;
-            // Skinned meshes are never culled: animated limbs leave the bind-pose bounds.
-            p.visible = !settings.frustumCulling || c.gpuMesh->skinned() || frustum.intersectsAabb(p.center, p.extent);
+            // Skinned meshes use a conservatively expanded AABB so animated limbs don't pop while
+            // still culling off-screen characters behind the camera.
+            const glm::vec3 cullExtent = c.gpuMesh->skinned() ? (p.extent * 1.6f + glm::vec3(0.5f)) : p.extent;
+            p.visible = !settings.frustumCulling || frustum.intersectsAabb(p.center, cullExtent);
             if (!p.visible && !anyShadows) continue;
             const MeshRendererComponent& mesh = *c.mesh;
             const MaterialAsset* mat = c.material.get();
@@ -312,18 +341,26 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
             obj.dirtParams = glm::vec4(dirtAmt, dirtRough, dirtTile, std::bit_cast<float>(kNoTexture));
             obj.dirtColor = glm::vec4(m != nullptr ? m->dirtColor : mesh.dirtColor, 0.0f);
         }
-        {
-            // Last frame's transform of this object (by entity, mesh and copy) for motion vectors.
-            std::uint64_t key = (static_cast<std::uint64_t>(entt::to_integral(candidates[i].entity)) << 32) ^
-                                std::hash<const void*>{}(candidates[i].gpuMesh);
-            while (currentWorlds.contains(key)) key = key * 1099511628211ull + 1;  // copies of one mesh
+        const bool trackMotion = settings.temporalAntiAliasing || scene.environment().motionBlur > 0.0f;
+        if (trackMotion) {
+            // Last frame's transform of this object (by entity, mesh and candidate index) for motion vectors.
+            // Mixing the candidate index avoids O(N) hash-collision probing on large foliage sets.
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(entt::to_integral(candidates[i].entity)) << 32) ^
+                std::hash<const void*>{}(candidates[i].gpuMesh) ^
+                (static_cast<std::uint64_t>(i) * 0x9E3779B97F4A7C15ull);
             const auto previous = previousWorlds_.find(key);
             obj.previousWorld = previous != previousWorlds_.end() && taaHistoryValid_ ? previous->second : obj.world;
             currentWorlds.emplace(key, obj.world);
+        } else {
+            obj.previousWorld = obj.world;
         }
         if (candidates[i].gpuMesh->skinned()) {
             obj.flags.z = static_cast<float>(joints.size());
-            obj.flags.w = appendSkinPalette(scene, candidates[i].entity, *candidates[i].mesh, settings.assets, joints) ? 1.0f : 0.0f;
+            obj.flags.w =
+                appendSkinPalette(scene, candidates[i].entity, *candidates[i].mesh, settings.assets, joints, skinJointCache_, frameCounter_)
+                    ? 1.0f
+                    : 0.0f;
         }
         // Level of detail: the coarsest whose error stays under a pixel on screen (shadows use
         // the same). Errors are relative to the mesh's largest side: scaled like the object.

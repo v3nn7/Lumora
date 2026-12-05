@@ -1203,6 +1203,26 @@ void EditorWindow::buildMenus() {
                     &EditorViewportClient::gpuOcclusionCulling, false);
     addRenderToggle(tr("SDF Global Illumination"), "viewport/sdfGi", &EditorViewportClient::sdfGlobalIllumination, false);
     addRenderToggle(tr("ReSTIR Direct Lighting"), "viewport/restirDi", &EditorViewportClient::restirDirectLighting, false);
+    rendering->addSeparator();
+    QMenu* tonemapMenu = rendering->addMenu(tr("Tone Mapping"));
+    auto* tonemapGroup = new QActionGroup(this);
+    const int savedTonemap = QSettings().value(QStringLiteral("viewport/tonemapper"), 0).toInt();
+    for (const auto& [label, mode] : {std::pair{tr("ACES Filmic"), render::Tonemapper::Aces},
+                                      std::pair{tr("AgX Filmic (Punchy)"), render::Tonemapper::AgX},
+                                      std::pair{tr("Khronos PBR Neutral"), render::Tonemapper::Neutral}}) {
+        QAction* action = tonemapMenu->addAction(label);
+        action->setCheckable(true);
+        tonemapGroup->addAction(action);
+        if (savedTonemap == static_cast<int>(mode)) {
+            action->setChecked(true);
+            client_->tonemapper = mode;
+        }
+        connect(action, &QAction::triggered, this, [this, mode] {
+            client_->tonemapper = mode;
+            QSettings().setValue(QStringLiteral("viewport/tonemapper"), static_cast<int>(mode));
+        });
+    }
+    if (tonemapGroup->checkedAction() == nullptr) tonemapGroup->actions().front()->setChecked(true);
     view->addSeparator();
     QMenu* mainArea = view->addMenu(app::theme::icon(QStringLiteral("scene")), tr("Main Area"));
     for (QDockWidget* dock : findChildren<QDockWidget*>()) {

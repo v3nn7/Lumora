@@ -212,27 +212,46 @@ float4 sampleMaterial(uint textureIndex, float2 uv) {
     return gTextures[textureIndex].Sample(gSamplers[gFrame.counts.z], uv);
 }
 
+/// Triplanar rock strata detail for steep terrain cliffs (avoids UV stretching on vertical walls).
+float triplanarCliffDetail(float3 pos, float3 normal) {
+    float3 w = pow(abs(normal), 4.0.xxx);
+    w /= max(w.x + w.y + w.z, 1e-4);
+    float strataX = terrainNoise(float2(pos.z * 0.35, pos.y * 1.45)) * 0.65 + terrainNoise(pos.zy * 2.2) * 0.35;
+    float strataZ = terrainNoise(float2(pos.x * 0.35, pos.y * 1.45)) * 0.65 + terrainNoise(pos.xy * 2.2) * 0.35;
+    float top = terrainNoise(pos.xz * 0.45) * 0.6 + terrainNoise(pos.xz * 2.0) * 0.4;
+    return strataX * w.x + top * w.y + strataZ * w.z;
+}
+
 float3 terrainAlbedo(float3 grass, float packedRock, float3 sand, float3 snow, uint splatTex, float2 splatUv,
                      float3 position, float3 normal) {
     uint packed = (uint)packedRock;
     float3 rock = float3(packed & 255u, (packed >> 8) & 255u, (packed >> 16) & 255u) / 255.0;
     rock *= rock;
     float variation = terrainNoise(position.xz * 0.08) * 0.6 + terrainNoise(position.xz * 0.5) * 0.4;
+    float cliffDetail = triplanarCliffDetail(position, normal);
+    float slope = 1.0 - saturate(normal.y);
+    float3 g = grass * lerp(0.82, 1.15, variation);
+    float3 r = rock * lerp(0.76, 1.18, lerp(variation, cliffDetail, saturate(slope * 2.2)));
     if (splatTex != NO_TEXTURE) {
         float4 splat = sampleMaterial(splatTex, saturate(splatUv));
         splat.rgb = sqrt(max(splat.rgb, 0.0.xxx));  // sRGB-encoded RGB weights back to linear blend weights
-        float sum = max(splat.r + splat.g + splat.b + splat.a, 1e-4);
-        splat /= sum;
-        float3 g = grass * lerp(0.84, 1.14, variation);
-        float3 r = rock * lerp(0.85, 1.12, variation);
-        float3 sa = sand * lerp(0.90, 1.08, variation);
-        float3 sn = snow * lerp(0.92, 1.05, variation);
-        return g * splat.r + r * splat.g + sa * splat.b + sn * splat.a;
+        // Height-based texture blending: sharp crevice transitions (sand/snow settle into rock cracks).
+        float4 layerHeights = float4(
+            0.35 + variation * 0.45,
+            0.40 + cliffDetail * 0.55,
+            0.25 + terrainNoise(position.xz * 1.1) * 0.35,
+            0.50 + terrainNoise(position.xz * 0.35) * 0.35);
+        float4 h = splat + layerHeights * step(0.001, splat) * 0.35;
+        float maxH = max(max(h.r, h.g), max(h.b, h.a)) - 0.18;
+        float4 bw = max(h - maxH, 0.0.xxxx);
+        float sum = max(bw.r + bw.g + bw.b + bw.a, 1e-4);
+        bw /= sum;
+        float3 sa = sand * lerp(0.88, 1.10, variation);
+        float3 sn = snow * lerp(0.92, 1.06, variation);
+        return g * bw.r + r * bw.g + sa * bw.b + sn * bw.a;
     }
-    float slope = 1.0 - saturate(normal.y);
-    float rocky = smoothstep(0.22, 0.38, slope + (variation - 0.5) * 0.12);
-    float3 g = grass * lerp(0.82, 1.15, variation);
-    return lerp(g, rock * lerp(0.85, 1.1, variation), rocky);
+    float rocky = smoothstep(0.20, 0.36, slope + (cliffDetail - 0.5) * 0.16);
+    return lerp(g, r, rocky);
 }
 #endif
 

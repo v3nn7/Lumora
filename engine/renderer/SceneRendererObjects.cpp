@@ -483,9 +483,14 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
     auto byPipelineAndMesh = [](const Draw& d) { return std::tuple(d.mesh->skinned(), d.variant, d.mesh); };
     std::ranges::stable_sort(draws, std::less<>{}, byPipelineAndMesh);
     std::ranges::stable_sort(casters, std::less<>{}, byPipelineAndMesh);
-    // Decals are objects too: world, inverse world (in normalMatrix), colour + opacity, texture.
-    std::vector<std::uint32_t> decals;
+    // Decals are objects too: world, inverse world (in normalMatrix), PBR albedo/normal/roughness/metallic + fade.
+    struct SortedDecal {
+        std::int32_t sortOrder = 0;
+        std::uint32_t objectIndex = 0;
+    };
+    std::vector<SortedDecal> sortedDecals;
     for (auto [e, decal, world] : reg.view<DecalComponent, WorldTransformComponent>().each()) {
+        if (decal.opacity <= 0.001f) continue;
         const glm::vec3 center(world.matrix[3]);
         const glm::mat3 m(world.matrix);
         const glm::vec3 halfExtent = (glm::abs(m[0]) + glm::abs(m[1]) + glm::abs(m[2])) * 0.5f;
@@ -493,13 +498,27 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
         GpuObject obj;
         obj.world = world.matrix;
         obj.normalMatrix = glm::inverse(world.matrix);
-        obj.baseColorMetallic = glm::vec4(decal.color, std::clamp(decal.opacity, 0.0f, 1.0f));
-        if (!decal.texture.empty() && settings.assets != nullptr) {
-            obj.textures.x = ctx_.textures().index(*settings.assets, decal.texture, TextureKind::Color, settings.blockOnAssets);
+        obj.baseColorMetallic = glm::vec4(decal.color, std::clamp(decal.metallic, 0.0f, 1.0f));
+        obj.emissiveRoughness = glm::vec4(std::clamp(decal.opacity, 0.0f, 1.0f),
+                                          std::clamp(decal.edgeFade, 0.0f, 0.5f),
+                                          std::clamp(decal.angleFade, 0.0f, 0.95f),
+                                          std::clamp(decal.roughness, 0.04f, 1.0f));
+        obj.surface.w = std::clamp(decal.normalStrength, 0.0f, 2.0f);
+        if (settings.assets != nullptr) {
+            if (!decal.texture.empty()) {
+                obj.textures.x = ctx_.textures().index(*settings.assets, decal.texture, TextureKind::Color, settings.blockOnAssets);
+            }
+            if (!decal.normalTexture.empty()) {
+                obj.textures.w = ctx_.textures().index(*settings.assets, decal.normalTexture, TextureKind::Normal, settings.blockOnAssets);
+            }
         }
-        decals.push_back(static_cast<std::uint32_t>(objects.size()));
+        sortedDecals.push_back({decal.sortOrder, static_cast<std::uint32_t>(objects.size())});
         objects.push_back(obj);
     }
+    std::ranges::stable_sort(sortedDecals, {}, &SortedDecal::sortOrder);
+    std::vector<std::uint32_t> decals;
+    decals.reserve(sortedDecals.size());
+    for (const auto& sd : sortedDecals) decals.push_back(sd.objectIndex);
     // Water surfaces: objects too (a unit grid scaled to the surface; wave settings in flags).
     std::vector<std::uint32_t> waters;
     const GpuMesh* waterGrid = nullptr;

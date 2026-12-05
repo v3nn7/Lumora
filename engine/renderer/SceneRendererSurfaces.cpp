@@ -639,16 +639,21 @@ void SceneRenderer::addSurfacePasses(SceneFrame& f) {
             [&](PassBuilder& b) {
                 b.writeColor(hdr, LoadOp::Load);
                 b.sample(depth);
+                if (surfaceNormal.valid()) b.sample(surfaceNormal);
             },
-            [this, stateFor, box, depth, sampler, decals](PassContext& ctx) {
+            [this, stateFor, box, depth, surfaceNormal, sampler, decals](PassContext& ctx) {
                 nvrhi::GraphicsState state = stateFor(decal_, ctx);
                 bindMesh(state, *box);
                 ctx.cmd->setGraphicsState(state);
+                const bool hasNormals = surfaceNormal.valid();
+                const float normalIndex = hasNormals ? std::bit_cast<float>(ctx.bindlessIndex(surfaceNormal)) : 0.0f;
                 for (const std::uint32_t object : decals) {
                     PushConstants pc;
                     pc.index0 = object;
                     pc.index1 = ctx.bindlessIndex(depth);
                     pc.index2 = sampler;
+                    pc.flags = hasNormals ? 1u : 0u;
+                    pc.param0 = normalIndex;
                     push(ctx.cmd, pc);
                     ctx.cmd->drawIndexed(nvrhi::DrawArguments().setVertexCount(box->indexCount));
                 }

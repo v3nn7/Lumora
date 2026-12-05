@@ -349,7 +349,7 @@ SceneRenderer::SceneRenderer(RenderContext& context) : ctx_(context) {
     decal.pixelShader = "decal.frag";
     decal.input = VertexInput::MeshPosition;
     decal.cull = nvrhi::RasterCullMode::Front;  // the box's far side: also drawn with the camera inside it
-    decal.blend = BlendMode::Multiply;
+    decal.blend = BlendMode::Alpha;
     decal.colorFormats = {hdr};
     decal_ = make(decal);
     PipelineDesc water;

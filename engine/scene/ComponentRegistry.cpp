@@ -568,11 +568,19 @@ ComponentRegistry makeBuiltin() {
         reg.add(std::move(d));
     }
     {
-        auto d = R::describe<DecalComponent>("Decal", "Decal");
+        auto d = R::describe<DecalComponent>("Decal", "PBR Decal");
+        using D = DecalComponent;
         d.fields = {
-            R::field(&DecalComponent::texture, "decalTexture", "Texture", FieldKind::Asset),
-            R::field(&DecalComponent::color, "color", "Color", FieldKind::Color),
-            ranged(R::field(&DecalComponent::opacity, "opacity", "Opacity", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            R::field(&D::texture, "decalTexture", "Albedo Texture", FieldKind::Asset),
+            R::field(&D::normalTexture, "normalTexture", "Normal Texture", FieldKind::Asset),
+            R::field(&D::color, "color", "Color", FieldKind::Color),
+            ranged(R::field(&D::opacity, "opacity", "Opacity", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            ranged(R::field(&D::roughness, "roughness", "Roughness", FieldKind::Float), 0.04f, 1.0f, 0.01f),
+            ranged(R::field(&D::metallic, "metallic", "Metallic", FieldKind::Float), 0.0f, 1.0f, 0.01f),
+            ranged(R::field(&D::normalStrength, "normalStrength", "Normal Strength", FieldKind::Float), 0.0f, 2.0f, 0.05f),
+            ranged(R::field(&D::edgeFade, "edgeFade", "Edge Fade", FieldKind::Float), 0.0f, 0.5f, 0.01f),
+            ranged(R::field(&D::angleFade, "angleFade", "Angle Fade", FieldKind::Float), 0.0f, 0.95f, 0.02f),
+            ranged(R::field(&D::sortOrder, "sortOrder", "Sort Order", FieldKind::Int), -100.0f, 100.0f, 1.0f),
         };
         reg.add(std::move(d));
     }

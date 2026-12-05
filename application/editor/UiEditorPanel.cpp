@@ -2204,7 +2204,10 @@ void UiEditorPanel::rebuildProperties() {
     refreshers_.clear();
     fieldDescs_.clear();
     while (QLayoutItem* item = propLayout_->takeAt(0)) {
-        delete item->widget();
+        if (QWidget* w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
         delete item;
     }
 

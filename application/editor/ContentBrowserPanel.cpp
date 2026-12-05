@@ -309,7 +309,10 @@ void ContentBrowserPanel::updateSearchResults() {
 
 void ContentBrowserPanel::rebuildBreadcrumbs() {
     while (QLayoutItem* item = crumbs_->takeAt(0)) {
-        delete item->widget();
+        if (QWidget* w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
         delete item;
     }
     // Project › Content › Models: each part jumps there.

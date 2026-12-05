@@ -6,6 +6,7 @@
 
 #include <QDoubleSpinBox>
 #include <QLabel>
+#include <QPointer>
 #include <QPushButton>
 #include <QWidget>
 
@@ -31,7 +32,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* e) override;
 
 private:
-    QDoubleSpinBox* target_;
+    QPointer<QDoubleSpinBox> target_;
     QPointF last_;
     bool dragging_ = false;
 };

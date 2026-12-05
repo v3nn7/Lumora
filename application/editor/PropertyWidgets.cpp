@@ -80,15 +80,15 @@ ScrubLabel::ScrubLabel(const QString& text, QDoubleSpinBox* target, QWidget* par
 }
 
 void ScrubLabel::mousePressEvent(QMouseEvent* e) {
-    if (e->button() == Qt::LeftButton) {
+    if (e->button() == Qt::LeftButton && target_) {
         dragging_ = true;
         last_ = e->globalPosition();
-        if (target_ != nullptr) target_->setProperty("lumoraScrubbing", true);
+        target_->setProperty("lumoraScrubbing", true);
     }
 }
 
 void ScrubLabel::mouseMoveEvent(QMouseEvent* e) {
-    if (!dragging_) return;
+    if (!dragging_ || !target_) return;
     const double dx = e->globalPosition().x() - last_.x();
     last_ = e->globalPosition();
     const double scale = (e->modifiers() & Qt::ShiftModifier) ? 0.1 : 1.0;
@@ -97,7 +97,7 @@ void ScrubLabel::mouseMoveEvent(QMouseEvent* e) {
 
 void ScrubLabel::mouseReleaseEvent(QMouseEvent*) {
     dragging_ = false;
-    if (target_ != nullptr) target_->setProperty("lumoraScrubbing", false);
+    if (target_) target_->setProperty("lumoraScrubbing", false);
 }
 
 ColorButton::ColorButton(QWidget* parent) : QPushButton(parent) {
@@ -252,7 +252,10 @@ QWidget* createFieldEditor(const FieldDesc& d, FieldGetter get, FieldSetter set,
                 layout->setContentsMargins(0, 0, 0, 0);
                 auto* slider = new QSlider(Qt::Horizontal);
                 slider->setRange(0, 1000);
-                auto toSlider = [d](double v) { return static_cast<int>((v - d.min) / (d.max - d.min) * 1000.0); };
+                auto toSlider = [d](double v) {
+                    const double span = std::max(static_cast<double>(d.max - d.min), 1e-6);
+                    return static_cast<int>(std::clamp((v - d.min) / span, 0.0, 1.0) * 1000.0);
+                };
                 slider->setValue(toSlider(spin->value()));
                 QObject::connect(slider, &QSlider::sliderPressed, spin,
                                  [spin] { spin->setProperty("lumoraSliderDown", true); });
@@ -349,8 +352,13 @@ QWidget* createFieldEditor(const FieldDesc& d, FieldGetter get, FieldSetter set,
             layout->addWidget(label, 1);
             layout->addWidget(browse);
             layout->addWidget(clear);
-            QObject::connect(browse, &QToolButton::clicked, row, [row, &d, pickAsset, set] {
-                if (auto chosen = pickAsset(row, d)) set(FieldValue(*chosen));
+            QObject::connect(browse, &QToolButton::clicked, row, [safeRow = QPointer<QWidget>(row), &d, pickAsset, set] {
+                if (!safeRow) return;
+                // Modal dialog can outlive an InspectorPanel rebuild; guard before invoking set().
+                if (auto chosen = pickAsset(safeRow.data(), d)) {
+                    if (!safeRow) return;
+                    set(FieldValue(*chosen));
+                }
             });
             QObject::connect(clear, &QToolButton::clicked, row, [set] { set(FieldValue(std::string{})); });
             refreshers.push_back(show);

@@ -388,8 +388,8 @@ void InspectorPanel::buildEntity() {
         multi->setStyleSheet(QStringLiteral("color: #e8b84a; padding: 4px 4px 2px 4px;"));
         contentLayout_->addWidget(multi);
     }
-    connect(nameEdit_, &QLineEdit::editingFinished, this, [this, id] {
-        if (nameEdit_ != nullptr) ctx_.renameEntity(id, nameEdit_->text());
+    connect(nameEdit_, &QLineEdit::editingFinished, this, [this, id, edit = QPointer<QLineEdit>(nameEdit_)] {
+        if (edit && edit == nameEdit_) ctx_.renameEntity(id, edit->text());
     });
 
     const ComponentRegistry& registry = ComponentRegistry::builtin();
@@ -400,10 +400,10 @@ void InspectorPanel::buildEntity() {
         auto* form = makeForm(section->body());
         for (const FieldDesc& field : desc.fields) {
             // Getter/setter resolve the entity by UUID each time: the panel may outlive the handle.
-            FieldGetter get = [this, id, &field] {
+            FieldGetter get = [this, id, &desc, &field] {
                 Scene* s = ctx_.scene();
                 const entt::entity ent = s ? s->findByUuid(id) : entt::entity{entt::null};
-                if (ent == entt::null) {
+                if (ent == entt::null || !desc.has(s->registry(), ent)) {
                     switch (field.kind) {
                         case FieldKind::Bool: return FieldValue(false);
                         case FieldKind::Int:
@@ -541,19 +541,22 @@ void InspectorPanel::buildEntity() {
                                     slider->setValue(static_cast<int>(std::lround(t * 1000.0)));
                                     const float lo = decl.minValue;
                                     const float hi = decl.maxValue;
-                                    connect(slider, &QSlider::valueChanged, this, [spin, lo, hi, writeParam](int v) {
-                                        const double mapped = lo + (static_cast<double>(v) / 1000.0) * (hi - lo);
-                                        if (std::abs(spin->value() - mapped) > 1e-4) {
-                                            QSignalBlocker guard(spin);
-                                            spin->setValue(mapped);
-                                        }
-                                        writeParam(static_cast<float>(mapped));
-                                    });
-                                    connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
-                                            [slider, lo, hi, writeParam](double v) {
+                                    connect(slider, &QSlider::valueChanged, spin,
+                                            [safeSpin = QPointer<QDoubleSpinBox>(spin), lo, hi, writeParam](int v) {
+                                                if (!safeSpin) return;
+                                                const double mapped = lo + (static_cast<double>(v) / 1000.0) * (hi - lo);
+                                                if (std::abs(safeSpin->value() - mapped) > 1e-4) {
+                                                    QSignalBlocker guard(safeSpin.data());
+                                                    safeSpin->setValue(mapped);
+                                                }
+                                                writeParam(static_cast<float>(mapped));
+                                            });
+                                    connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), slider,
+                                            [safeSlider = QPointer<QSlider>(slider), lo, hi, writeParam](double v) {
+                                                if (!safeSlider) return;
                                                 const double frac = std::clamp((v - lo) / std::max(1e-6, static_cast<double>(hi - lo)), 0.0, 1.0);
-                                                QSignalBlocker guard(slider);
-                                                slider->setValue(static_cast<int>(std::lround(frac * 1000.0)));
+                                                QSignalBlocker guard(safeSlider.data());
+                                                safeSlider->setValue(static_cast<int>(std::lround(frac * 1000.0)));
                                                 writeParam(static_cast<float>(v));
                                             });
                                     row->addWidget(slider, 1);

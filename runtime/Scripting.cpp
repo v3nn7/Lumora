@@ -641,10 +641,12 @@ double apiParameter(void* c, script::Entity entity, const char* key, double fall
         const std::size_t eq = item.find('=');
         if (eq == std::string_view::npos || trim(item.substr(0, eq)) != wanted) continue;
         const std::string_view number = trim(item.substr(eq + 1));
-        double value = fallback;
-        const auto [ptr, ec] = std::from_chars(number.data(), number.data() + number.size(), value);
-        if (ec == std::errc() && ptr == number.data() + number.size()) return value;
-        return fallback;
+        if (number.empty()) return fallback;
+        const std::string numStr(number);
+        char* endPtr = nullptr;
+        const double value = std::strtod(numStr.c_str(), &endPtr);
+        if (endPtr == numStr.c_str() || *endPtr != '\0') return fallback;
+        return value;
     }
     return fallback;
 }

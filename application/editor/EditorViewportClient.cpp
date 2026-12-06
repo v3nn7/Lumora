@@ -138,6 +138,7 @@ void EditorViewportClient::viewportTick(float dt, const InputState& input, bool 
     if (gizmoVisible()) {
         drawLightOf(*scene, ctx_.selectedEntity());
         drawColliderOf(*scene, ctx_.selectedEntity());
+        colliderGizmo_.build(*scene, ctx_.selectedEntity(), activeView, overlay_);
         gizmo_.build(*scene, ctx_.selectedEntity(), activeView, overlay_);
     }
 }
@@ -364,6 +365,10 @@ bool EditorViewportClient::viewportMousePressed(glm::vec2 ndc, Qt::MouseButton b
     }
     if (button != Qt::LeftButton || !gizmoVisible()) return false;
     Scene& scene = *ctx_.scene();
+    if (colliderGizmo_.begin(scene, ctx_.selectedEntity(), viewportCamera(lastAspect_), ndc)) {
+        dragTarget_ = ctx_.selectedUuid();
+        return true;
+    }
     if (!gizmo_.begin(scene, ctx_.selectedEntity(), viewportCamera(lastAspect_), ndc)) return false;
     dragTarget_ = ctx_.selectedUuid();
     // The rest of the selection follows the primary as a group.
@@ -411,12 +416,17 @@ void EditorViewportClient::viewportMouseMoved(glm::vec2 ndc, Qt::KeyboardModifie
         return;
     }
     if (!gizmoVisible()) return;
-    if (gizmo_.active()) {
+    if (colliderGizmo_.active()) {
+        const entt::entity target = scene->findByUuid(dragTarget_);
+        colliderGizmo_.drag(*scene, target, viewportCamera(lastAspect_), ndc, (modifiers & Qt::ControlModifier) != 0);
+        ctx_.notifyValuesChanged(nullptr);
+    } else if (gizmo_.active()) {
         const entt::entity target = scene->findByUuid(dragTarget_);
         gizmo_.drag(*scene, target, viewportCamera(lastAspect_), ndc, (modifiers & Qt::ControlModifier) != 0);
         moveGroup(*scene);
         ctx_.notifyValuesChanged(nullptr);  // live inspector values; recorded once on release
     } else {
+        colliderGizmo_.hover(*scene, ctx_.selectedEntity(), viewportCamera(lastAspect_), ndc);
         gizmo_.hover(*scene, ctx_.selectedEntity(), viewportCamera(lastAspect_), ndc);
     }
 }
@@ -429,6 +439,52 @@ void EditorViewportClient::viewportMouseReleased(glm::vec2, Qt::MouseButton butt
     if (button == Qt::LeftButton && brushDragging_) {
         brushDragging_ = false;
         if (landscape != nullptr) landscape->endStroke();
+        return;
+    }
+    if (button == Qt::LeftButton && colliderGizmo_.active()) {
+        const auto kind = colliderGizmo_.activeKind();
+        const auto prev3D = colliderGizmo_.startCollider3D();
+        const auto prevBox2D = colliderGizmo_.startBox2D();
+        const auto prevCircle2D = colliderGizmo_.startCircle2D();
+        colliderGizmo_.end();
+        if (Scene* scene = ctx_.scene()) {
+            const entt::entity target = scene->findByUuid(dragTarget_);
+            if (target != entt::null) {
+                if ((kind == ColliderGizmo::TargetKind::Box3D || kind == ColliderGizmo::TargetKind::Sphere3D ||
+                     kind == ColliderGizmo::TargetKind::Capsule3D) &&
+                    prev3D && scene->registry().all_of<ColliderComponent>(target)) {
+                    const ColliderComponent after = scene->registry().get<ColliderComponent>(target);
+                    scene->registry().get<ColliderComponent>(target) = *prev3D;
+                    ctx_.edit(QObject::tr("Resize Collider"), [id = dragTarget_, after](Scene& s) {
+                        const entt::entity e = s.findByUuid(id);
+                        if (e != entt::null && s.registry().all_of<ColliderComponent>(e)) {
+                            s.registry().get<ColliderComponent>(e) = after;
+                        }
+                    });
+                } else if (kind == ColliderGizmo::TargetKind::Box2D && prevBox2D &&
+                           scene->registry().all_of<BoxCollider2DComponent>(target)) {
+                    const BoxCollider2DComponent after = scene->registry().get<BoxCollider2DComponent>(target);
+                    scene->registry().get<BoxCollider2DComponent>(target) = *prevBox2D;
+                    ctx_.edit(QObject::tr("Resize Box Collider 2D"), [id = dragTarget_, after](Scene& s) {
+                        const entt::entity e = s.findByUuid(id);
+                        if (e != entt::null && s.registry().all_of<BoxCollider2DComponent>(e)) {
+                            s.registry().get<BoxCollider2DComponent>(e) = after;
+                        }
+                    });
+                } else if (kind == ColliderGizmo::TargetKind::Circle2D && prevCircle2D &&
+                           scene->registry().all_of<CircleCollider2DComponent>(target)) {
+                    const CircleCollider2DComponent after = scene->registry().get<CircleCollider2DComponent>(target);
+                    scene->registry().get<CircleCollider2DComponent>(target) = *prevCircle2D;
+                    ctx_.edit(QObject::tr("Resize Circle Collider 2D"), [id = dragTarget_, after](Scene& s) {
+                        const entt::entity e = s.findByUuid(id);
+                        if (e != entt::null && s.registry().all_of<CircleCollider2DComponent>(e)) {
+                            s.registry().get<CircleCollider2DComponent>(e) = after;
+                        }
+                    });
+                }
+            }
+        }
+        dragTarget_ = Uuid{};
         return;
     }
     if (button != Qt::LeftButton || !gizmo_.active()) return;

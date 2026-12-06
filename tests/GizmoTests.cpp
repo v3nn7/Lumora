@@ -202,3 +202,52 @@ TEST(MultiSelection, GizmoMovesTheGroupAndEditsApplyToAll) {
     ctx.undoStack().undo();
     EXPECT_EQ(scene.entityCount(), 6u) << "deleting both was one step";
 }
+
+#include "editor/ColliderGizmo.hpp"
+
+TEST(Gizmo, ColliderGizmoDragsBox3DAndBox2DBounds) {
+    Scene scene;
+    const entt::entity box3d = scene.createEntity("Box3D");
+    auto& c = scene.registry().emplace<ColliderComponent>(box3d);
+    c.shape = ColliderShape::Box;
+    c.size = {2.0f, 2.0f, 2.0f};
+    scene.updateWorldTransforms();
+
+    FlyCameraController camera;
+    camera.setPosition({0.0f, 0.0f, 8.0f});
+    camera.lookAt({0.0f, 0.0f, 0.0f});
+    const CameraView view = camera.view(16.0f / 9.0f);
+
+    auto ndcAt = [&](glm::vec3 p) -> glm::vec2 {
+        const glm::vec4 clip = view.projection * view.view * glm::vec4(p, 1.0f);
+        return {clip.x / clip.w, clip.y / clip.w};
+    };
+
+    editor::ColliderGizmo cg;
+    render::OverlayGeometry overlay;
+    cg.build(scene, box3d, view, overlay);
+    ASSERT_FALSE(overlay.empty());
+
+    // Grab +X face handle at (1, 0, 0) and drag to (2, 0, 0) -> size.x = 3.0, offset.x = 0.5
+    ASSERT_TRUE(cg.begin(scene, box3d, view, ndcAt({1.0f, 0.0f, 0.0f})));
+    cg.drag(scene, box3d, view, ndcAt({2.0f, 0.0f, 0.0f}), false);
+    cg.end();
+    EXPECT_NEAR(c.size.x, 3.0f, 0.08f);
+    EXPECT_NEAR(c.offset.x, 0.5f, 0.04f);
+
+    // 2D BoxCollider2D drag in orthographic 2D camera
+    const entt::entity box2d = scene.createEntity("Box2D");
+    auto& b2 = scene.registry().emplace<BoxCollider2DComponent>(box2d);
+    b2.size = {2.0f, 2.0f};
+    scene.updateWorldTransforms();
+    const CameraView view2d = makeOrthoCameraView(glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 10.0f}), 5.0f, 0.05f, 100.0f, 1.0f);
+    auto ndc2d = [&](glm::vec3 p) -> glm::vec2 {
+        const glm::vec4 clip = view2d.projection * view2d.view * glm::vec4(p, 1.0f);
+        return {clip.x / clip.w, clip.y / clip.w};
+    };
+    ASSERT_TRUE(cg.begin(scene, box2d, view2d, ndc2d({1.0f, 0.0f, 0.0f})));
+    cg.drag(scene, box2d, view2d, ndc2d({2.5f, 0.0f, 0.0f}), false);
+    cg.end();
+    EXPECT_NEAR(b2.size.x, 3.5f, 0.05f);
+    EXPECT_NEAR(b2.offset.x, 0.75f, 0.03f);
+}

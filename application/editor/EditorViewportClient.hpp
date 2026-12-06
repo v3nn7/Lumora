@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/VulkanViewport.hpp"
+#include "editor/ColliderGizmo.hpp"
 #include "editor/SceneIcons.hpp"
 #include "editor/TransformGizmo.hpp"
 #include "renderer/Overlay.hpp"
@@ -115,6 +116,7 @@ private:
     glm::mat4 primaryWorldStart_{1.0f};
     Qt::KeyboardModifiers pressModifiers_;
     TransformGizmo gizmo_;
+    ColliderGizmo colliderGizmo_;
     render::OverlayGeometry overlay_;
     Uuid dragTarget_;
     std::optional<TerrainRayHit> brushHover_;

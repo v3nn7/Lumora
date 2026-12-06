@@ -789,6 +789,24 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
                         Qt::ControlModifier, Qt::NoScrollPhase, false);
     QCoreApplication::sendEvent(edit, &zoomOut);
     EXPECT_DOUBLE_EQ(edit->font().pointSizeF(), initialPt);
+
+    // Auto-close brackets/quotes, auto-end, Ctrl+/, Ctrl+D, and Tab snippets
+    edit->setPlainText(QString());
+    edit->moveCursor(QTextCursor::End);
+    type(QStringLiteral("upd"));
+    QKeyEvent tabKey(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+    QCoreApplication::sendEvent(edit, &tabKey);
+    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("function update(dt)")));
+    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("end")));
+
+    type(QStringLiteral("print("));
+    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("print()")));
+
+    QKeyEvent toggleComment(QEvent::KeyPress, Qt::Key_Slash, Qt::ControlModifier);
+    QCoreApplication::sendEvent(edit, &toggleComment);
+    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("-- print()")));
+    QCoreApplication::sendEvent(edit, &toggleComment);
+    EXPECT_FALSE(edit->toPlainText().contains(QStringLiteral("-- print()")));
 }
 
 #include "assets/Material.hpp"

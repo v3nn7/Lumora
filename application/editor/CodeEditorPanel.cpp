@@ -480,6 +480,73 @@ void CodeEdit::highlightCurrentLine() {
         sq.cursor = c;
         selections.append(sq);
     }
+    // Matching bracket highlight: (), {}, []
+    if (!textCursor().hasSelection()) {
+        const QString docText = toPlainText();
+        const int pos = textCursor().position();
+        auto checkBracket = [&](int idx) -> int {
+            if (idx < 0 || idx >= docText.size()) return -1;
+            const QChar ch = docText.at(idx);
+            QChar openCh, closeCh;
+            int step = 0;
+            if (ch == QLatin1Char('(')) { openCh = ch; closeCh = QLatin1Char(')'); step = 1; }
+            else if (ch == QLatin1Char('[')) { openCh = ch; closeCh = QLatin1Char(']'); step = 1; }
+            else if (ch == QLatin1Char('{')) { openCh = ch; closeCh = QLatin1Char('}'); step = 1; }
+            else if (ch == QLatin1Char(')')) { openCh = QLatin1Char('('); closeCh = ch; step = -1; }
+            else if (ch == QLatin1Char(']')) { openCh = QLatin1Char('['); closeCh = ch; step = -1; }
+            else if (ch == QLatin1Char('}')) { openCh = QLatin1Char('{'); closeCh = ch; step = -1; }
+            else return -1;
+            int depth = 0;
+            const int limit = std::min<int>(static_cast<int>(docText.size()), 16384);
+            for (int i = idx; i >= 0 && i < limit; i += step) {
+                const QChar cur = docText.at(i);
+                if (cur == openCh) depth += (step > 0 ? 1 : -1);
+                else if (cur == closeCh) depth += (step > 0 ? -1 : 1);
+                if (depth == 0) return i;
+            }
+            return -1;
+        };
+        int b1 = pos > 0 ? pos - 1 : -1;
+        int b2 = checkBracket(b1);
+        if (b2 < 0) {
+            b1 = pos;
+            b2 = checkBracket(b1);
+        }
+        if (b2 >= 0) {
+            for (int p : {b1, b2}) {
+                QTextCursor bc(document());
+                bc.setPosition(p);
+                bc.setPosition(p + 1, QTextCursor::KeepAnchor);
+                QTextEdit::ExtraSelection bs;
+                bs.format.setBackground(QColor(80, 175, 220, 70));
+                bs.format.setForeground(QColor(230, 248, 255));
+                bs.cursor = bc;
+                selections.append(bs);
+            }
+        }
+
+        // Subtle occurrence highlights for the identifier under cursor
+        QTextCursor wordCur = textCursor();
+        wordCur.select(QTextCursor::WordUnderCursor);
+        const QString word = wordCur.selectedText();
+        static const QRegularExpression identRe(QStringLiteral("^[A-Za-z_]\\w+$"));
+        if (word.size() >= 2 && identRe.match(word).hasMatch()) {
+            const QRegularExpression occRe(QStringLiteral("\\b") + QRegularExpression::escape(word) + QStringLiteral("\\b"));
+            int count = 0;
+            for (auto it = occRe.globalMatch(docText); it.hasNext() && count < 64;) {
+                const auto m = it.next();
+                if (m.capturedStart() == wordCur.selectionStart()) continue;
+                QTextCursor oc(document());
+                oc.setPosition(static_cast<int>(m.capturedStart()));
+                oc.setPosition(static_cast<int>(m.capturedEnd()), QTextCursor::KeepAnchor);
+                QTextEdit::ExtraSelection os;
+                os.format.setBackground(QColor(130, 170, 255, 38));
+                os.cursor = oc;
+                selections.append(os);
+                ++count;
+            }
+        }
+    }
     setExtraSelections(selections);
     lineNumbers_->update();
 }
@@ -884,6 +951,94 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
         showCompletions(true);
         return;
     }
+    // Ctrl+/ : toggle Lua line comment (`-- `) on current line or selected lines
+    if (e->key() == Qt::Key_Slash && (e->modifiers() & Qt::ControlModifier) && !(e->modifiers() & Qt::AltModifier)) {
+        QTextCursor c = textCursor();
+        const int startPos = std::min(c.anchor(), c.position());
+        const int endPos = std::max(c.anchor(), c.position());
+        QTextBlock firstBlock = document()->findBlock(startPos);
+        QTextBlock lastBlock = document()->findBlock(endPos > startPos && document()->findBlock(endPos).position() == endPos
+                                                         ? endPos - 1
+                                                         : endPos);
+        bool allCommented = true;
+        for (QTextBlock b = firstBlock; b.isValid(); b = b.next()) {
+            const QString t = b.text().trimmed();
+            if (!t.isEmpty() && !t.startsWith(QStringLiteral("--"))) {
+                allCommented = false;
+                break;
+            }
+            if (b == lastBlock) break;
+        }
+        c.beginEditBlock();
+        for (QTextBlock b = firstBlock; b.isValid(); b = b.next()) {
+            const QString line = b.text();
+            if (allCommented) {
+                const qsizetype idx = line.indexOf(QStringLiteral("--"));
+                if (idx >= 0) {
+                    const int removeLen = (idx + 2 < line.size() && line.at(idx + 2) == QLatin1Char(' ')) ? 3 : 2;
+                    QTextCursor lc(b);
+                    lc.setPosition(b.position() + static_cast<int>(idx));
+                    lc.setPosition(b.position() + static_cast<int>(idx) + removeLen, QTextCursor::KeepAnchor);
+                    lc.removeSelectedText();
+                }
+            } else if (!line.trimmed().isEmpty() || firstBlock == lastBlock) {
+                int indent = 0;
+                while (indent < line.size() && (line.at(indent) == QLatin1Char(' ') || line.at(indent) == QLatin1Char('\t'))) {
+                    ++indent;
+                }
+                QTextCursor lc(b);
+                lc.setPosition(b.position() + indent);
+                lc.insertText(QStringLiteral("-- "));
+            }
+            if (b == lastBlock) break;
+        }
+        c.endEditBlock();
+        return;
+    }
+    // Ctrl+D : duplicate current line (or selected block range)
+    if (e->key() == Qt::Key_D && (e->modifiers() & Qt::ControlModifier) && !(e->modifiers() & Qt::AltModifier)) {
+        QTextCursor c = textCursor();
+        const int startPos = std::min(c.anchor(), c.position());
+        const int endPos = std::max(c.anchor(), c.position());
+        const QTextBlock firstBlock = document()->findBlock(startPos);
+        const QTextBlock lastBlock = document()->findBlock(endPos);
+        QStringList lines;
+        for (QTextBlock b = firstBlock; b.isValid(); b = b.next()) {
+            lines << b.text();
+            if (b == lastBlock) break;
+        }
+        c.beginEditBlock();
+        c.setPosition(lastBlock.position() + lastBlock.length() - 1);
+        c.insertText(QLatin1Char('\n') + lines.join(QLatin1Char('\n')));
+        c.endEditBlock();
+        setTextCursor(c);
+        return;
+    }
+    // Alt+Up / Alt+Down : move current line up or down
+    if ((e->key() == Qt::Key_Up || e->key() == Qt::Key_Down) && (e->modifiers() & Qt::AltModifier) &&
+        !(e->modifiers() & Qt::ControlModifier)) {
+        const bool up = e->key() == Qt::Key_Up;
+        QTextCursor c = textCursor();
+        const QTextBlock cur = c.block();
+        const QTextBlock neighbor = up ? cur.previous() : cur.next();
+        if (!neighbor.isValid()) return;
+        const int col = c.positionInBlock();
+        const QString curText = cur.text();
+        const QString neighborText = neighbor.text();
+        c.beginEditBlock();
+        auto replaceBlock = [](QTextBlock b, const QString& txt) {
+            QTextCursor bc(b);
+            bc.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            bc.insertText(txt);
+        };
+        replaceBlock(cur, neighborText);
+        replaceBlock(neighbor, curText);
+        c.endEditBlock();
+        QTextCursor moved(neighbor);
+        moved.setPosition(neighbor.position() + std::min<int>(col, static_cast<int>(curText.size())));
+        setTextCursor(moved);
+        return;
+    }
     if ((e->modifiers() & Qt::ControlModifier) && !(e->modifiers() & Qt::AltModifier)) {
         if (e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal) {
             adjustFontSize(1.0);
@@ -902,7 +1057,71 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
         if (!save()) QMessageBox::warning(this, tr("Save"), tr("Could not save %1.").arg(QFileInfo(path_).fileName()));
         return;
     }
-    if (e->key() == Qt::Key_Tab && e->modifiers() == Qt::NoModifier) {
+    if ((e->key() == Qt::Key_Tab || e->key() == Qt::Key_Backtab) &&
+        (e->modifiers() == Qt::NoModifier || e->modifiers() == Qt::ShiftModifier)) {
+        QTextCursor c = textCursor();
+        const bool back = e->key() == Qt::Key_Backtab || (e->modifiers() & Qt::ShiftModifier);
+        if (c.hasSelection() || back) {
+            const int startPos = std::min(c.anchor(), c.position());
+            const int endPos = std::max(c.anchor(), c.position());
+            QTextBlock firstBlock = document()->findBlock(startPos);
+            QTextBlock lastBlock = document()->findBlock(
+                endPos > startPos && document()->findBlock(endPos).position() == endPos ? endPos - 1 : endPos);
+            c.beginEditBlock();
+            for (QTextBlock b = firstBlock; b.isValid(); b = b.next()) {
+                const QString line = b.text();
+                if (back) {
+                    int rm = 0;
+                    if (line.startsWith(QLatin1Char('\t'))) rm = 1;
+                    else while (rm < 4 && rm < line.size() && line.at(rm) == QLatin1Char(' ')) ++rm;
+                    if (rm > 0) {
+                        QTextCursor lc(b);
+                        lc.setPosition(b.position() + rm, QTextCursor::KeepAnchor);
+                        lc.removeSelectedText();
+                    }
+                } else {
+                    QTextCursor lc(b);
+                    lc.insertText(QStringLiteral("    "));
+                }
+                if (b == lastBlock) break;
+            }
+            c.endEditBlock();
+            return;
+        }
+        // Code snippets on Tab (upd, str, col, fori, forp, exp, iff)
+        if (isLuauScript(path_)) {
+            const QString before = c.block().text().left(c.positionInBlock());
+            static const QRegularExpression wordTail(QStringLiteral("(?:^|\\s)([A-Za-z_]\\w*)$"));
+            if (const auto m = wordTail.match(before); m.hasMatch()) {
+                const QString key = m.captured(1);
+                QString indent;
+                for (QChar ch : c.block().text()) {
+                    if (ch != QLatin1Char(' ') && ch != QLatin1Char('\t')) break;
+                    indent += ch;
+                }
+                struct Snippet { const char* trigger; QString body; int cursorBack; };
+                const std::vector<Snippet> snippets = {
+                    {"upd", QStringLiteral("function update(dt)\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                    {"str", QStringLiteral("function start()\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                    {"col", QStringLiteral("function onCollision(other)\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                    {"fori", QStringLiteral("for i = 1, 10 do\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                    {"forp", QStringLiteral("for k, v in pairs(t) do\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                    {"iff", QStringLiteral("if  then\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 14},
+                    {"exp", QStringLiteral("--@export name number = 1"), 0},
+                };
+                for (const Snippet& sn : snippets) {
+                    if (key == QLatin1String(sn.trigger)) {
+                        c.beginEditBlock();
+                        c.setPosition(c.position() - static_cast<int>(key.size()), QTextCursor::KeepAnchor);
+                        c.insertText(sn.body);
+                        if (sn.cursorBack > 0) c.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, sn.cursorBack);
+                        c.endEditBlock();
+                        setTextCursor(c);
+                        return;
+                    }
+                }
+            }
+        }
         insertPlainText(QStringLiteral("    "));
         return;
     }
@@ -916,12 +1135,89 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
         const QString trimmed = line.trimmed();
         static const QRegularExpression luaOpen(
             QStringLiteral("(?:^function\\b|^local\\s+function\\b|\\bthen$|\\bdo$|^else$|^repeat$|\\{$)"));
-        if (luaOpen.match(trimmed).hasMatch() && !trimmed.endsWith(QStringLiteral("end"))) {
+        const bool opensBlock = luaOpen.match(trimmed).hasMatch() && !trimmed.endsWith(QStringLiteral("end"));
+        const bool opensEndBlock = opensBlock && !trimmed.endsWith(QLatin1Char('{')) && !trimmed.startsWith(QStringLiteral("else"));
+        if (opensBlock) {
             indent += QStringLiteral("    ");
+        }
+        if (opensEndBlock && isLuauScript(path_)) {
+            const QString outerIndent = indent.chopped(4);
+            const QTextBlock nextBlock = textCursor().block().next();
+            const QString nextTrimmed = nextBlock.isValid() ? nextBlock.text().trimmed() : QString();
+            const bool nextCloses = nextTrimmed.startsWith(QStringLiteral("end")) ||
+                                    nextTrimmed.startsWith(QStringLiteral("else")) ||
+                                    nextTrimmed.startsWith(QStringLiteral("elseif"));
+            if (!nextCloses) {
+                QTextCursor c = textCursor();
+                c.beginEditBlock();
+                c.insertText(QLatin1Char('\n') + indent + QLatin1Char('\n') + outerIndent + QStringLiteral("end"));
+                c.movePosition(QTextCursor::Up);
+                c.movePosition(QTextCursor::EndOfBlock);
+                c.endEditBlock();
+                setTextCursor(c);
+                return;
+            }
         }
         QPlainTextEdit::keyPressEvent(e);
         insertPlainText(indent);
         return;
+    }
+    // Backspace deletes matching empty pair: (), {}, [], "", ''
+    if (e->key() == Qt::Key_Backspace && !textCursor().hasSelection()) {
+        QTextCursor c = textCursor();
+        const int pos = c.position();
+        const QString docText = toPlainText();
+        if (pos > 0 && pos < docText.size()) {
+            const QChar a = docText.at(pos - 1);
+            const QChar b = docText.at(pos);
+            const bool pair = (a == QLatin1Char('(') && b == QLatin1Char(')')) ||
+                              (a == QLatin1Char('[') && b == QLatin1Char(']')) ||
+                              (a == QLatin1Char('{') && b == QLatin1Char('}')) ||
+                              (a == QLatin1Char('"') && b == QLatin1Char('"')) ||
+                              (a == QLatin1Char('\'') && b == QLatin1Char('\''));
+            if (pair) {
+                c.beginEditBlock();
+                c.deletePreviousChar();
+                c.deleteChar();
+                c.endEditBlock();
+                setTextCursor(c);
+                return;
+            }
+        }
+    }
+    // Auto-close brackets/quotes and skip-over closing delimiter
+    const QString typedChar = e->text();
+    if ((e->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) == 0 && typedChar.size() == 1 &&
+        !textCursor().hasSelection()) {
+        const QChar ch = typedChar.at(0);
+        const int pos = textCursor().position();
+        const QString docText = toPlainText();
+        const QChar nextCh = pos < docText.size() ? docText.at(pos) : QChar();
+        if ((ch == QLatin1Char(')') || ch == QLatin1Char(']') || ch == QLatin1Char('}') ||
+             ch == QLatin1Char('"') || ch == QLatin1Char('\'')) &&
+            nextCh == ch) {
+            QTextCursor c = textCursor();
+            c.movePosition(QTextCursor::Right);
+            setTextCursor(c);
+            return;
+        }
+        QChar closeCh;
+        if (ch == QLatin1Char('(')) closeCh = QLatin1Char(')');
+        else if (ch == QLatin1Char('[')) closeCh = QLatin1Char(']');
+        else if (ch == QLatin1Char('{')) closeCh = QLatin1Char('}');
+        else if (ch == QLatin1Char('"')) closeCh = QLatin1Char('"');
+        else if (ch == QLatin1Char('\'')) closeCh = QLatin1Char('\'');
+        if (!closeCh.isNull() && !nextCh.isLetterOrNumber() && nextCh != QLatin1Char('_')) {
+            QTextCursor c = textCursor();
+            c.beginEditBlock();
+            c.insertText(QString(ch) + QString(closeCh));
+            c.movePosition(QTextCursor::Left);
+            c.endEditBlock();
+            setTextCursor(c);
+            if (ch == QLatin1Char('(')) showCallTip();
+            else if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) showCompletions(false);
+            return;
+        }
     }
     if (e->key() == Qt::Key_BraceRight) {
         QTextCursor cursor = textCursor();

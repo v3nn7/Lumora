@@ -1031,8 +1031,8 @@ void EditorWindow::buildDocks() {
     addDockWidget(Qt::BottomDockWidgetArea, uiEditorDock_);
     tabifyDockWidget(contentDock, uiEditorDock_);
     contentDock->raise();
-    resizeDocks({hierarchy, inspector}, {280, 360}, Qt::Horizontal);
-    resizeDocks({contentDock}, {230}, Qt::Vertical);
+    resizeDocks({hierarchy, inspector}, {240, 320}, Qt::Horizontal);
+    resizeDocks({contentDock}, {210}, Qt::Vertical);
 
     collabPanel_ = new collab::CollabPanel;
     collabPanel_->entityName = [this](const QString& uuid) -> QString {
@@ -1461,6 +1461,25 @@ void EditorWindow::restoreLayout() {
         if (auto* dock = findChild<QDockWidget*>(name)) setDockInMainArea(dock, true);
     }
     if (centerTabs_->count() > 0) centerTabs_->setCurrentIndex(0);  // start on the scene
+    // Self-heal saved layouts where a side dock (e.g. Inspector) was crushed/clipped off-screen
+    // on HiDPI or smaller displays by older panel minimum widths.
+    QTimer::singleShot(0, this, [this] {
+        const int w = width();
+        if (w < 800) return;
+        const bool rightCrushed = inspectorDock_ != nullptr && inspectorDock_->isVisible() &&
+                                  !inspectorDock_->isFloating() && inspectorDock_->width() < 240;
+        const bool leftCrushed = hierarchyDock_ != nullptr && hierarchyDock_->isVisible() &&
+                                 !hierarchyDock_->isFloating() && hierarchyDock_->width() < 160;
+        if (rightCrushed || leftCrushed) {
+            const int leftW = std::clamp(w / 6, 190, 260);
+            const int rightW = std::clamp(w / 4, 280, 360);
+            if (hierarchyDock_ != nullptr && inspectorDock_ != nullptr) {
+                resizeDocks({hierarchyDock_, inspectorDock_}, {leftW, rightW}, Qt::Horizontal);
+            } else if (inspectorDock_ != nullptr) {
+                resizeDocks({inspectorDock_}, {rightW}, Qt::Horizontal);
+            }
+        }
+    });
     update();
 }
 

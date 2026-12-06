@@ -31,6 +31,8 @@ QColor levelColor(LogLevel level) {
 } // namespace
 
 ConsolePanel::ConsolePanel(app::LogBridge& bridge, QWidget* parent) : QWidget(parent), bridge_(bridge) {
+    setMinimumWidth(180);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(6, 6, 6, 6);
     layout->setSpacing(6);
@@ -39,12 +41,17 @@ ConsolePanel::ConsolePanel(app::LogBridge& bridge, QWidget* parent) : QWidget(pa
     level_ = new QComboBox;
     level_->addItems({tr("All"), tr("Debug+"), tr("Info+"), tr("Warnings+"), tr("Errors")});
     level_->setCurrentIndex(2);
+    level_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    level_->setMinimumContentsLength(6);
     search_ = new QLineEdit;
     search_->setPlaceholderText(tr("Filter messages"));
     search_->addAction(app::theme::icon(QStringLiteral("search")), QLineEdit::LeadingPosition);
     search_->setClearButtonEnabled(true);
+    search_->setMinimumWidth(60);
     counts_ = new QLabel;
     counts_->setProperty("muted", true);
+    counts_->setMinimumWidth(0);
+    counts_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto* clear = new QToolButton;
     clear->setIcon(app::theme::icon(QStringLiteral("trash")));
     clear->setToolTip(tr("Clear console"));

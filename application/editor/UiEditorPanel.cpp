@@ -291,7 +291,7 @@ struct SnapGuide {
 class UiCanvas final : public QWidget {
 public:
     explicit UiCanvas(UiEditorPanel& panel) : panel_(panel) {
-        setMinimumSize(320, 200);
+        setMinimumSize(140, 120);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
         setAcceptDrops(true);
@@ -1237,8 +1237,12 @@ UiEditorPanel::UiEditorPanel(QString projectRoot, AssetPicker pickAsset, QWidget
         bar->addWidget(sep);
     };
 
+    setMinimumWidth(180);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     title_ = new QLabel(tr("Untitled UI (unsaved)"));
     title_->setStyleSheet(QStringLiteral("font-weight: 600; padding: 0 4px;"));
+    title_->setMinimumWidth(0);
+    title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     bar->addWidget(title_);
 
     auto* newBtn = makeBtn(QStringLiteral("plus"), tr("New…"), tr("Create a new UI document (.lui) in Content/UI"));
@@ -1306,11 +1310,23 @@ UiEditorPanel::UiEditorPanel(QString projectRoot, AssetPicker pickAsset, QWidget
 
     addSep();
     auto* saveButton = makeBtn(QStringLiteral("save"), tr("Save"), tr("Save (Ctrl+S)"));
-    layout->addLayout(bar);
+    // Keep the dense UI toolbar inside a compact horizontal scroll container so UiEditorPanel never
+    // inflates the main window's minimum width when tabbed in the bottom dock on 1080p/HiDPI screens.
+    auto* barContainer = new QWidget;
+    barContainer->setLayout(bar);
+    auto* barScroll = new QScrollArea;
+    barScroll->setWidget(barContainer);
+    barScroll->setWidgetResizable(true);
+    barScroll->setFrameShape(QFrame::NoFrame);
+    barScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    barScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    barScroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    barScroll->setFixedHeight(barContainer->sizeHint().height() + 4);
+    layout->addWidget(barScroll);
 
     // ---- Left Sidebar: Widget Palette + Hierarchy Tree ----
     auto* leftPane = new QWidget;
-    leftPane->setMinimumWidth(210);
+    leftPane->setMinimumWidth(80);
     auto* leftLayout = new QVBoxLayout(leftPane);
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->setSpacing(6);
@@ -1380,7 +1396,7 @@ UiEditorPanel::UiEditorPanel(QString projectRoot, AssetPicker pickAsset, QWidget
     propLayout_->setContentsMargins(6, 4, 6, 8);
     propLayout_->setSpacing(4);
     scroll->setWidget(properties_);
-    scroll->setMinimumWidth(285);
+    scroll->setMinimumWidth(100);
 
     auto* split = new QSplitter;
     split->addWidget(leftPane);

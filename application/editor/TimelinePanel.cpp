@@ -43,12 +43,17 @@ QString kindLabel(Kind kind) {
 
 TimelinePanel::TimelinePanel(EditorContext& ctx, QString projectRoot, QWidget* parent)
     : QWidget(parent), ctx_(ctx), root_(std::move(projectRoot)) {
+    setMinimumWidth(180);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(6, 6, 6, 6);
 
     auto* bar = new QHBoxLayout;
     title_ = new QLabel(tr("No timeline: create one with New → Timeline in the Content Browser"));
     title_->setProperty("muted", true);
+    title_->setMinimumWidth(0);
+    title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    title_->setToolTip(title_->text());
     auto* saveButton = new QToolButton;
     saveButton->setIcon(app::theme::icon(QStringLiteral("save")));
     saveButton->setToolTip(tr("Save the timeline"));

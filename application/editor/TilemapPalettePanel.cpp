@@ -7,12 +7,14 @@
 
 #include <QCheckBox>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -106,19 +108,31 @@ private:
 
 TilemapPalettePanel::TilemapPalettePanel(EditorContext& ctx, std::filesystem::path projectRoot, QWidget* parent)
     : QWidget(parent), ctx_(ctx), projectRoot_(std::move(projectRoot)) {
-    auto* layout = new QVBoxLayout(this);
+    setMinimumWidth(180);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    auto* outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    auto* body = new QWidget;
+    auto* layout = new QVBoxLayout(body);
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(8);
 
     auto* title = new QLabel(tr("Tilemap Brush & Rule Tiles (2D)"));
     title->setStyleSheet(QStringLiteral("font-weight: 600;"));
+    title->setWordWrap(true);
     layout->addWidget(title);
 
-    paintCheck_ = new QCheckBox(tr("Enable Tile Brush (click/drag in 2D viewport)"));
+    paintCheck_ = new QCheckBox(tr("Enable Tile Brush (2D viewport)"));
+    paintCheck_->setToolTip(tr("Enable Tile Brush (click/drag in 2D viewport)"));
     paintCheck_->setObjectName(QStringLiteral("tilemapPaintCheck"));
     layout->addWidget(paintCheck_);
 
-    autoTileCheck_ = new QCheckBox(tr("Auto-Tile (Rule Tiles 4-bit N/E/S/W)"));
+    autoTileCheck_ = new QCheckBox(tr("Auto-Tile (4-bit N/E/S/W)"));
+    autoTileCheck_->setToolTip(tr("Auto-Tile (Rule Tiles 4-bit N/E/S/W)"));
     autoTileCheck_->setObjectName(QStringLiteral("tilemapAutoTileCheck"));
     layout->addWidget(autoTileCheck_);
 
@@ -131,15 +145,16 @@ TilemapPalettePanel::TilemapPalettePanel(EditorContext& ctx, std::filesystem::pa
     tileRow->addWidget(tileSpin_);
     layout->addLayout(tileRow);
 
-    auto* actions = new QHBoxLayout;
+    auto* actions = new QGridLayout;
+    actions->setSpacing(4);
     auto* eraseBtn = new QPushButton(tr("Eraser"));
     auto* floorBtn = new QPushButton(tr("Fill Floor"));
     auto* autoBtn = new QPushButton(tr("Auto-Tile All"));
     auto* clearBtn = new QPushButton(tr("Clear"));
-    actions->addWidget(eraseBtn);
-    actions->addWidget(floorBtn);
-    actions->addWidget(autoBtn);
-    actions->addWidget(clearBtn);
+    actions->addWidget(eraseBtn, 0, 0);
+    actions->addWidget(floorBtn, 0, 1);
+    actions->addWidget(autoBtn, 1, 0);
+    actions->addWidget(clearBtn, 1, 1);
     layout->addLayout(actions);
 
     auto* divider = new QFrame;
@@ -184,6 +199,8 @@ TilemapPalettePanel::TilemapPalettePanel(EditorContext& ctx, std::filesystem::pa
     statusLabel_->setWordWrap(true);
     layout->addWidget(statusLabel_);
     layout->addStretch(1);
+    scroll->setWidget(body);
+    outer->addWidget(scroll);
 
     connect(paintCheck_, &QCheckBox::toggled, this, [this](bool on) { paintActive_ = on; });
     connect(autoTileCheck_, &QCheckBox::toggled, this, [this](bool on) { autoTile_ = on; });

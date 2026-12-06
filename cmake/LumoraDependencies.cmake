@@ -12,7 +12,13 @@ FetchContent_Declare(VulkanHeaders
 FetchContent_MakeAvailable(VulkanHeaders)
 # Before the system's include directory everywhere, so every file sees the same headers.
 include_directories(BEFORE SYSTEM ${vulkanheaders_SOURCE_DIR}/include)
-find_package(Vulkan 1.4 REQUIRED)
+if(ANDROID)
+    # Android NDK ships Vulkan 1.3 headers in its sysroot; Lumora already prepends
+    # Vulkan-Headers 1.4.352 above and only needs the NDK's libvulkan.so loader.
+    find_package(Vulkan 1.3 REQUIRED)
+else()
+    find_package(Vulkan 1.4 REQUIRED)
+endif()
 if(LUMORA_BUILD_APP)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg Network)
 endif()
@@ -76,8 +82,10 @@ set(CPP_RTTI_ENABLED ON CACHE INTERNAL "")
 # Deterministic mode switches MSVC from /fp:fast to /fp:precise (prevents MSVC 18 /fp:fast
 # solver divergence in hinge/ball/vehicle constraints) and guarantees cross-platform consistency.
 set(CROSS_PLATFORM_DETERMINISTIC ON CACHE INTERNAL "")
-set(USE_SSE4_1 ON CACHE INTERNAL "")
-set(USE_SSE4_2 ON CACHE INTERNAL "")
+if(NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|i[3-6]86)$")
+    set(USE_SSE4_1 ON CACHE INTERNAL "")
+    set(USE_SSE4_2 ON CACHE INTERNAL "")
+endif()
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(USE_ASSERTS ON CACHE INTERNAL "")
 endif()

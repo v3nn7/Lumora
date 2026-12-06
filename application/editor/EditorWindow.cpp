@@ -550,15 +550,24 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
         dropOnViewport(files, ndc);
     };
     ctx_.onComponentAdded = [this](Scene& scene, entt::entity e, const ComponentDesc& component) {
-        // A new collider starts out matching the entity's mesh.
-        if (component.id != "Collider") return;
-        const auto* mesh = scene.registry().try_get<MeshRendererComponent>(e);
-        if (mesh == nullptr) return;
-        const Aabb* bounds = nullptr;
-        if (!mesh->meshAsset.empty()) {
-            if (auto asset = assets_.mesh(mesh->meshAsset)) bounds = &(*asset)->data.bounds;
+        // A new collider starts out matching the entity's mesh or 2D sprite.
+        if (component.id == "Collider") {
+            const auto* mesh = scene.registry().try_get<MeshRendererComponent>(e);
+            if (mesh == nullptr) return;
+            const Aabb* bounds = nullptr;
+            if (!mesh->meshAsset.empty()) {
+                if (auto asset = assets_.mesh(mesh->meshAsset)) bounds = &(*asset)->data.bounds;
+            }
+            fitColliderToMesh(scene.registry().get<ColliderComponent>(e), *mesh, bounds);
+        } else if (component.id == "BoxCollider2D") {
+            if (const auto* sprite = scene.registry().try_get<SpriteRendererComponent>(e)) {
+                fitBoxCollider2DToSprite(scene.registry().get<BoxCollider2DComponent>(e), *sprite);
+            }
+        } else if (component.id == "CircleCollider2D") {
+            if (const auto* sprite = scene.registry().try_get<SpriteRendererComponent>(e)) {
+                fitCircleCollider2DToSprite(scene.registry().get<CircleCollider2DComponent>(e), *sprite);
+            }
         }
-        fitColliderToMesh(scene.registry().get<ColliderComponent>(e), *mesh, bounds);
     };
 
     buildActions();

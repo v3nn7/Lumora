@@ -176,31 +176,63 @@ void EditorViewportClient::drawColliderOf(const Scene& scene, entt::entity e) {
         scale[i] = glm::length(glm::vec3(world[i]));
         axes[i] = scale[i] > 1e-8f ? glm::vec3(world[i]) / scale[i] : glm::vec3(0.0f);
     }
-    const glm::vec4 edge{0.35f, 0.95f, 0.45f, 0.9f};
-    const glm::vec4 fill{0.35f, 0.95f, 0.45f, 0.08f};
+    const glm::vec4 solidEdge{0.35f, 0.95f, 0.45f, 0.92f};
+    const glm::vec4 solidFill{0.35f, 0.95f, 0.45f, 0.08f};
+    const glm::vec4 triggerEdge{0.20f, 0.88f, 1.0f, 0.94f};
+    const glm::vec4 triggerFill{0.20f, 0.88f, 1.0f, 0.12f};
     const glm::vec3 s = glm::abs(scale);
 
-    // 2D Box Collider outline
+    // 2D Box Collider outline + subtle fill
     if (const auto* box2d = scene.registry().try_get<BoxCollider2DComponent>(e)) {
+        const glm::vec4 edge = box2d->isTrigger ? triggerEdge : solidEdge;
+        const glm::vec4 fill = box2d->isTrigger ? triggerFill : solidFill;
         const glm::vec3 center = glm::vec3(world * glm::vec4(box2d->offset.x, box2d->offset.y, 0.0f, 1.0f));
         const float line = view.orthographic ? std::max(view.orthoSize * 0.004f, 0.003f)
                                              : std::max(glm::length(center - view.position) * 0.0014f, 0.002f);
         const glm::vec3 half[3] = {axes[0] * box2d->size.x * s.x * 0.5f,
                                    axes[1] * box2d->size.y * s.y * 0.5f,
                                    axes[2] * 0.01f};
+        b.solidBox(center, half, fill);
         b.wireBox(center, half, line, edge);
     }
     // 2D Circle Collider outline
     if (const auto* circle2d = scene.registry().try_get<CircleCollider2DComponent>(e)) {
+        const glm::vec4 edge = circle2d->isTrigger ? triggerEdge : solidEdge;
         const glm::vec3 center = glm::vec3(world * glm::vec4(circle2d->offset.x, circle2d->offset.y, 0.0f, 1.0f));
         const float line = view.orthographic ? std::max(view.orthoSize * 0.004f, 0.003f)
                                              : std::max(glm::length(center - view.position) * 0.0014f, 0.002f);
-        const float r = circle2d->radius * std::max(s.x, s.y);
+        const float r = std::max(circle2d->radius * std::max(s.x, s.y), 1e-3f);
         b.torus(center, axes[2], r, line, edge, 48, 4);
+    }
+    // 2D Tilemap solid collider cells outline
+    if (const auto* tm = scene.registry().try_get<TilemapComponent>(e);
+        tm != nullptr && tm->generateColliders && tm->width > 0 && tm->height > 0) {
+        const auto tiles = tm->decodeTiles();
+        const float cell = std::max(tm->cellSize, 0.05f);
+        const float line = view.orthographic ? std::max(view.orthoSize * 0.003f, 0.002f)
+                                             : std::max(glm::length(glm::vec3(world[3]) - view.position) * 0.0012f, 0.002f);
+        const glm::vec3 half[3] = {axes[0] * cell * s.x * 0.5f,
+                                   axes[1] * cell * s.y * 0.5f,
+                                   axes[2] * 0.01f};
+        std::size_t drawn = 0;
+        constexpr std::size_t kMaxCells = 512;
+        for (std::int32_t y = 0; y < tm->height && drawn < kMaxCells; ++y) {
+            for (std::int32_t x = 0; x < tm->width && drawn < kMaxCells; ++x) {
+                const std::int32_t id = tiles[static_cast<std::size_t>(y) * static_cast<std::size_t>(tm->width) +
+                                              static_cast<std::size_t>(x)];
+                if (id < 0) continue;
+                const glm::vec3 center = glm::vec3(
+                    world * glm::vec4((static_cast<float>(x) + 0.5f) * cell, (static_cast<float>(y) + 0.5f) * cell, 0.0f, 1.0f));
+                b.wireBox(center, half, line, solidEdge);
+                ++drawn;
+            }
+        }
     }
 
     const auto* collider = scene.registry().try_get<ColliderComponent>(e);
     if (collider == nullptr) return;
+    const glm::vec4 edge = collider->isTrigger ? triggerEdge : solidEdge;
+    const glm::vec4 fill = collider->isTrigger ? triggerFill : solidFill;
     const glm::vec3 center = glm::vec3(world * glm::vec4(collider->offset, 1.0f));
     const float distance = glm::length(center - view.position);
     const float line = std::max(distance * 0.0012f, 0.002f);
@@ -213,18 +245,19 @@ void EditorViewportClient::drawColliderOf(const Scene& scene, entt::entity e) {
             break;
         }
         case ColliderShape::Sphere: {
-            const float r = collider->radius * std::max({s.x, s.y, s.z});
+            const float r = std::max(collider->radius * std::max({s.x, s.y, s.z}), 1e-3f);
             for (const glm::vec3& axis : axes) b.torus(center, axis, r, line, edge, 48, 4);
             break;
         }
         case ColliderShape::Capsule: {
-            const float r = collider->radius * std::max(s.x, s.z);
+            const float r = std::max(collider->radius * std::max(s.x, s.z), 1e-3f);
             const float h = collider->height * s.y * 0.5f;
             const glm::vec3 up = axes[1];
             for (const float side : {-1.0f, 1.0f}) {
                 b.torus(center + up * (h * side), up, r, line, edge, 48, 4);
-                // Hemisphere outlines: two half-rings approximated by full rings through the cap centre.
-                b.torus(center + up * (h * side), axes[0], r, line, edge * glm::vec4(1, 1, 1, 0.5f), 48, 4);
+                // Hemisphere outlines in both perpendicular planes through the cap centre.
+                b.torus(center + up * (h * side), axes[0], r, line, edge * glm::vec4(1, 1, 1, 0.55f), 48, 4);
+                b.torus(center + up * (h * side), axes[2], r, line, edge * glm::vec4(1, 1, 1, 0.55f), 48, 4);
             }
             for (const glm::vec3& side : {axes[0], -axes[0], axes[2], -axes[2]}) {
                 b.cylinder(center + side * r - up * h, center + side * r + up * h, line, edge, 6);

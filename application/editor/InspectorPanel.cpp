@@ -101,7 +101,8 @@ std::string upsertScriptParam(std::string_view text, const std::string& key, flo
 QIcon componentIcon(const std::string& id) {
     static const std::pair<const char*, const char*> kIcons[] = {
         {"Transform", "entity"}, {"MeshRenderer", "cube"}, {"Light", "light"}, {"Camera", "camera"}, {"Rotator", "rotate"},
-        {"RigidBody", "sparkle"}, {"Collider", "grid"}, {"ParticleEmitter", "sparkle"}};
+        {"RigidBody", "sparkle"}, {"RigidBody2D", "sparkle"}, {"Collider", "grid"}, {"BoxCollider2D", "grid"},
+        {"CircleCollider2D", "grid"}, {"ParticleEmitter", "sparkle"}};
     for (const auto& [component, icon] : kIcons) {
         if (id == component) return app::theme::icon(QString::fromLatin1(icon));
     }
@@ -606,11 +607,31 @@ void InspectorPanel::buildEntity() {
         if (!desc.userAddable || desc.has(scene.registry(), e)) continue;
         if (mode2D && is3DOnlyComponent(desc.id)) continue;
         if (!mode2D && is2DOnlyComponent(desc.id)) continue;
+        if (desc.id == "Collider") {
+            // Expose explicit 3D collider shapes alongside generic Collider search so "Box Collider (3D)" is one click away.
+            const QString cat = QString::fromStdString(desc.category);
+            entries.push_back({QStringLiteral("Collider:Box"), tr("Box Collider (3D)"), cat});
+            entries.push_back({QStringLiteral("Collider:Sphere"), tr("Sphere Collider (3D)"), cat});
+            entries.push_back({QStringLiteral("Collider:Capsule"), tr("Capsule Collider (3D)"), cat});
+            continue;
+        }
         entries.push_back({QString::fromStdString(desc.id), QString::fromStdString(desc.label), QString::fromStdString(desc.category)});
     }
     const bool any = !entries.empty();
     auto* menu = new AddComponentMenu(std::move(entries), add);
     connect(menu, &AddComponentMenu::chosen, this, [this, id, &registry](const QString& component) {
+        if (component.startsWith(QStringLiteral("Collider:"))) {
+            const ComponentDesc* desc = registry.find("Collider");
+            if (desc == nullptr) return;
+            ctx_.addComponent(id, *desc);
+            ColliderShape shape = ColliderShape::Box;
+            if (component == QStringLiteral("Collider:Sphere")) shape = ColliderShape::Sphere;
+            else if (component == QStringLiteral("Collider:Capsule")) shape = ColliderShape::Capsule;
+            if (const FieldDesc* shapeField = desc->findField("shape")) {
+                ctx_.setField(id, *desc, *shapeField, static_cast<std::int32_t>(shape));
+            }
+            return;
+        }
         if (const ComponentDesc* desc = registry.find(component.toStdString())) ctx_.addComponent(id, *desc);
     });
     add->setMenu(menu);

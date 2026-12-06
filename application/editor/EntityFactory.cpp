@@ -215,6 +215,22 @@ void populateCreateMenu(QMenu& menu, EditorContext& ctx, bool asChild) {
             t.scale = {3.0f, 0.3f, 3.0f};
         }, asChild);
     });
+    physics->addAction(icon(QStringLiteral("grid")), QObject::tr("Box Collider (3D)"), [&ctx, asChild] {
+        ctx.createEntity(QObject::tr("Box Collider"), [](Scene& scene, entt::entity e) {
+            auto& collider = scene.registry().emplace<ColliderComponent>(e);
+            collider.shape = ColliderShape::Box;
+            collider.size = {2.0f, 2.0f, 2.0f};
+            scene.registry().get<TransformComponent>(e).position.y = 1.0f;
+        }, asChild);
+    });
+    physics->addAction(icon(QStringLiteral("sphere")), QObject::tr("Sphere Collider (3D)"), [&ctx, asChild] {
+        ctx.createEntity(QObject::tr("Sphere Collider"), [](Scene& scene, entt::entity e) {
+            auto& collider = scene.registry().emplace<ColliderComponent>(e);
+            collider.shape = ColliderShape::Sphere;
+            collider.radius = 1.0f;
+            scene.registry().get<TransformComponent>(e).position.y = 1.0f;
+        }, asChild);
+    });
     physics->addAction(icon(QStringLiteral("entity")), QObject::tr("Trigger Volume"), [&ctx, asChild] {
         ctx.createEntity(QObject::tr("Trigger"), [](Scene& scene, entt::entity e) {
             auto& collider = scene.registry().emplace<ColliderComponent>(e);

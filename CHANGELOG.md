@@ -10,6 +10,29 @@ isolation, overhauled 2D/3D collider detection and live physics sync, LZ4-compre
 `Game.lpak` archives, AgX/Neutral tonemapping, improved SSR & shadows, and major editor workflow
 upgrades:
 
+- **Physics Layers & Collision Matrix**:
+  - Added 32 Unity-style Physics Layers (`Default`, `Player`, `Enemy`, `Projectile`, `Ground`,
+    `Wall`, `Trigger`, `UI`, plus custom slots 8–31), symmetric Jolt `ObjectPairFilter` collision
+    matrix, masked `raycast`/`raycast2D`, Inspector `Layer` dropdown, **Physics Layers & Collision
+    Matrix…** dialog, scene serialization, and LuaLum API (`layer`, `setLayer`, `layerMask`,
+    `layersCollide`, `setLayersCollide`).
+- **`LuaLumObject` (`.lobj`), `@export` Inspector Fields & Optional `self`**:
+  - Added `LuaLumObject` (`.lobj`, ScriptableObject-style data assets) editable in the Inspector
+    and loadable via `loadObject("Content/Items/Data.lobj")`, plus full `--@export` Inspector UI
+    for `number` (`min..max`), `bool`, `string`, `vec3`, `color`, `entity`, `prefab`, and `object`.
+  - Made `self:` / `Behaviour:extend()` optional in LuaLum scripts — flat `start()` / `update(dt)` /
+    `onCollision(other)` functions and direct calls like `moveBy(...)`, `keyDown(...)`, and
+    `setUiText(...)` work alongside classic `Behaviour:extend()` classes.
+- **Interactive 2D/3D Collider Gizmos, Nested Prefab Live Overrides & WebGL/WASM Export**:
+  - Added draggable viewport handles (`ColliderGizmo`) for 3D Box/Sphere/Capsule and 2D Box/Circle
+    colliders with Undo/Redo and `Ctrl` snapping.
+  - Added live Prefab override detection, Inspector override highlighting, **Apply to Prefab**
+    (propagates edits to all scene instances while keeping placement), **Revert**, and **Unpack**.
+  - Upgraded `web-wasm` export with `Game.lpak` v2 (LZ4 + stripped LuaLum bytecode),
+    `lumora-web.json` manifest, `serve.py` (COOP/COEP), and `run-web.bat`.
+  - Upgraded the LuaLum Code Editor with `Ctrl+Scroll` / `Ctrl+`/`-`/`0` font zoom, auto-closing
+    brackets & quotes, auto-`end` on `Enter`, `Ctrl+/`, `Ctrl+D`, `Alt+Up/Down`, `Tab`/`Shift+Tab`
+    block indent, matching bracket & identifier occurrence highlights, and `Tab` snippets.
 - **Live UI in Play Mode, Unity-Style Entity Tags & Enhanced LuaLum Autocomplete**:
   - Fixed Play Mode HUD sizing on frame 1, added live `UiScreenComponent` syncing and automatic
     preview of the active UI Editor document during Play Mode, plus an **Add to Scene** button in

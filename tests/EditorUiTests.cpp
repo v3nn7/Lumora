@@ -1311,6 +1311,7 @@ TEST(AddComponent, Separates2DAnd3DCreateMenusAndComponentsByMode) {
     auto menus3D = inspector.findChildren<editor::AddComponentMenu*>();
     ASSERT_FALSE(menus3D.isEmpty());
     EXPECT_GT(menus3D.back()->filter(QStringLiteral("Mesh Renderer")), 0);
+    EXPECT_GT(menus3D.back()->filter(QStringLiteral("Box Collider (3D)")), 0);
     EXPECT_EQ(menus3D.back()->filter(QStringLiteral("Sprite Renderer")), 0);
 }
 

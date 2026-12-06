@@ -1,5 +1,6 @@
 #include "runtime/PhysicsWorld.hpp"
 #include "runtime/Simulation.hpp"
+#include "scene/PhysicsHelpers.hpp"
 #include "scene/Scene.hpp"
 #include "scene/SceneSerializer.hpp"
 
@@ -520,4 +521,119 @@ TEST(Camera2D, FollowDeadzoneConfinerShakeAndAutoTiling) {
     EXPECT_EQ(tm.tileAt(1, 1), 1 | 2) << "center has North + East neighbours";
     EXPECT_EQ(tm.tileAt(1, 2), 4) << "north tile has South neighbour";
     EXPECT_EQ(tm.tileAt(2, 1), 8) << "east tile has West neighbour";
+}
+
+TEST(Physics, MovedStaticAndKinematicCollidersDetectStaticWallsAndTriggers) {
+    Scene scene;
+    auto& reg = scene.registry();
+
+    // Static wall (no RigidBody) at x = 2
+    const entt::entity wall = scene.createEntity("Wall");
+    reg.emplace<ColliderComponent>(wall).size = {1.0f, 2.0f, 2.0f};
+    reg.get<TransformComponent>(wall).position = {2.0f, 0.0f, 0.0f};
+
+    // Static trigger (no RigidBody) at x = -2
+    const entt::entity trig = scene.createEntity("Trigger");
+    auto& tc = reg.emplace<ColliderComponent>(trig);
+    tc.size = {1.0f, 2.0f, 2.0f};
+    tc.isTrigger = true;
+    reg.get<TransformComponent>(trig).position = {-2.0f, 0.0f, 0.0f};
+
+    // Script-moved collider WITHOUT RigidBody (starts Static; moving promotes it so contacts fire)
+    const entt::entity mover = scene.createEntity("ScriptMover");
+    reg.emplace<ColliderComponent>(mover).size = {1.0f, 1.0f, 1.0f};
+    reg.get<TransformComponent>(mover).position = {0.0f, 0.0f, 0.0f};
+
+    // Kinematic body moving into the static solid wall
+    const entt::entity kin = scene.createEntity("KinematicProbe");
+    reg.emplace<ColliderComponent>(kin).size = {1.0f, 1.0f, 1.0f};
+    reg.emplace<RigidBodyComponent>(kin).motion = BodyMotion::Kinematic;
+    reg.get<TransformComponent>(kin).position = {0.0f, 0.0f, 0.0f};
+
+    PhysicsWorld physics(scene);
+    bool moverHitTrigger = false;
+    bool kinHitWall = false;
+
+    for (int i = 1; i <= 25; ++i) {
+        reg.get<TransformComponent>(mover).position.x = -0.1f * static_cast<float>(i);
+        reg.get<TransformComponent>(kin).position.x = 0.1f * static_cast<float>(i);
+        scene.updateWorldTransforms();
+        physics.step(1.0f / 60.0f);
+        for (const auto& [a, b] : physics.takeContacts()) {
+            if ((a == mover && b == trig) || (a == trig && b == mover)) moverHitTrigger = true;
+            if ((a == kin && b == wall) || (a == wall && b == kin)) kinHitWall = true;
+        }
+    }
+    EXPECT_TRUE(moverHitTrigger) << "script-moved static collider must detect static triggers";
+    EXPECT_TRUE(kinHitWall) << "kinematic collider must detect static solid walls";
+}
+
+TEST(Physics2D, CollidersOnDifferentZLayersDetectContactsLiveEditsAndTeleport) {
+    Scene scene;
+    auto& reg = scene.registry();
+
+    // Static 2D wall placed at Z = -0.5 (different visual sort layer)
+    const entt::entity wall = scene.createEntity("Wall2D");
+    reg.get<TransformComponent>(wall).position = {2.0f, 0.0f, -0.5f};
+    reg.emplace<BoxCollider2DComponent>(wall).size = {1.0f, 4.0f};
+
+    // Dynamic 2D top-down player placed at Z = 0.5 (different visual sort layer, zero gravity)
+    const entt::entity player = scene.createEntity("Player2D");
+    reg.get<TransformComponent>(player).position = {0.0f, 0.0f, 0.5f};
+    auto& rb = reg.emplace<RigidBody2DComponent>(player);
+    rb.gravityScale = 0.0f;
+    rb.fixedRotation = true;
+    reg.emplace<BoxCollider2DComponent>(player).size = {1.0f, 1.0f};
+
+    PhysicsWorld physics(scene);
+    ASSERT_TRUE(physics.setLinearVelocity(player, {6.0f, 0.0f, 99.0f}));
+
+    bool hitWall = false;
+    for (int i = 0; i < 60; ++i) {
+        scene.updateWorldTransforms();
+        physics.step(1.0f / 60.0f);
+        for (const auto& [a, b] : physics.takeContacts()) {
+            if ((a == player && b == wall) || (a == wall && b == player)) hitWall = true;
+        }
+    }
+    const glm::vec3 afterWall = reg.get<TransformComponent>(player).position;
+    EXPECT_TRUE(hitWall) << "2D colliders on different Z visual layers must still collide in XY";
+    EXPECT_LT(afterWall.x, 1.2f) << "2D dynamic player must stop at the 2D static wall";
+    EXPECT_NEAR(afterWall.z, 0.5f, 1e-4f) << "2D dynamic body must preserve its visual Z layer";
+
+    // Teleporting a Dynamic 2D body via TransformComponent must sync to Jolt (not snap back)
+    reg.get<TransformComponent>(player).position = {-5.0f, 3.0f, 0.5f};
+    scene.updateWorldTransforms();
+    ASSERT_TRUE(physics.setLinearVelocity(player, {0.0f, 0.0f, 0.0f}));
+    physics.step(1.0f / 60.0f);
+    EXPECT_NEAR(reg.get<TransformComponent>(player).position.x, -5.0f, 1e-2f);
+    EXPECT_NEAR(reg.get<TransformComponent>(player).position.y, 3.0f, 1e-2f);
+
+    // Live collider resize during play must rebuild the Jolt body so contact happens earlier
+    reg.get<BoxCollider2DComponent>(wall).size = {4.0f, 4.0f};  // extends left to x = 0.0
+    reg.get<TransformComponent>(player).position = {-1.2f, 0.0f, 0.5f};
+    scene.updateWorldTransforms();
+    ASSERT_TRUE(physics.setLinearVelocity(player, {5.0f, 0.0f, 0.0f}));
+    bool hitResizedWall = false;
+    for (int i = 0; i < 40; ++i) {
+        scene.updateWorldTransforms();
+        physics.step(1.0f / 60.0f);
+        for (const auto& [a, b] : physics.takeContacts()) {
+            if ((a == player && b == wall) || (a == wall && b == player)) hitResizedWall = true;
+        }
+    }
+    EXPECT_TRUE(hitResizedWall) << "live-resized 2D collider must rebuild and detect contact";
+    EXPECT_LT(reg.get<TransformComponent>(player).position.x, -0.3f);
+}
+
+TEST(Physics2D, FitCollider2DMatchesSpriteSize) {
+    SpriteRendererComponent sprite;
+    sprite.size = {4.0f, 2.0f};
+    BoxCollider2DComponent box;
+    fitBoxCollider2DToSprite(box, sprite);
+    EXPECT_FLOAT_EQ(box.size.x, 4.0f);
+    EXPECT_FLOAT_EQ(box.size.y, 2.0f);
+    CircleCollider2DComponent circle;
+    fitCircleCollider2DToSprite(circle, sprite);
+    EXPECT_FLOAT_EQ(circle.radius, 2.0f);
 }

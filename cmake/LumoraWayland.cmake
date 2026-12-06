@@ -2,7 +2,7 @@
 # so looking around needs the pointer-constraints and relative-pointer protocols. Qt does not
 # expose them; the client code is generated here with wayland-scanner from pinned XML.
 set(LUMORA_WAYLAND_POINTER_LOCK OFF)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(WaylandClient QUIET IMPORTED_TARGET wayland-client)

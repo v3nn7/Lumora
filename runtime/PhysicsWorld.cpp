@@ -262,7 +262,14 @@ struct PhysicsWorld::Impl {
     CharacterContacts characterContacts{contacts};
     struct Body {
         JPH::BodyID id;
-        BodyMotion motion;
+        BodyMotion motion = BodyMotion::Static;
+        bool is2D = false;
+        bool autoKinematic = false;  // static collider moved by script/transform -> promoted to Kinematic for contact detection
+        std::uint64_t configKey = 0;
+        glm::vec3 lastLocalPos{0.0f};
+        glm::vec3 lastLocalRotDeg{0.0f};
+        glm::vec3 lastWorldPos{0.0f};
+        glm::quat lastWorldRot{1.0f, 0.0f, 0.0f, 0.0f};
     };
     std::unordered_map<entt::entity, Body> bodies;
     struct Character {
@@ -850,11 +857,105 @@ struct PhysicsWorld::Impl {
         }
     }
 
-    void createBody(entt::entity e) {
+    static glm::quat zOnlyRotation(const glm::quat& q) {
+        // Extract Z-axis twist so slight X/Y tilt never jams 2D XY-plane collisions.
+        const glm::vec3 right = q * glm::vec3(1.0f, 0.0f, 0.0f);
+        const float angle = std::atan2(right.y, right.x);
+        return glm::angleAxis(angle, glm::vec3(0.0f, 0.0f, 1.0f));
+    }
+
+    static std::uint64_t hashMix(std::uint64_t h, std::uint64_t v) {
+        h ^= v;
+        return h * 1099511628211ull;
+    }
+
+    static std::uint64_t hashFloat(std::uint64_t h, float v) {
+        // Quantize slightly so harmless matrix-decompose float noise never causes spurious rebuilds.
+        const auto q = static_cast<std::int64_t>(std::llround(static_cast<double>(v) * 10000.0));
+        return hashMix(h, static_cast<std::uint64_t>(q));
+    }
+
+    [[nodiscard]] std::uint64_t bodyConfigKey(entt::entity e, const glm::vec3& absScale) const {
+        const auto& reg = scene.registry();
+        std::uint64_t h = 14695981039346656037ull;
+        h = hashFloat(h, absScale.x);
+        h = hashFloat(h, absScale.y);
+        h = hashFloat(h, absScale.z);
+        if (const auto* c = reg.try_get<ColliderComponent>(e)) {
+            h = hashMix(h, 1);
+            h = hashMix(h, static_cast<std::uint64_t>(c->shape));
+            h = hashFloat(h, c->size.x);
+            h = hashFloat(h, c->size.y);
+            h = hashFloat(h, c->size.z);
+            h = hashFloat(h, c->radius);
+            h = hashFloat(h, c->height);
+            h = hashFloat(h, c->offset.x);
+            h = hashFloat(h, c->offset.y);
+            h = hashFloat(h, c->offset.z);
+            h = hashMix(h, c->isTrigger ? 1u : 0u);
+        }
+        if (const auto* b2 = reg.try_get<BoxCollider2DComponent>(e)) {
+            h = hashMix(h, 2);
+            h = hashFloat(h, b2->size.x);
+            h = hashFloat(h, b2->size.y);
+            h = hashFloat(h, b2->offset.x);
+            h = hashFloat(h, b2->offset.y);
+            h = hashMix(h, b2->isTrigger ? 1u : 0u);
+        }
+        if (const auto* c2 = reg.try_get<CircleCollider2DComponent>(e)) {
+            h = hashMix(h, 3);
+            h = hashFloat(h, c2->radius);
+            h = hashFloat(h, c2->offset.x);
+            h = hashFloat(h, c2->offset.y);
+            h = hashMix(h, c2->isTrigger ? 1u : 0u);
+        }
+        if (const auto* tm = reg.try_get<TilemapComponent>(e); tm != nullptr && tm->generateColliders) {
+            h = hashMix(h, 4);
+            h = hashMix(h, static_cast<std::uint64_t>(tm->width));
+            h = hashMix(h, static_cast<std::uint64_t>(tm->height));
+            h = hashFloat(h, tm->cellSize);
+            h = hashMix(h, std::hash<std::string>{}(tm->tilesCsv));
+        }
+        if (const auto* rb = reg.try_get<RigidBodyComponent>(e)) {
+            h = hashMix(h, 5);
+            h = hashMix(h, static_cast<std::uint64_t>(rb->motion));
+            h = hashFloat(h, rb->mass);
+            h = hashFloat(h, rb->friction);
+            h = hashFloat(h, rb->restitution);
+            h = hashFloat(h, rb->linearDamping);
+            h = hashFloat(h, rb->angularDamping);
+            h = hashFloat(h, rb->gravityFactor);
+        }
+        if (const auto* rb2 = reg.try_get<RigidBody2DComponent>(e)) {
+            h = hashMix(h, 6);
+            h = hashMix(h, static_cast<std::uint64_t>(rb2->motion));
+            h = hashFloat(h, rb2->mass);
+            h = hashFloat(h, rb2->friction);
+            h = hashFloat(h, rb2->restitution);
+            h = hashFloat(h, rb2->linearDamping);
+            h = hashFloat(h, rb2->angularDamping);
+            h = hashFloat(h, rb2->gravityScale);
+            h = hashMix(h, rb2->fixedRotation ? 1u : 0u);
+        }
+        return h;
+    }
+
+    void recordBodyPose(entt::entity e, Body& body, const glm::vec3& worldPos, const glm::quat& worldRot) const {
+        body.lastWorldPos = worldPos;
+        body.lastWorldRot = worldRot;
+        if (const auto* t = scene.registry().try_get<TransformComponent>(e)) {
+            body.lastLocalPos = t->position;
+            body.lastLocalRotDeg = t->rotationDeg;
+        }
+    }
+
+    void createBody(entt::entity e, bool forceKinematic = false) {
         const auto& reg = scene.registry();
         const auto& collider = reg.get<ColliderComponent>(e);
         const auto* rb = reg.try_get<RigidBodyComponent>(e);
-        const BodyMotion motion = rb != nullptr ? rb->motion : BodyMotion::Static;
+        const auto* rb2 = rb == nullptr ? reg.try_get<RigidBody2DComponent>(e) : nullptr;
+        BodyMotion motion = rb != nullptr ? rb->motion : (rb2 != nullptr ? rb2->motion : BodyMotion::Static);
+        if (forceKinematic && motion == BodyMotion::Static) motion = BodyMotion::Kinematic;
         const Pose pose = decompose(scene.worldMatrix(e));
         const JPH::EMotionType type = motion == BodyMotion::Dynamic   ? JPH::EMotionType::Dynamic
                                       : motion == BodyMotion::Kinematic ? JPH::EMotionType::Kinematic
@@ -864,7 +965,8 @@ struct PhysicsWorld::Impl {
                                            motion == BodyMotion::Static ? Layers::kStatic : Layers::kMoving);
         settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(e));  // contacts and raycasts name the entity
         settings.mIsSensor = collider.isTrigger;  // reports contacts, blocks nothing
-        settings.mCollideKinematicVsNonDynamic = collider.isTrigger;  // kinematic triggers see static/kinematic too
+        // Kinematic bodies and triggers must detect contacts with static/kinematic colliders too.
+        settings.mCollideKinematicVsNonDynamic = collider.isTrigger || motion == BodyMotion::Kinematic;
         if (rb != nullptr) {
             settings.mFriction = rb->friction;
             settings.mRestitution = rb->restitution;
@@ -875,6 +977,16 @@ struct PhysicsWorld::Impl {
                 settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
                 settings.mMassPropertiesOverride.mMass = std::max(rb->mass, 1e-3f);
             }
+        } else if (rb2 != nullptr) {
+            settings.mFriction = rb2->friction;
+            settings.mRestitution = rb2->restitution;
+            settings.mLinearDamping = rb2->linearDamping;
+            settings.mAngularDamping = rb2->angularDamping;
+            settings.mGravityFactor = rb2->gravityScale;
+            if (motion == BodyMotion::Dynamic) {
+                settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                settings.mMassPropertiesOverride.mMass = std::max(rb2->mass, 1e-3f);
+            }
         }
         JPH::BodyInterface& bodiesInterface = system.GetBodyInterface();
         const JPH::BodyID id = bodiesInterface.CreateAndAddBody(
@@ -883,87 +995,145 @@ struct PhysicsWorld::Impl {
             log::error("Physics", "could not create a body for '{}' (body limit reached?)", scene.nameOf(e));
             return;
         }
-        bodies.emplace(e, Body{id, motion});
+        Body body;
+        body.id = id;
+        body.motion = motion;
+        body.is2D = false;
+        body.autoKinematic = forceKinematic;
+        body.configKey = bodyConfigKey(e, glm::abs(pose.scale));
+        recordBodyPose(e, body, pose.position, pose.rotation);
+        bodies.emplace(e, body);
     }
 
-    void createBody2D(entt::entity e) {
+    void createBody2D(entt::entity e, bool forceKinematic = false) {
         const auto& reg = scene.registry();
         const auto* box = reg.try_get<BoxCollider2DComponent>(e);
         const auto* circle = reg.try_get<CircleCollider2DComponent>(e);
         if (box == nullptr && circle == nullptr) return;
 
-        const auto* rb = reg.try_get<RigidBody2DComponent>(e);
-        const BodyMotion motion = rb != nullptr ? rb->motion : BodyMotion::Static;
+        const auto* rb2 = reg.try_get<RigidBody2DComponent>(e);
+        const auto* rb3 = rb2 == nullptr ? reg.try_get<RigidBodyComponent>(e) : nullptr;
+        BodyMotion motion = rb2 != nullptr ? rb2->motion : (rb3 != nullptr ? rb3->motion : BodyMotion::Static);
+        if (forceKinematic && motion == BodyMotion::Static) motion = BodyMotion::Kinematic;
         const Pose pose = decompose(scene.worldMatrix(e));
         const glm::vec3 s = glm::abs(pose.scale);
 
-        JPH::RefConst<JPH::Shape> shape;
-        glm::vec2 offset{0.0f};
-        bool isTrigger = false;
-        if (box != nullptr) {
+        auto makeBox2D = [&]() -> JPH::RefConst<JPH::Shape> {
             const float hx = std::max(box->size.x * s.x * 0.5f, 1e-3f);
             const float hy = std::max(box->size.y * s.y * 0.5f, 1e-3f);
-            const float convex = std::min(JPH::cDefaultConvexRadius, std::min(hx, hy) * 0.5f);
-            shape = new JPH::BoxShape(JPH::Vec3(hx, hy, 0.25f), convex);
-            offset = box->offset * glm::vec2(s.x, s.y);
+            constexpr float hz = 0.5f;
+            const float convex = std::min(JPH::cDefaultConvexRadius, std::min({hx, hy, hz}) * 0.5f);
+            JPH::RefConst<JPH::Shape> sh = new JPH::BoxShape(JPH::Vec3(hx, hy, hz), convex);
+            const glm::vec2 off = box->offset * glm::vec2(s.x, s.y);
+            if (off != glm::vec2(0.0f)) {
+                JPH::RotatedTranslatedShapeSettings tr(JPH::Vec3(off.x, off.y, 0.0f), JPH::Quat::sIdentity(), sh);
+                if (auto res = tr.Create(); res.IsValid()) sh = res.Get();
+            }
+            return sh;
+        };
+        auto makeCircle2D = [&]() -> JPH::RefConst<JPH::Shape> {
+            const float r = std::max(circle->radius * std::max(s.x, s.y), 1e-3f);
+            JPH::RefConst<JPH::Shape> sh = new JPH::SphereShape(r);
+            const glm::vec2 off = circle->offset * glm::vec2(s.x, s.y);
+            if (off != glm::vec2(0.0f)) {
+                JPH::RotatedTranslatedShapeSettings tr(JPH::Vec3(off.x, off.y, 0.0f), JPH::Quat::sIdentity(), sh);
+                if (auto res = tr.Create(); res.IsValid()) sh = res.Get();
+            }
+            return sh;
+        };
+
+        JPH::RefConst<JPH::Shape> shape;
+        bool isTrigger = false;
+        if (box != nullptr && circle != nullptr) {
+            JPH::StaticCompoundShapeSettings compound;
+            compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), makeBox2D());
+            compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), makeCircle2D());
+            auto built = compound.Create();
+            if (!built.IsValid()) return;
+            shape = built.Get();
+            isTrigger = box->isTrigger && circle->isTrigger;
+        } else if (box != nullptr) {
+            shape = makeBox2D();
             isTrigger = box->isTrigger;
         } else {
-            const float r = std::max(circle->radius * std::max(s.x, s.y), 1e-3f);
-            shape = new JPH::SphereShape(r);
-            offset = circle->offset * glm::vec2(s.x, s.y);
+            shape = makeCircle2D();
             isTrigger = circle->isTrigger;
         }
-        if (offset != glm::vec2(0.0f)) {
-            JPH::RotatedTranslatedShapeSettings tr(JPH::Vec3(offset.x, offset.y, 0.0f), JPH::Quat::sIdentity(), shape);
-            auto res = tr.Create();
-            if (res.IsValid()) shape = res.Get();
-        }
+
+        // All 2D bodies share the Z=0 physics plane so sprites on different visual Z layers collide reliably.
+        const glm::vec3 planePos(pose.position.x, pose.position.y, 0.0f);
+        const glm::quat planeRot = zOnlyRotation(pose.rotation);
 
         const JPH::EMotionType type = motion == BodyMotion::Dynamic   ? JPH::EMotionType::Dynamic
                                       : motion == BodyMotion::Kinematic ? JPH::EMotionType::Kinematic
                                                                         : JPH::EMotionType::Static;
-        JPH::BodyCreationSettings settings(shape, JPH::RVec3(toJolt(pose.position)), toJolt(pose.rotation), type,
+        JPH::BodyCreationSettings settings(shape, JPH::RVec3(toJolt(planePos)), toJolt(planeRot), type,
                                            motion == BodyMotion::Static ? Layers::kStatic : Layers::kMoving);
         settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(e));
         settings.mIsSensor = isTrigger;
-        settings.mCollideKinematicVsNonDynamic = isTrigger;
-        if (rb != nullptr) {
-            settings.mFriction = rb->friction;
-            settings.mRestitution = rb->restitution;
-            settings.mLinearDamping = rb->linearDamping;
-            settings.mAngularDamping = rb->angularDamping;
-            settings.mGravityFactor = rb->gravityScale;
+        settings.mCollideKinematicVsNonDynamic = isTrigger || motion == BodyMotion::Kinematic;
+        if (rb2 != nullptr) {
+            settings.mFriction = rb2->friction;
+            settings.mRestitution = rb2->restitution;
+            settings.mLinearDamping = rb2->linearDamping;
+            settings.mAngularDamping = rb2->angularDamping;
+            settings.mGravityFactor = rb2->gravityScale;
             if (motion == BodyMotion::Dynamic) {
-                settings.mAllowedDOFs = rb->fixedRotation
+                settings.mAllowedDOFs = rb2->fixedRotation
                                             ? (JPH::EAllowedDOFs::TranslationX | JPH::EAllowedDOFs::TranslationY)
                                             : JPH::EAllowedDOFs::Plane2D;
                 settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
-                settings.mMassPropertiesOverride.mMass = std::max(rb->mass, 1e-3f);
+                settings.mMassPropertiesOverride.mMass = std::max(rb2->mass, 1e-3f);
+            }
+        } else if (rb3 != nullptr) {
+            settings.mFriction = rb3->friction;
+            settings.mRestitution = rb3->restitution;
+            settings.mLinearDamping = rb3->linearDamping;
+            settings.mAngularDamping = rb3->angularDamping;
+            settings.mGravityFactor = rb3->gravityFactor;
+            if (motion == BodyMotion::Dynamic) {
+                settings.mAllowedDOFs = JPH::EAllowedDOFs::Plane2D;
+                settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                settings.mMassPropertiesOverride.mMass = std::max(rb3->mass, 1e-3f);
             }
         }
         JPH::BodyInterface& bi = system.GetBodyInterface();
         const JPH::BodyID id = bi.CreateAndAddBody(
             settings, motion == BodyMotion::Static ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
-        if (!id.IsInvalid()) bodies.emplace(e, Body{id, motion});
+        if (!id.IsInvalid()) {
+            Body body;
+            body.id = id;
+            body.motion = motion;
+            body.is2D = true;
+            body.autoKinematic = forceKinematic;
+            body.configKey = bodyConfigKey(e, s);
+            recordBodyPose(e, body, planePos, planeRot);
+            bodies.emplace(e, body);
+        }
     }
 
     void createTilemapBody(entt::entity e) {
         const auto& tm = scene.registry().get<TilemapComponent>(e);
         if (!tm.generateColliders || tm.width <= 0 || tm.height <= 0) return;
         const auto tiles = tm.decodeTiles();
+        const Pose pose = decompose(scene.worldMatrix(e));
+        const glm::vec3 s = glm::abs(pose.scale);
+        const float cellX = std::max(tm.cellSize * s.x, 0.01f);
+        const float cellY = std::max(tm.cellSize * s.y, 0.01f);
+        const float hx = cellX * 0.5f;
+        const float hy = cellY * 0.5f;
+        constexpr float hz = 0.5f;
+        const float convex = std::min(JPH::cDefaultConvexRadius, std::min({hx, hy, hz}) * 0.25f);
         JPH::StaticCompoundShapeSettings compound;
-        const float cell = std::max(tm.cellSize, 0.05f);
-        const float half = cell * 0.5f;
-        const float convex = std::min(JPH::cDefaultConvexRadius, half * 0.25f);
-        JPH::RefConst<JPH::Shape> cellBox = new JPH::BoxShape(JPH::Vec3(half, half, 0.25f), convex);
+        JPH::RefConst<JPH::Shape> cellBox = new JPH::BoxShape(JPH::Vec3(hx, hy, hz), convex);
         std::size_t solidCount = 0;
         for (std::int32_t y = 0; y < tm.height; ++y) {
             for (std::int32_t x = 0; x < tm.width; ++x) {
                 const std::int32_t id = tiles[static_cast<std::size_t>(y) * static_cast<std::size_t>(tm.width) +
                                               static_cast<std::size_t>(x)];
                 if (id < 0) continue;
-                compound.AddShape(JPH::Vec3((static_cast<float>(x) + 0.5f) * cell,
-                                            (static_cast<float>(y) + 0.5f) * cell, 0.0f),
+                compound.AddShape(JPH::Vec3((static_cast<float>(x) + 0.5f) * cellX,
+                                            (static_cast<float>(y) + 0.5f) * cellY, 0.0f),
                                   JPH::Quat::sIdentity(), cellBox);
                 ++solidCount;
             }
@@ -971,12 +1141,32 @@ struct PhysicsWorld::Impl {
         if (solidCount == 0) return;
         auto built = compound.Create();
         if (!built.IsValid()) return;
-        const Pose pose = decompose(scene.worldMatrix(e));
-        JPH::BodyCreationSettings settings(built.Get(), JPH::RVec3(toJolt(pose.position)), toJolt(pose.rotation),
+        const glm::vec3 planePos(pose.position.x, pose.position.y, 0.0f);
+        const glm::quat planeRot = zOnlyRotation(pose.rotation);
+        JPH::BodyCreationSettings settings(built.Get(), JPH::RVec3(toJolt(planePos)), toJolt(planeRot),
                                            JPH::EMotionType::Static, Layers::kStatic);
         settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(e));
         const JPH::BodyID bid = system.GetBodyInterface().CreateAndAddBody(settings, JPH::EActivation::DontActivate);
-        if (!bid.IsInvalid()) bodies.emplace(e, Body{bid, BodyMotion::Static});
+        if (!bid.IsInvalid()) {
+            Body body;
+            body.id = bid;
+            body.motion = BodyMotion::Static;
+            body.is2D = true;
+            body.configKey = bodyConfigKey(e, s);
+            recordBodyPose(e, body, planePos, planeRot);
+            bodies.emplace(e, body);
+        }
+    }
+
+    void createAnyBody(entt::entity e, bool forceKinematic = false) {
+        const auto& reg = scene.registry();
+        if (reg.all_of<ColliderComponent>(e)) {
+            createBody(e, forceKinematic);
+        } else if (reg.any_of<BoxCollider2DComponent, CircleCollider2DComponent>(e)) {
+            createBody2D(e, forceKinematic);
+        } else if (const auto* tm = reg.try_get<TilemapComponent>(e); tm != nullptr && tm->generateColliders) {
+            createTilemapBody(e);
+        }
     }
 
     void removeBody(const Body& body) {
@@ -985,7 +1175,8 @@ struct PhysicsWorld::Impl {
         bi.DestroyBody(body.id);
     }
 
-    /// Adds bodies for new colliders (3D, 2D, and tilemaps) and removes bodies whose entity or collider disappeared.
+    /// Adds bodies for new colliders (3D, 2D, and tilemaps), rebuilds bodies whose collider/rigidbody/scale
+    /// changed, and removes bodies whose entity or collider disappeared.
     void syncBodies() {
         auto& reg = scene.registry();
         auto hasAnyCollider = [&](entt::entity e) {
@@ -993,41 +1184,63 @@ struct PhysicsWorld::Impl {
                    reg.all_of<CircleCollider2DComponent>(e) ||
                    (reg.all_of<TilemapComponent>(e) && reg.get<TilemapComponent>(e).generateColliders);
         };
+        JPH::BodyInterface& bi = system.GetBodyInterface();
+        bool changed = false;
         for (auto it = bodies.begin(); it != bodies.end();) {
-            if (!reg.valid(it->first) || !hasAnyCollider(it->first)) {
-                releaseConstraintsOf(it->first);
+            const entt::entity e = it->first;
+            if (!reg.valid(e) || !hasAnyCollider(e)) {
+                releaseConstraintsOf(e);
                 removeBody(it->second);
                 it = bodies.erase(it);
-            } else {
-                ++it;
+                changed = true;
+                continue;
             }
+            const glm::vec3 absScale = glm::abs(decompose(scene.worldMatrix(e)).scale);
+            const std::uint64_t key = bodyConfigKey(e, absScale);
+            if (key != it->second.configKey) {
+                const bool keepDynamicVel = it->second.motion == BodyMotion::Dynamic;
+                const JPH::Vec3 linVel = keepDynamicVel ? bi.GetLinearVelocity(it->second.id) : JPH::Vec3::sZero();
+                const JPH::Vec3 angVel = keepDynamicVel ? bi.GetAngularVelocity(it->second.id) : JPH::Vec3::sZero();
+                const bool wasAutoKinematic = it->second.autoKinematic;
+                releaseConstraintsOf(e);
+                removeBody(it->second);
+                it = bodies.erase(it);
+                createAnyBody(e, wasAutoKinematic);
+                if (keepDynamicVel) {
+                    if (auto rebuilt = bodies.find(e); rebuilt != bodies.end() && rebuilt->second.motion == BodyMotion::Dynamic) {
+                        bi.SetLinearAndAngularVelocity(rebuilt->second.id, linVel, angVel);
+                    }
+                }
+                changed = true;
+                continue;
+            }
+            ++it;
         }
-        bool added = false;
         for (auto e : reg.view<ColliderComponent>()) {
             if (!bodies.contains(e)) {
                 createBody(e);
-                added = true;
+                changed = true;
             }
         }
         for (auto e : reg.view<BoxCollider2DComponent>()) {
             if (!bodies.contains(e)) {
                 createBody2D(e);
-                added = true;
+                changed = true;
             }
         }
         for (auto e : reg.view<CircleCollider2DComponent>()) {
             if (!bodies.contains(e)) {
                 createBody2D(e);
-                added = true;
+                changed = true;
             }
         }
         for (auto e : reg.view<TilemapComponent>()) {
             if (!bodies.contains(e)) {
                 createTilemapBody(e);
-                added = true;
+                changed = true;
             }
         }
-        if (added) system.OptimizeBroadPhase();
+        if (changed) system.OptimizeBroadPhase();
         syncTerrains();
         syncJoints();
         syncVehicles();
@@ -1234,20 +1447,32 @@ glm::vec3 PhysicsWorld::linearVelocity(entt::entity entity) const {
 }
 
 bool PhysicsWorld::setLinearVelocity(entt::entity entity, const glm::vec3& velocity) {
-    const auto it = impl_->bodies.find(entity);
+    auto it = impl_->bodies.find(entity);
+    if (it == impl_->bodies.end()) {
+        impl_->syncBodies();
+        it = impl_->bodies.find(entity);
+    }
     if (it == impl_->bodies.end() || it->second.motion != BodyMotion::Dynamic) return false;
-    impl_->system.GetBodyInterface().SetLinearVelocity(it->second.id, toJolt(velocity));
+    const glm::vec3 v = it->second.is2D ? glm::vec3(velocity.x, velocity.y, 0.0f) : velocity;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    bi.SetLinearVelocity(it->second.id, toJolt(v));
+    if (glm::dot(v, v) > 1e-8f) bi.ActivateBody(it->second.id);
     return true;
 }
 
 bool PhysicsWorld::addForce(entt::entity entity, const glm::vec3& force, bool impulse) {
-    const auto it = impl_->bodies.find(entity);
+    auto it = impl_->bodies.find(entity);
+    if (it == impl_->bodies.end()) {
+        impl_->syncBodies();
+        it = impl_->bodies.find(entity);
+    }
     if (it == impl_->bodies.end() || it->second.motion != BodyMotion::Dynamic) return false;
+    const glm::vec3 f = it->second.is2D ? glm::vec3(force.x, force.y, 0.0f) : force;
     JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
     if (impulse) {
-        bi.AddImpulse(it->second.id, toJolt(force));
+        bi.AddImpulse(it->second.id, toJolt(f));
     } else {
-        bi.AddForce(it->second.id, toJolt(force));
+        bi.AddForce(it->second.id, toJolt(f));
     }
     bi.ActivateBody(it->second.id);
     return true;
@@ -1280,13 +1505,19 @@ std::vector<std::pair<entt::entity, entt::entity>> PhysicsWorld::takeContacts() 
 
 void PhysicsWorld::refreshBody(entt::entity entity) {
     const auto it = impl_->bodies.find(entity);
-    if (it == impl_->bodies.end()) return;
+    if (it == impl_->bodies.end()) {
+        if (impl_->scene.registry().valid(entity)) {
+            impl_->scene.updateWorldTransforms();
+            impl_->createAnyBody(entity);
+        }
+        return;
+    }
     impl_->releaseConstraintsOf(entity);
     impl_->removeBody(it->second);
     impl_->bodies.erase(it);
-    if (impl_->scene.registry().valid(entity) && impl_->scene.registry().all_of<ColliderComponent>(entity)) {
+    if (impl_->scene.registry().valid(entity)) {
         impl_->scene.updateWorldTransforms();
-        impl_->createBody(entity);
+        impl_->createAnyBody(entity);
     }
 }
 
@@ -1295,11 +1526,68 @@ void PhysicsWorld::step(float dt) {
     impl_->syncBodies();
     JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
 
-    // Kinematic bodies follow their entity (which gameplay systems may have moved).
-    for (const auto& [entity, body] : impl_->bodies) {
-        if (body.motion != BodyMotion::Kinematic) continue;
-        const Pose pose = decompose(scene.worldMatrix(entity));
-        bi.MoveKinematic(body.id, JPH::RVec3(toJolt(pose.position)), toJolt(pose.rotation), dt);
+    // Sync scene transforms into Jolt before stepping:
+    // - Kinematic bodies sweep smoothly to their entity's transform.
+    // - Static colliders moved by scripts/inspector auto-promote to Kinematic so they detect
+    //   collisions against static walls, triggers, and tilemaps too.
+    // - Dynamic bodies teleported by scripts (e.g. self:setPosition) sync to Jolt instead of snapping back.
+    std::vector<entt::entity> promoteToKinematic;
+    for (auto& [entity, body] : impl_->bodies) {
+        const Pose rawPose = decompose(scene.worldMatrix(entity));
+        const glm::vec3 targetPos = body.is2D ? glm::vec3(rawPose.position.x, rawPose.position.y, 0.0f) : rawPose.position;
+        const glm::quat targetRot = body.is2D ? Impl::zOnlyRotation(rawPose.rotation) : rawPose.rotation;
+
+        if (body.motion == BodyMotion::Kinematic) {
+            bi.MoveKinematic(body.id, JPH::RVec3(toJolt(targetPos)), toJolt(targetRot), dt);
+            impl_->recordBodyPose(entity, body, targetPos, targetRot);
+        } else if (body.motion == BodyMotion::Static) {
+            const bool moved = glm::length(targetPos - body.lastWorldPos) > 1e-4f ||
+                               std::abs(glm::dot(targetRot, body.lastWorldRot)) < 0.99999f;
+            if (moved) {
+                if (scene.registry().all_of<TilemapComponent>(entity) &&
+                    !scene.registry().any_of<ColliderComponent, BoxCollider2DComponent, CircleCollider2DComponent>(entity)) {
+                    bi.SetPositionAndRotation(body.id, JPH::RVec3(toJolt(targetPos)), toJolt(targetRot),
+                                              JPH::EActivation::Activate);
+                    impl_->recordBodyPose(entity, body, targetPos, targetRot);
+                } else {
+                    promoteToKinematic.push_back(entity);
+                }
+            }
+        } else if (body.motion == BodyMotion::Dynamic) {
+            if (const auto* t = scene.registry().try_get<TransformComponent>(entity)) {
+                const bool localMoved = glm::length(t->position - body.lastLocalPos) > 1e-4f ||
+                                        glm::length(t->rotationDeg - body.lastLocalRotDeg) > 1e-3f;
+                if (localMoved) {
+                    bi.SetPositionAndRotation(body.id, JPH::RVec3(toJolt(targetPos)), toJolt(targetRot),
+                                              JPH::EActivation::Activate);
+                    impl_->recordBodyPose(entity, body, targetPos, targetRot);
+                }
+            }
+        }
+    }
+    if (!promoteToKinematic.empty()) {
+        for (entt::entity e : promoteToKinematic) {
+            auto it = impl_->bodies.find(e);
+            if (it == impl_->bodies.end()) continue;
+            const glm::vec3 prevPos = it->second.lastWorldPos;
+            const glm::quat prevRot = it->second.lastWorldRot;
+            const bool was2D = it->second.is2D;
+            impl_->releaseConstraintsOf(e);
+            impl_->removeBody(it->second);
+            impl_->bodies.erase(it);
+            impl_->createAnyBody(e, /*forceKinematic=*/true);
+            if (auto created = impl_->bodies.find(e); created != impl_->bodies.end()) {
+                // Start from previous pose and sweep to the new pose so Jolt detects swept/overlapping contacts immediately.
+                const Pose rawPose = decompose(scene.worldMatrix(e));
+                const glm::vec3 targetPos = was2D ? glm::vec3(rawPose.position.x, rawPose.position.y, 0.0f) : rawPose.position;
+                const glm::quat targetRot = was2D ? Impl::zOnlyRotation(rawPose.rotation) : rawPose.rotation;
+                bi.SetPositionAndRotation(created->second.id, JPH::RVec3(toJolt(prevPos)), toJolt(prevRot),
+                                          JPH::EActivation::Activate);
+                bi.MoveKinematic(created->second.id, JPH::RVec3(toJolt(targetPos)), toJolt(targetRot), dt);
+                impl_->recordBodyPose(e, created->second, targetPos, targetRot);
+            }
+        }
+        impl_->system.OptimizeBroadPhase();
     }
 
     impl_->applyBuoyancy(dt);
@@ -1347,15 +1635,21 @@ void PhysicsWorld::step(float dt) {
     }
 
     // Dynamic bodies write their pose back, converted into parent space.
-    for (const auto& [entity, body] : impl_->bodies) {
+    for (auto& [entity, body] : impl_->bodies) {
         if (body.motion != BodyMotion::Dynamic || !bi.IsActive(body.id)) continue;
         JPH::RVec3 position;
         JPH::Quat rotation;
         bi.GetPositionAndRotation(body.id, position, rotation);
+        glm::vec3 worldPos = fromJolt(JPH::Vec3(position));
+        const glm::quat worldRot = fromJolt(rotation);
+        const float preservedLocalZ = body.is2D ? reg.get<TransformComponent>(entity).position.z : 0.0f;
         const entt::entity parent = scene.parentOf(entity);
         const glm::mat4 parentWorld = parent != entt::null ? scene.worldMatrix(parent) : glm::mat4(1.0f);
-        writeWorldPose(scene, entity, fromJolt(JPH::Vec3(position)), fromJolt(rotation),
-                       parent != entt::null ? &parentWorld : nullptr);
+        writeWorldPose(scene, entity, worldPos, worldRot, parent != entt::null ? &parentWorld : nullptr);
+        if (body.is2D) {
+            reg.get<TransformComponent>(entity).position.z = preservedLocalZ;
+        }
+        impl_->recordBodyPose(entity, body, body.is2D ? glm::vec3(worldPos.x, worldPos.y, 0.0f) : worldPos, worldRot);
     }
 
     // Wheels named "Wheel FL/FR/RL/RR" under a vehicle follow its wheels (cylinders stand on Y,

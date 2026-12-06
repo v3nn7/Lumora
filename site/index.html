@@ -49,10 +49,11 @@
         scripting, encrypted <code>Game.lpak</code> exports, live collaborative editing, and unified
         Linux, Windows &amp; Android builds.</p>
       <div class="actions">
-        <a class="button primary" href="#download">Download Lumora Hub</a>
-        <a class="button android" href="#android">Download Android .apk</a>
+        <a id="hero-primary-cta" class="button primary" href="#download">Download Lumora Hub</a>
+        <a id="hero-secondary-cta" class="button android" href="#android">Download Android .apk</a>
         <a class="button" href="docs.html">Read the Guide</a>
       </div>
+      <p id="os-hint" class="os-hint" hidden></p>
       <ul class="facts" aria-label="At a glance">
         <li><strong>Vulkan 1.4 &amp; D3D12</strong><span>SDF GI, ReSTIR DI, PCSS VSM &amp; AgX</span></li>
         <li><strong>LuaLum + Visual</strong><span>Vendored Lua 5.4.8 VM + live hot-reload</span></li>
@@ -165,7 +166,8 @@
       </div>
 
       <div class="download">
-        <div class="card">
+        <div id="card-linux" class="card" data-os="linux">
+          <span class="detected-pill" hidden>Recommended for your device</span>
           <div class="platform-head">
             <h3>Lumora Hub for Linux</h3>
             <span class="badge">x86-64</span>
@@ -176,7 +178,8 @@
             Prefer a folder? <a href="https://pub-dd139ac9b37f45229727e7708dd46000.r2.dev/hub/latest/lumora-hub-linux-x64.zip">Portable .zip</a>.</p>
         </div>
 
-        <div class="card">
+        <div id="card-windows" class="card" data-os="windows">
+          <span class="detected-pill" hidden>Recommended for your device</span>
           <div class="platform-head">
             <h3>Lumora Hub for Windows</h3>
             <span class="badge">x86-64</span>
@@ -199,9 +202,10 @@ cmake --build --preset release</code></pre>
         </div>
       </div>
 
-      <div id="android" class="android-banner">
+      <div id="android" class="android-banner" data-os="android">
         <div>
-          <span class="badge android">Android · ARM64-v8a · Vulkan</span>
+          <span class="detected-pill" hidden>Recommended for your device</span>
+          <div><span class="badge android">Android · ARM64-v8a · Vulkan</span></div>
           <h3>Lumora for Android (Hub + Editor + Player .apk)</h3>
           <p>Run the unified Lumora Engine directly on Android 8.0+ (API 26+) phones and tablets with
             Vulkan rendering, mobile-adapted UI, multi-touch LuaLum controls, and full 2D &amp; 3D project support.</p>
@@ -227,5 +231,89 @@ cmake --build --preset release</code></pre>
       <a href="https://github.com/v3nn7/Lumora/blob/main/CONTRIBUTING.md">Contributing</a></span>
   </div>
 </footer>
+<script>
+(function () {
+  var R2 = "https://pub-dd139ac9b37f45229727e7708dd46000.r2.dev/hub/latest/";
+  var ua = navigator.userAgent || "";
+  var plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  var combined = (plat + " " + ua).toLowerCase();
+
+  var os = "other";
+  if (/android/.test(combined)) {
+    os = "android";
+  } else if (/win/.test(combined)) {
+    os = "windows";
+  } else if (/linux|x11/.test(combined) && !/cros/.test(combined)) {
+    os = "linux";
+  }
+
+  var primary = document.getElementById("hero-primary-cta");
+  var secondary = document.getElementById("hero-secondary-cta");
+  var hint = document.getElementById("os-hint");
+  if (!primary || !secondary || !hint || os === "other") return;
+
+  var presets = {
+    android: {
+      primaryText: "Download Android .apk",
+      primaryHref: R2 + "lumora-android-arm64.apk",
+      primaryClass: "button android",
+      secondaryText: "Desktop & Source",
+      secondaryHref: "#download",
+      secondaryClass: "button",
+      hintText: "Detected Android · ARM64-v8a Vulkan APK (Android 8.0+) · ",
+      altLink: { text: "All platforms", href: "#download" },
+      cardId: "android"
+    },
+    windows: {
+      primaryText: "Download for Windows (.exe)",
+      primaryHref: R2 + "lumora-hub-setup.exe",
+      primaryClass: "button primary",
+      secondaryText: "Download Android .apk",
+      secondaryHref: "#android",
+      secondaryClass: "button android",
+      hintText: "Detected Windows (x86-64) · Per-user installer · ",
+      altLink: { text: "Portable .zip & other OS", href: "#download" },
+      cardId: "card-windows"
+    },
+    linux: {
+      primaryText: "Download for Linux (AppImage)",
+      primaryHref: R2 + "lumora-hub-x86_64.AppImage",
+      primaryClass: "button primary",
+      secondaryText: "Download Android .apk",
+      secondaryHref: "#android",
+      secondaryClass: "button android",
+      hintText: "Detected Linux (x86-64) · AppImage · ",
+      altLink: { text: "Portable .zip & other OS", href: "#download" },
+      cardId: "card-linux"
+    }
+  };
+
+  var cfg = presets[os];
+  primary.textContent = cfg.primaryText;
+  primary.href = cfg.primaryHref;
+  primary.className = cfg.primaryClass;
+  secondary.textContent = cfg.secondaryText;
+  secondary.href = cfg.secondaryHref;
+  secondary.className = cfg.secondaryClass;
+
+  var dot = document.createElement("span");
+  dot.className = "os-dot";
+  dot.setAttribute("aria-hidden", "true");
+  hint.appendChild(dot);
+  hint.appendChild(document.createTextNode(cfg.hintText));
+  var link = document.createElement("a");
+  link.href = cfg.altLink.href;
+  link.textContent = cfg.altLink.text;
+  hint.appendChild(link);
+  hint.hidden = false;
+
+  var card = document.getElementById(cfg.cardId);
+  if (card) {
+    card.classList.add("recommended");
+    var pill = card.querySelector(".detected-pill");
+    if (pill) pill.hidden = false;
+  }
+})();
+</script>
 </body>
 </html>

@@ -32,4 +32,15 @@ void fitColliderToMesh(ColliderComponent& collider, const MeshRendererComponent&
     }
 }
 
+void fitBoxCollider2DToSprite(BoxCollider2DComponent& collider, const SpriteRendererComponent& sprite) {
+    collider.size = glm::max(glm::abs(sprite.size), glm::vec2(0.01f));
+    collider.offset = glm::vec2(0.0f);
+}
+
+void fitCircleCollider2DToSprite(CircleCollider2DComponent& collider, const SpriteRendererComponent& sprite) {
+    const glm::vec2 s = glm::abs(sprite.size);
+    collider.radius = std::max(std::max(s.x, s.y) * 0.5f, 0.01f);
+    collider.offset = glm::vec2(0.0f);
+}
+
 } // namespace lumora

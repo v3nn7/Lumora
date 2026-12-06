@@ -66,6 +66,13 @@ clamp = math.clamp
 lerp = math.lerp
 sign = math.sign
 
+instance = {
+    new = function(kind, parent)
+        return engine.createEntity(tostring(kind or "Empty"), parent)
+    end,
+}
+Instance = instance
+
 ---------------------------------------------------------------------------------------------
 -- Names (keys and buttons are written as strings: "Space", "W", "Left", ...)
 ---------------------------------------------------------------------------------------------

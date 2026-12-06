@@ -215,6 +215,8 @@ struct EngineApi {
     void (*setLayersCollide)(void* context, int a, int b, int collide);
     int (*raycastMasked)(void* context, const float origin[3], const float direction[3], float maxDistance,
                          std::uint32_t layerMask, RayHit* out);
+    // ABI 10: Dynamic runtime entity creation (`instance.new("Cube" | "Sphere" | "Light" | "Camera" | "Sprite" | "Empty", parent?)`).
+    Entity (*createEntity)(void* context, const char* kind, Entity parent);
 };
 
 class Behaviour;

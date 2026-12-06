@@ -1048,6 +1048,46 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
         out->distance = hit->distance;
         return 1;
     };
+    api_.createEntity = [](void* raw, const char* kind, script::Entity parent) -> script::Entity {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return script::kNoEntity;
+        const std::string name = (kind != nullptr && kind[0] != '\0') ? std::string(kind) : std::string("Entity");
+        std::string lower = name;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        const entt::entity parentEnt = (parent != script::kNoEntity && c->scene->registry().valid(toEntity(parent)))
+                                           ? toEntity(parent)
+                                           : entt::entity{entt::null};
+        const entt::entity e = c->scene->createEntity(name, Uuid::generate(), parentEnt);
+        auto& reg = c->scene->registry();
+        if (lower == "cube" || lower == "box") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cube;
+            reg.emplace<ColliderComponent>(e).shape = ColliderShape::Box;
+        } else if (lower == "sphere") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Sphere;
+            reg.emplace<ColliderComponent>(e).shape = ColliderShape::Sphere;
+        } else if (lower == "plane" || lower == "ground") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Plane;
+            auto& col = reg.emplace<ColliderComponent>(e);
+            col.shape = ColliderShape::Box;
+            col.size = {10.0f, 0.1f, 10.0f};
+        } else if (lower == "cylinder") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cylinder;
+        } else if (lower == "capsule") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Capsule;
+            reg.emplace<ColliderComponent>(e).shape = ColliderShape::Capsule;
+        } else if (lower == "light" || lower == "pointlight" || lower == "directionallight" || lower == "spotlight") {
+            auto& l = reg.emplace<LightComponent>(e);
+            if (lower == "directionallight") l.type = LightType::Directional;
+            else if (lower == "spotlight") l.type = LightType::Spot;
+            else l.type = LightType::Point;
+        } else if (lower == "camera") {
+            reg.emplace<CameraComponent>(e);
+        } else if (lower == "sprite") {
+            reg.emplace<SpriteRendererComponent>(e);
+        }
+        c->scene->updateWorldTransforms();
+        return static_cast<script::Entity>(entt::to_integral(e));
+    };
 }
 
 

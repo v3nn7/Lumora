@@ -753,6 +753,17 @@ int lSetLayersCollide(lua_State* L) {
     return 0;
 }
 
+int lCreateEntity(lua_State* L) {
+    if (api(L).createEntity == nullptr) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const char* kind = luaL_optstring(L, 1, "Empty");
+    const Entity parent = lua_isnumber(L, 2) ? static_cast<Entity>(lua_tointeger(L, 2)) : kNoEntity;
+    pushEntity(L, api(L).createEntity(ctx(L), kind, parent));
+    return 1;
+}
+
 const luaL_Reg kEngine[] = {
     {"log", lLog}, {"find", lFind}, {"findAll", lFindAll}, {"name", lName},
     {"getTransform", lGetTransform}, {"setTransform", lSetTransform}, {"keyDown", lKeyDown}, {"time", lTime},
@@ -772,7 +783,7 @@ const luaL_Reg kEngine[] = {
     {"getTag", lGetTag}, {"setTag", lSetTag}, {"findWithTag", lFindWithTag}, {"findAllWithTag", lFindAllWithTag},
     {"getLayer", lGetLayer}, {"setLayer", lSetLayer}, {"findLayer", lFindLayer}, {"getLayerName", lGetLayerName},
     {"getLayersCollide", lGetLayersCollide}, {"setLayersCollide", lSetLayersCollide},
-    {"loadObject", lLoadObject},
+    {"loadObject", lLoadObject}, {"createEntity", lCreateEntity},
     {nullptr, nullptr},
 };
 

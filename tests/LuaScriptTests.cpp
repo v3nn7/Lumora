@@ -931,6 +931,9 @@ function start()
     x++      -- 3
     x--      -- 2
     assert(x != 99)
+    local Cube = instance.new("Cube")
+    assert(Cube ~= nil)
+    setPositionOf(Cube, v3(9, 8, 7))
     setPosition(v3(x, clamp(10, 0, 2), 0))
 end
 

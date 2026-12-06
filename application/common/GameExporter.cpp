@@ -89,14 +89,59 @@ Result<fs::path> exportWebGame(const GameExport& request, const fs::path& runtim
             "Install Web Build Support from the Hub or build with Emscripten to populate lumora-player.wasm.");
     }
 
+    // Pack & encrypt Game/Game.lpak if requested (same LZ4 + stripped LuaLum bytecode as desktop).
+    if (request.packAndEncrypt) {
+        PakWriter pak;
+        for (auto it = fs::recursive_directory_iterator(request.projectRoot, ec); !ec && it != fs::recursive_directory_iterator();
+             it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const fs::path rel = fs::relative(it->path(), request.projectRoot, ec);
+            if (ec || rel.empty()) continue;
+            const std::string first = rel.begin()->string();
+            if (first == "Saved" || first == ".git" || first == "Cooked") continue;
+            std::ifstream in(it->path(), std::ios::binary);
+            if (!in) continue;
+            std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const auto ext = rel.extension();
+            const bool isLua = (first == "Scripts") && (ext == ".lualum" || ext == ".luau" || ext == ".lua");
+            if (isLua) {
+                std::vector<std::uint8_t> bytecode;
+                std::string compileErr;
+                if (!LuaHost::compileBytecode(raw, rel.generic_string(), bytecode, compileErr, true)) {
+                    return makeError("cannot compile {}: {}", rel.generic_string(), compileErr);
+                }
+                pak.addFile(rel.generic_string(), bytecode, true);
+            } else {
+                const auto* bytes = reinterpret_cast<const std::uint8_t*>(raw.data());
+                pak.addFile(rel.generic_string(), std::span<const std::uint8_t>(bytes, raw.size()), false);
+            }
+        }
+        PakWriter::ProgressCallback pakProgress;
+        if (request.progress) {
+            pakProgress = [&](std::size_t done, std::size_t total, const std::string& path) {
+                return request.progress(done, total, path.empty() ? std::string() : ("Game.lpak: " + path));
+            };
+        }
+        if (auto written = pak.write(request.output / "Game" / "Game.lpak", request.encryptionPassphrase, pakProgress);
+            !written) {
+            return std::unexpected(written.error());
+        }
+    }
+
     // Copy game assets (Luau and visual scripts run directly on Web without native compilation).
     auto copied = copyTree(request.projectRoot, request.output / "Game", [&](const fs::path& relative) {
         const std::string first = relative.begin()->string();
         if (first == "Saved" || first == ".git" || first == "Cooked") return true;
-        if (first != "Scripts") return false;
         std::error_code e;
         if (fs::is_directory(request.projectRoot / relative, e)) return false;
         const auto ext = relative.extension();
+        if (request.packAndEncrypt) {
+            if (ext == ".lualum" || ext == ".luau" || ext == ".lua" || ext == ".lgraph" || ext == ".lobj" ||
+                ext == ".lscene" || ext == ".lmat" || ext == ".lmgraph" || ext == ".lprefab" || ext == ".lui") {
+                return true;
+            }
+        }
+        if (first != "Scripts") return false;
         return ext != ".lualum" && ext != ".luau" && ext != ".lua" && ext != ".lgraph";
     });
     if (!copied) return std::unexpected(copied.error());
@@ -146,15 +191,31 @@ Result<fs::path> exportWebGame(const GameExport& request, const fs::path& runtim
     {
         std::ofstream out(servePy, std::ios::binary);
         out << "#!/usr/bin/env python3\n"
-            << "import http.server, socketserver, sys\n"
+            << "import http.server, socketserver, sys, webbrowser, threading\n"
             << "PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080\n"
             << "class Handler(http.server.SimpleHTTPRequestHandler):\n"
             << "    def end_headers(self):\n"
             << "        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')\n"
             << "        self.send_header('Cross-Origin-Embedder-Policy', 'require-corp')\n"
             << "        super().end_headers()\n"
-            << "print(f'Serving Lumora Web build at http://localhost:{PORT}')\n"
+            << "url = f'http://localhost:{PORT}'\n"
+            << "print(f'Serving Lumora Web build at {url}')\n"
+            << "threading.Timer(0.4, lambda: webbrowser.open(url)).start()\n"
             << "socketserver.TCPServer(('', PORT), Handler).serve_forever()\n";
+    }
+    {
+        std::ofstream out(request.output / "lumora-web.json", std::ios::binary);
+        out << "{\n"
+            << "  \"name\": \"" << request.name << "\",\n"
+            << "  \"platform\": \"web-wasm\",\n"
+            << "  \"entry\": \"index.html\",\n"
+            << "  \"hasWasmRuntime\": " << (hasWasmRuntime ? "true" : "false") << ",\n"
+            << "  \"packed\": " << (request.packAndEncrypt ? "true" : "false") << "\n"
+            << "}\n";
+    }
+    {
+        std::ofstream out(request.output / "run-web.bat", std::ios::binary);
+        out << "@echo off\r\ncd /d \"%~dp0\"\r\npython serve.py 8080\r\n";
     }
 
     if (!fs::exists(indexHtml, ec)) return makeError("cannot write {}", indexHtml.string());
@@ -453,7 +514,7 @@ Result<fs::path> exportGame(const GameExport& request) {
         const auto ext = relative.extension();
         if (request.packAndEncrypt) {
             // Everything packed & encrypted inside Game/Game.lpak; keep only the .lumora descriptor on disk.
-            if (ext == ".lualum" || ext == ".luau" || ext == ".lua" || ext == ".lgraph" ||
+            if (ext == ".lualum" || ext == ".luau" || ext == ".lua" || ext == ".lgraph" || ext == ".lobj" ||
                 ext == ".lscene" || ext == ".lmat" || ext == ".lmgraph" || ext == ".lprefab" || ext == ".lui") {
                 return true;
             }

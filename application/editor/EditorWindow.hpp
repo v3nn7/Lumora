@@ -255,6 +255,9 @@ private:
     QAction* saveScene_ = nullptr;
     QAction* saveSceneAs_ = nullptr;
     QAction* importModel_ = nullptr;
+    QAction* dropToFloor_ = nullptr;
+    QMenu* createMenu_ = nullptr;
+    QMenu* lightingMenu_ = nullptr;
     QAction* projectSettings_ = nullptr;
     QAction* closeProject_ = nullptr;
     QAction* exit_ = nullptr;

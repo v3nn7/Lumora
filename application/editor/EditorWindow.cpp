@@ -580,7 +580,7 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
         setEditScene(createTemplateScene(project_.is2D() ? ProjectTemplate::Empty2D : ProjectTemplate::Empty), defaultScene);
         ctx_.setDirty(true);
     }
-    if (project_.is2D()) setMode2D(true);
+    setMode2D(project_.is2D());
     // Discord Rich Presence, as chosen in Hub > Settings (needs a build with a Discord application id).
     const auto discordMode = app::Preferences::load().discordActivity;
     const QString discordApplication = app::discord::applicationId();
@@ -1147,8 +1147,8 @@ void EditorWindow::buildMenus() {
     edit->addActions({duplicate_, delete_});
     edit->addSeparator();
     edit->addAction(frame_);
-    auto* dropFloor = edit->addAction(tr("Drop to Floor"), this, &EditorWindow::dropSelectedToFloor);
-    dropFloor->setShortcut(QKeySequence(Qt::Key_End));
+    dropToFloor_ = edit->addAction(tr("Drop to Floor"), this, &EditorWindow::dropSelectedToFloor);
+    dropToFloor_->setShortcut(QKeySequence(Qt::Key_End));
     edit->addSeparator();
     auto* cmdPalette = edit->addAction(app::theme::icon(QStringLiteral("search")), tr("Command Palette…"), this,
                                        &EditorWindow::openCommandPalette);
@@ -1161,8 +1161,9 @@ void EditorWindow::buildMenus() {
     quickOpen->setShortcutContext(Qt::ApplicationShortcut);
     connect(quickOpen, &QAction::triggered, this, [this] { showQuickOpen(); });
 
-    QMenu* create = menuBar()->addMenu(tr("&Create"));
-    populateCreateMenu(*create, ctx_, false);
+    createMenu_ = menuBar()->addMenu(tr("&Create"));
+    populateCreateMenu(*createMenu_, ctx_, false);
+    connect(createMenu_, &QMenu::aboutToShow, this, [this] { populateCreateMenu(*createMenu_, ctx_, false); });
 
     QMenu* view = menuBar()->addMenu(tr("&View"));
     for (QDockWidget* dock : findChildren<QDockWidget*>()) view->addAction(dock->toggleViewAction());
@@ -1283,7 +1284,8 @@ void EditorWindow::buildMenus() {
         statusBar()->showMessage(tr("Saved game data cleared"), 4000);
     });
 
-    QMenu* lighting = menuBar()->addMenu(tr("&Lighting"));
+    lightingMenu_ = menuBar()->addMenu(tr("&Lighting"));
+    QMenu* lighting = lightingMenu_;
     lighting->addAction(app::theme::icon(QStringLiteral("light")), tr("Bake Light Probes"), this,
                         &EditorWindow::bakeLightProbes);
     lighting->addAction(app::theme::icon(QStringLiteral("sun")), tr("Bake Reflection Probes"), this,
@@ -1608,11 +1610,28 @@ void EditorWindow::setEditScene(std::unique_ptr<Scene> scene, const QString& pat
 }
 
 void EditorWindow::setMode2D(bool enabled) {
-    if (client_ == nullptr) return;
-    client_->setMode2D(enabled);
+    ctx_.setMode2D(enabled);
+    if (client_ != nullptr) client_->setMode2D(enabled);
     if (mode2D_ != nullptr && mode2D_->isChecked() != enabled) {
         const QSignalBlocker block(mode2D_);
         mode2D_->setChecked(enabled);
+    }
+    // Disable 3D-only menus/tools in 2D mode and enable 2D tools (Tilemap Palette, 2D Create menu).
+    if (importModel_ != nullptr) importModel_->setEnabled(!enabled);
+    if (dropToFloor_ != nullptr) dropToFloor_->setEnabled(!enabled);
+    if (lightingMenu_ != nullptr) {
+        lightingMenu_->setEnabled(!enabled);
+        lightingMenu_->menuAction()->setVisible(!enabled);
+    }
+    if (createMenu_ != nullptr) populateCreateMenu(*createMenu_, ctx_, false);
+    if (tilemapDock_ != nullptr) {
+        tilemapDock_->toggleViewAction()->setEnabled(enabled);
+        tilemapDock_->toggleViewAction()->setVisible(enabled);
+        if (enabled) {
+            tilemapDock_->show();
+        } else {
+            tilemapDock_->hide();
+        }
     }
     if (!enabled && tilemap_ != nullptr && tilemap_->isPaintActive()) {
         tilemap_->setPaintActive(false);

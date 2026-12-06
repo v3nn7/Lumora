@@ -107,6 +107,7 @@ SceneHierarchyPanel::SceneHierarchyPanel(EditorContext& ctx, QWidget* parent) : 
     add->setPopupMode(QToolButton::InstantPopup);
     auto* addMenu = new QMenu(add);
     populateCreateMenu(*addMenu, ctx_, false);
+    connect(addMenu, &QMenu::aboutToShow, this, [this, addMenu] { populateCreateMenu(*addMenu, ctx_, false); });
     add->setMenu(addMenu);
     top->addWidget(filter_, 1);
     top->addWidget(add);

@@ -92,6 +92,12 @@ void EditorContext::setDirty(bool dirty) {
     emit dirtyChanged(dirty);
 }
 
+void EditorContext::setMode2D(bool enabled) {
+    if (mode2D_ == enabled) return;
+    mode2D_ = enabled;
+    emit mode2DChanged(enabled);
+}
+
 void EditorContext::markSaved() {
     undo_.setClean();
     setDirty(false);

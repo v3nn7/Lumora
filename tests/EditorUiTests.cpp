@@ -1254,6 +1254,66 @@ TEST(AddComponent, GroupsComponentsIntoCategoriesAndSearches) {
     EXPECT_EQ(menu.filter(QStringLiteral("zzzzqx")), 0);
 }
 
+#include "editor/EntityFactory.hpp"
+
+TEST(AddComponent, Separates2DAnd3DCreateMenusAndComponentsByMode) {
+    Scene scene("ModeFilter");
+    const entt::entity e = scene.createEntity("Obj");
+    editor::EditorContext ctx;
+    ctx.setScene(&scene, false);
+    ctx.select(scene.uuidOf(e));
+
+    auto collectActionTexts = [](const QMenu& m) {
+        QStringList out;
+        for (QAction* a : m.actions()) {
+            if (a->isSeparator()) continue;
+            out << a->text();
+            if (a->menu()) {
+                for (QAction* sub : a->menu()->actions()) {
+                    if (!sub->isSeparator()) out << sub->text();
+                }
+            }
+        }
+        return out;
+    };
+
+    // 2D mode: Create menu has 2D entities only; 3D entities are hidden.
+    ctx.setMode2D(true);
+    QMenu menu2D;
+    editor::populateCreateMenu(menu2D, ctx, false);
+    const QStringList items2D = collectActionTexts(menu2D);
+    EXPECT_TRUE(items2D.contains(QStringLiteral("Sprite (2D)")));
+    EXPECT_TRUE(items2D.contains(QStringLiteral("Tilemap (2D)")));
+    EXPECT_TRUE(items2D.contains(QStringLiteral("2D Light")));
+    EXPECT_FALSE(items2D.contains(QStringLiteral("Cube")));
+    EXPECT_FALSE(items2D.contains(QStringLiteral("Sphere")));
+    EXPECT_FALSE(items2D.contains(QStringLiteral("Directional Light")));
+
+    // 2D mode: Inspector Add Component exposes 2D components and hides 3D-only components.
+    editor::InspectorPanel inspector(ctx);
+    auto menus2D = inspector.findChildren<editor::AddComponentMenu*>();
+    ASSERT_FALSE(menus2D.isEmpty());
+    EXPECT_GT(menus2D.first()->filter(QStringLiteral("Sprite")), 0);
+    EXPECT_GT(menus2D.first()->filter(QStringLiteral("Tilemap")), 0);
+    EXPECT_EQ(menus2D.first()->filter(QStringLiteral("Mesh Renderer")), 0);
+    EXPECT_EQ(menus2D.first()->filter(QStringLiteral("Terrain")), 0);
+
+    // Switching back to 3D mode restores 3D items & hides 2D-only items.
+    ctx.setMode2D(false);
+    processEvents();
+    QMenu menu3D;
+    editor::populateCreateMenu(menu3D, ctx, false);
+    const QStringList items3D = collectActionTexts(menu3D);
+    EXPECT_TRUE(items3D.contains(QStringLiteral("Cube")));
+    EXPECT_TRUE(items3D.contains(QStringLiteral("Directional Light")));
+    EXPECT_FALSE(items3D.contains(QStringLiteral("Sprite (2D)")));
+
+    auto menus3D = inspector.findChildren<editor::AddComponentMenu*>();
+    ASSERT_FALSE(menus3D.isEmpty());
+    EXPECT_GT(menus3D.back()->filter(QStringLiteral("Mesh Renderer")), 0);
+    EXPECT_EQ(menus3D.back()->filter(QStringLiteral("Sprite Renderer")), 0);
+}
+
 #include "editor/TimelinePanel.hpp"
 #include "scene/Timeline.hpp"
 

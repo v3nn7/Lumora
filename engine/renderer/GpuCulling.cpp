@@ -432,6 +432,9 @@ void GpuOcclusionCuller::ensureHiZResources(std::uint32_t width, std::uint32_t h
         return;
     }
 
+    if (hizTexture_) {
+        ctx_.gpu()->waitForIdle();  // previous in-flight frame may still sample old Hi-Z bindless slot
+    }
     releaseHiZResources();
 
     nvrhi::IDevice* gpu = ctx_.gpu();

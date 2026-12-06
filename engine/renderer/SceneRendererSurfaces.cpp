@@ -664,14 +664,22 @@ void SceneRenderer::addSurfacePasses(SceneFrame& f) {
     RGImage opaqueColor{};  // the shaded opaque scene, before SSR (water reflects it)
     if (reflections) {
         opaqueColor = hdr;
-        // Half-resolution screen-space reflections: trace 1/4 of the pixels (1/2 x 1/2), then
-        // resolve at full resolution using full-res normals, depth, and specular weights.
-        const std::uint32_t traceW = std::max(1u, extent.width / 2u);
-        const std::uint32_t traceH = std::max(1u, extent.height / 2u);
+        // Full-resolution reflections up to 1440p for razor-sharp mirrors/spheres; drop to half-res
+        // above 1440p (or on Android mobile GPUs) to keep frame times fast.
+#if defined(__ANDROID__)
+        const bool halfResTrace = true;
+#else
+        const bool halfResTrace = (static_cast<std::uint64_t>(extent.width) * extent.height) > (2560ull * 1440ull);
+#endif
+        const std::uint32_t traceW = halfResTrace ? std::max(1u, extent.width / 2u) : extent.width;
+        const std::uint32_t traceH = halfResTrace ? std::max(1u, extent.height / 2u) : extent.height;
         const RGImage rays = graph.createImage("ReflectionRays", {kSurfaceFormat, traceW, traceH, true});
         const RGImage reflected = graph.createImage("SceneColorReflections", {ctx_.hdrFormat(), extent.width, extent.height, true});
         nvrhi::IDescriptorTable* bindlessTable = ctx_.bindless().table();
         PushConstants pc;
+        const std::uint32_t packedProxies =
+            (f.reflectionProxyStart & 0xFFFFu) | ((f.reflectionProxyCount & 0xFFFFu) << 16u);
+        pc.param0 = std::bit_cast<float>(packedProxies);
         pc.param1 = std::max(settings.reflectionDistance, 0.1f);
         pc.param2 = std::clamp(settings.reflectionRoughness, 0.05f, 1.0f);
         pc.param3 = static_cast<float>(taaFrame_ % 1024u);

@@ -2155,3 +2155,24 @@ TEST_F(EditorUiTest, Mode2DAutoEnableToggleTilemapAndSpriteDrop) {
     editor->context().undoStack().undo();
     EXPECT_NEAR(scene.registry().get<SpriteRendererComponent>(created).uvRect.x, 0.0f, 1e-4f);
 }
+
+TEST_F(EditorUiTest, EditorWindowFitsInside1280x720WithoutClippingDocks) {
+    auto editor = openEditor();
+    editor->resize(1280, 720);
+    editor->show();
+    processEvents();
+
+    QString breakdown;
+    for (QDockWidget* d : editor->findChildren<QDockWidget*>()) {
+        breakdown += QStringLiteral("%1=%2(w=%3) ").arg(d->objectName()).arg(d->minimumSizeHint().width()).arg(d->widget() ? d->widget()->minimumSizeHint().width() : -1);
+    }
+    EXPECT_LE(editor->minimumSizeHint().width(), 960)
+        << "dock panels must not force a minimum width wider than 1080p HiDPI screens: "
+        << breakdown.toStdString();
+    auto* inspectorDock = editor->findChild<QDockWidget*>(QStringLiteral("dock.inspector"));
+    ASSERT_NE(inspectorDock, nullptr);
+    EXPECT_TRUE(inspectorDock->isVisible());
+    EXPECT_GE(inspectorDock->width(), 220) << "Inspector dock must not be crushed narrow";
+    EXPECT_LE(inspectorDock->geometry().right(), editor->width())
+        << "Inspector dock must stay completely inside the window bounds";
+}

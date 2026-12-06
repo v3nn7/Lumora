@@ -1080,12 +1080,17 @@ void GraphEditorPanel::setRemoteCursors(std::vector<RemoteGraphCursor> cursors) 
 
 GraphEditorPanel::GraphEditorPanel(QString projectRoot, GraphKind kind, QWidget* parent)
     : QWidget(parent), root_(std::move(projectRoot)), kind_(kind) {
+    setMinimumWidth(180);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     const bool material = kind_ == GraphKind::Material;
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     auto* bar = new QHBoxLayout;
-    title_ = new QLabel(material ? tr("No material graph open — create one in the Content Browser (New > Material Graph)")
-                                 : tr("No visual script open — create one in the Content Browser (New > Visual Script)"));
+    title_ = new QLabel(material ? tr("No material graph open — create one in Content Browser (New > Material Graph)")
+                                 : tr("No visual script open — create one in Content Browser (New > Visual Script)"));
+    title_->setMinimumWidth(0);
+    title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    title_->setToolTip(title_->text());
     auto* add = new QToolButton;
     add->setIcon(app::theme::icon(QStringLiteral("plus")));
     add->setText(tr("Add Node"));

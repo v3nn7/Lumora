@@ -107,6 +107,7 @@ void SceneRenderer::addOverlays(SceneFrame& f) {
     if (settings.sprites != nullptr && !settings.sprites->empty()) {
         const SpriteAtlas& atlas = *settings.sprites->atlas;
         if (spriteAtlasSource_ != &atlas || spriteAtlasVersion_ != atlas.version || !spriteAtlas_) {
+            if (spriteAtlas_) gpu->waitForIdle();  // previous in-flight frame may still sample old sprite atlas
             if (spriteAtlasIndex_ != UINT32_MAX) ctx_.bindless().releaseTexture(spriteAtlasIndex_);
             const std::span<const std::byte> bytes = std::as_bytes(std::span(atlas.rgba));
             spriteAtlas_ = ctx_.createTexture(std::span(&bytes, 1), atlas.width, atlas.height, nvrhi::Format::RGBA8_UNORM,

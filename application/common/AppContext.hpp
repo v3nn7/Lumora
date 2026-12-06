@@ -6,8 +6,13 @@
 
 #include <QString>
 
+#include <functional>
 #include <memory>
+#include <utility>
+#include <vector>
 
+class QObject;
+class QTimer;
 class QVulkanInstance;
 
 namespace lumora::render {
@@ -34,6 +39,9 @@ public:
 
     /// Returns nullptr (and the reason in rendererError()) if Vulkan cannot be initialised.
     [[nodiscard]] render::Renderer* renderer();
+    /// Warms up Vulkan and the 45+ shader pipelines off the UI thread so the Hub stays responsive
+    /// even on a cold GPU shader cache, then invokes `onReady(ok)` on the GUI thread.
+    void initRendererAsync(QObject* receiver, std::function<void(bool)> onReady);
     [[nodiscard]] render::RenderContext* renderContext();
     /// The thread viewports render on (null with LUMORA_RENDER_THREAD=0 or without a renderer).
     [[nodiscard]] render::RenderThread* renderThread();
@@ -47,7 +55,9 @@ public:
     [[nodiscard]] LogBridge& logBridge() noexcept { return *logBridge_; }
 
 private:
+    struct AsyncInitState;
     bool initRenderer();
+    bool finalizeAsyncInit();
 
     AppOptions options_;
     ProjectRegistry recent_;
@@ -57,6 +67,9 @@ private:
     std::unique_ptr<render::Renderer> renderer_;
     std::unique_ptr<QVulkanInstance> qvk_;  // adopts renderContext_'s VkInstance; destroyed first
     std::unique_ptr<render::RenderThread> renderThread_;  // stopped before the renderer goes
+    std::unique_ptr<AsyncInitState> asyncInit_;
+    std::unique_ptr<QTimer> initPollTimer_;
+    std::vector<std::pair<QObject*, std::function<void(bool)>>> initWaiters_;
     bool initAttempted_ = false;
     QString rendererError_;
 };

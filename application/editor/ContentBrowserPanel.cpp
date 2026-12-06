@@ -155,11 +155,17 @@ ContentBrowserPanel::ContentBrowserPanel(const QString& projectRoot, QWidget* pa
     reveal->setToolTip(tr("Show in file manager"));
     bar->addWidget(up_);
     bar->addLayout(crumbs_, 1);
+    setMinimumWidth(180);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     searchEdit_ = new QLineEdit;
-    searchEdit_->setPlaceholderText(tr("Search project assets..."));
+    searchEdit_->setPlaceholderText(tr("Search assets..."));
     searchEdit_->setClearButtonEnabled(true);
+    searchEdit_->setMinimumWidth(72);
     searchEdit_->setMaximumWidth(240);
+    searchEdit_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     typeFilter_ = new QComboBox;
+    typeFilter_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    typeFilter_->setMinimumContentsLength(7);
     typeFilter_->addItem(tr("All Types"), static_cast<int>(assets::AssetKind::Any));
     typeFilter_->addItem(tr("Scenes"), static_cast<int>(assets::AssetKind::Scene));
     typeFilter_->addItem(tr("Models"), static_cast<int>(assets::AssetKind::Model));
@@ -191,7 +197,7 @@ ContentBrowserPanel::ContentBrowserPanel(const QString& projectRoot, QWidget* pa
     tree_->setRootIndex(folderFilter_->mapFromSource(folders_->index(root_)));
     for (int c = 1; c < folders_->columnCount(); ++c) tree_->hideColumn(c);
     tree_->header()->hide();
-    tree_->setMinimumWidth(140);
+    tree_->setMinimumWidth(100);
 
     model_ = new AssetFileModel(this);
     model_->setIconProvider(new AssetIconProvider);

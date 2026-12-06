@@ -152,6 +152,9 @@ VulkanViewport::VulkanViewport(AppContext& app, ViewportClient& client)
     connect(this, &QWindow::visibleChanged, this, [this](bool visible) {
         if (!visible) releaseTarget();
     });
+    resizeDebounce_.setSingleShot(true);
+    resizeDebounce_.setInterval(33);
+    connect(&resizeDebounce_, &QTimer::timeout, this, [this] { scheduleNextFrame(); });
     if (!canWarpCursor_) {
         pointerLock_ = WaylandPointerLock::create();
         if (pointerLock_) {
@@ -274,6 +277,8 @@ bool VulkanViewport::ensureTarget() {
 
 void VulkanViewport::releaseTarget() {
     if (!target_) return;
+    lastSubmittedExtent_ = {0, 0};
+    resizeDebounce_.stop();
     if (render::RenderThread* thread = app_.renderThread()) thread->forget(this);  // its frame finishes first
     frameInFlight_ = false;
     if (render::Renderer* renderer = app_.renderer()) {
@@ -299,7 +304,17 @@ bool VulkanViewport::event(QEvent* e) {
             break;
         case QEvent::Resize:
             if (inputContainer_ != nullptr) inputContainer_->update();
-            scheduleNextFrame();
+            // Throttle (not block) during continuous drag-resizes: redraw at ~30 Hz so Windows DWM
+            // never smears adjacent dock bars across the viewport while capping swapchain recreates.
+            if (target_ && lastResizeRenderTimer_.isValid() && lastResizeRenderTimer_.elapsed() < 33) {
+                if (!resizeDebounce_.isActive()) {
+                    const int remaining = std::max(1, 33 - static_cast<int>(lastResizeRenderTimer_.elapsed()));
+                    resizeDebounce_.start(remaining);
+                }
+            } else {
+                resizeDebounce_.stop();
+                scheduleNextFrame();
+            }
             break;
         case QEvent::UpdateRequest:
             scheduleNextFrame();
@@ -371,9 +386,23 @@ void VulkanViewport::exposeEvent(QExposeEvent*) {
 void VulkanViewport::renderFrame() {
     if (failed_ || !isExposed() || width() <= 0 || height() <= 0) return;  // exposeEvent restarts the loop
     if (app_.renderThread() != nullptr && frameInFlight_) return;          // wait for previous snapshot to finish
+    const VkExtent2D currentExtent = pixelExtent();
+    const bool sizeChanged = target_ && (currentExtent.width != lastSubmittedExtent_.width ||
+                                         currentExtent.height != lastSubmittedExtent_.height);
+    if (sizeChanged && lastResizeRenderTimer_.isValid() && lastResizeRenderTimer_.elapsed() < 33) {
+        if (!resizeDebounce_.isActive()) {
+            const int remaining = std::max(1, 33 - static_cast<int>(lastResizeRenderTimer_.elapsed()));
+            resizeDebounce_.start(remaining);
+        }
+        return;
+    }
     if (!ensureTarget()) {
         if (!failed_) scheduleNextFrame();
         return;
+    }
+    if (sizeChanged || lastSubmittedExtent_.width == 0) {
+        lastSubmittedExtent_ = currentExtent;
+        lastResizeRenderTimer_.restart();
     }
     paceTimer_.restart();
     const double dt = std::clamp(static_cast<double>(frameTimer_.nsecsElapsed()) * 1e-9, 0.0, 0.25);

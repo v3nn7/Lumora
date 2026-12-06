@@ -478,6 +478,7 @@ void SceneRenderer::ensureLocalShadowAtlas(std::uint32_t size) {
 void SceneRenderer::ensureSdfGiOutput(std::uint32_t width, std::uint32_t height) {
     if (width == 0u || height == 0u) return;
     if (sdfGiOutput_ && sdfGiWidth_ == width && sdfGiHeight_ == height) return;
+    if (sdfGiOutput_) ctx_.gpu()->waitForIdle();  // previous in-flight frame may still sample old bindless slot
     if (sdfGiOutputIndex_ != UINT32_MAX) {
         ctx_.bindless().releaseTexture(sdfGiOutputIndex_);
         sdfGiOutputIndex_ = UINT32_MAX;

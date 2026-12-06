@@ -52,6 +52,268 @@ float3 sampleGGXVNDF(float3 Ve, float alpha, float2 u) {
 /// Reverse-Z infinite projection: depth = near / view depth.
 float viewDepth(float depth, float near) { return depth > 0.0 ? near / depth : 1e9; }
 
+bool intersectUnitSphere(float3 ro, float3 rd, float tMin, float tMax, out float tHit, out float3 localN) {
+    float a = dot(rd, rd);
+    if (a < 1e-10) {
+        tHit = tMax;
+        localN = float3(0.0, 1.0, 0.0);
+        return false;
+    }
+    float b = dot(ro, rd);
+    float c = dot(ro, ro) - 0.25;
+    float disc = b * b - a * c;
+    if (disc < 0.0) {
+        tHit = tMax;
+        localN = float3(0.0, 1.0, 0.0);
+        return false;
+    }
+    float t = (-b - sqrt(disc)) / a;
+    if (t < tMin || t >= tMax) {
+        tHit = tMax;
+        localN = float3(0.0, 1.0, 0.0);
+        return false;
+    }
+    tHit = t;
+    localN = normalize(ro + rd * t);
+    return true;
+}
+
+bool intersectUnitBox(float3 ro, float3 rd, float tMin, float tMax, out float tHit, out float3 localN) {
+    float3 safeRd = float3(abs(rd.x) < 1e-7 ? (rd.x >= 0.0 ? 1e-7 : -1e-7) : rd.x,
+                           abs(rd.y) < 1e-7 ? (rd.y >= 0.0 ? 1e-7 : -1e-7) : rd.y,
+                           abs(rd.z) < 1e-7 ? (rd.z >= 0.0 ? 1e-7 : -1e-7) : rd.z);
+    float3 invD = 1.0 / safeRd;
+    float3 t0 = (-0.5 - ro) * invD;
+    float3 t1 = (0.5 - ro) * invD;
+    float3 tSmall = min(t0, t1);
+    float3 tLarge = max(t0, t1);
+    float tEnter = max(tSmall.x, max(tSmall.y, tSmall.z));
+    float tExit = min(tLarge.x, min(tLarge.y, tLarge.z));
+    if (tExit <= max(tEnter, tMin) || tEnter < tMin || tEnter >= tMax) {
+        tHit = tMax;
+        localN = float3(0.0, 1.0, 0.0);
+        return false;
+    }
+    tHit = tEnter;
+    float3 p = ro + rd * tEnter;
+    float3 ap = abs(p);
+    if (ap.x >= ap.y && ap.x >= ap.z) {
+        localN = float3(p.x >= 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+    } else if (ap.y >= ap.z) {
+        localN = float3(0.0, p.y >= 0.0 ? 1.0 : -1.0, 0.0);
+    } else {
+        localN = float3(0.0, 0.0, p.z >= 0.0 ? 1.0 : -1.0);
+    }
+    return true;
+}
+
+bool intersectUnitPlane(float3 ro, float3 rd, float tMin, float tMax, out float tHit, out float3 localN) {
+    if (abs(rd.y) < 1e-7) {
+        tHit = tMax;
+        localN = float3(0.0, 1.0, 0.0);
+        return false;
+    }
+    float t = -ro.y / rd.y;
+    if (t < tMin || t >= tMax) {
+        tHit = tMax;
+        localN = float3(0.0, 1.0, 0.0);
+        return false;
+    }
+    float2 xz = ro.xz + rd.xz * t;
+    if (abs(xz.x) > 0.5 || abs(xz.y) > 0.5) {
+        tHit = tMax;
+        localN = float3(0.0, 1.0, 0.0);
+        return false;
+    }
+    tHit = t;
+    localN = float3(0.0, rd.y < 0.0 ? 1.0 : -1.0, 0.0);
+    return true;
+}
+
+bool intersectUnitCylinder(float3 ro, float3 rd, float tMin, float tMax, out float tHit, out float3 localN) {
+    bool hit = false;
+    float best = tMax;
+    float3 bestN = float3(0.0, 1.0, 0.0);
+    float a = dot(rd.xz, rd.xz);
+    if (a > 1e-10) {
+        float b = dot(ro.xz, rd.xz);
+        float c = dot(ro.xz, ro.xz) - 0.25;
+        float disc = b * b - a * c;
+        if (disc >= 0.0) {
+            float t = (-b - sqrt(disc)) / a;
+            if (t >= tMin && t < best) {
+                float y = ro.y + rd.y * t;
+                if (abs(y) <= 0.5) {
+                    best = t;
+                    float2 p = ro.xz + rd.xz * t;
+                    bestN = normalize(float3(p.x, 0.0, p.y));
+                    hit = true;
+                }
+            }
+        }
+    }
+    if (abs(rd.y) > 1e-7) {
+        float capY = rd.y < 0.0 ? 0.5 : -0.5;
+        float t = (capY - ro.y) / rd.y;
+        if (t >= tMin && t < best) {
+            float2 p = ro.xz + rd.xz * t;
+            if (dot(p, p) <= 0.25) {
+                best = t;
+                bestN = float3(0.0, capY > 0.0 ? 1.0 : -1.0, 0.0);
+                hit = true;
+            }
+        }
+    }
+    tHit = best;
+    localN = bestN;
+    return hit;
+}
+
+float proxySurfacePattern(float3 worldPos, float3 normal, uint pattern) {
+    if (pattern == 0u || pattern == 3u) {
+        return 1.0;
+    }
+    float3 an = abs(normal);
+    float2 coord = an.y >= an.x && an.y >= an.z ? worldPos.xz : (an.x >= an.z ? worldPos.zy : worldPos.xy);
+    if (pattern == 1u) {
+        float2 cell = abs(frac(coord - 0.5) - 0.5);
+        float lineMask = 1.0 - smoothstep(0.015, 0.035, min(cell.x, cell.y));
+        return lerp(1.0, 0.72, lineMask);
+    }
+    float2 tile = floor(coord);
+    return fmod(abs(tile.x + tile.y), 2.0) < 0.5 ? 1.0 : 0.72;
+}
+
+float2 proxyAnalyticUv(float3 localP, float3 localN, int shape) {
+    if (shape == 1) {
+        float3 d = normalize(localP);
+        return float2(0.5 + atan2(d.x, d.z) / (2.0 * PI), 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI);
+    }
+    if (shape == 2) {
+        return localP.xz + 0.5;
+    }
+    if (shape == 3) {
+        if (abs(localN.y) > 0.5) {
+            return localP.xz + 0.5;
+        }
+        return float2(0.5 + atan2(localP.x, localP.z) / (2.0 * PI), localP.y + 0.5);
+    }
+    float3 an = abs(localN);
+    if (an.y >= an.x && an.y >= an.z) {
+        return localP.xz + 0.5;
+    }
+    if (an.x >= an.z) {
+        return localP.zy + 0.5;
+    }
+    return localP.xy + 0.5;
+}
+
+/// 360-degree world-space analytic ray-traced reflection fallback against non-frustum-culled
+/// scene proxies. Ensures off-screen and behind-camera objects stay reflected when zooming in,
+/// and arbitrates against false SSR floor/foreground hits via exact world hit distance `outT`.
+bool traceWorldFallback(float3 origin, float3 R, float maxDist, uint proxyStart, uint proxyCount,
+                        out float outT, out float3 hitRadiance) {
+    outT = maxDist;
+    hitRadiance = 0.0;
+    float bestT = maxDist;
+    uint bestIdx = 0xFFFFFFFFu;
+    float3 bestLocalP = 0.0;
+    float3 bestLocalN = float3(0.0, 1.0, 0.0);
+    int bestShape = 0;
+
+    const float tMin = 0.015;
+    [loop] for (uint i = 0u; i < proxyCount; ++i) {
+        GpuObject obj = gObjects[proxyStart + i];
+        // Coarse world-space bounding-sphere reject (~6 ALU ops).
+        float3 oc = obj.surface.yzw - origin;
+        float b = dot(oc, R);
+        float r = obj.surface.x;
+        float c = dot(oc, oc) - r * r;
+        if (c > 0.0 && b < 0.0) {
+            continue;
+        }
+        float disc = b * b - c;
+        if (disc < 0.0) {
+            continue;
+        }
+        if (b - sqrt(disc) > bestT) {
+            continue;
+        }
+
+        // Transform ray to unit-local space (keeping rd unnormalized so t is exact world metres).
+        float3 ro = mul(obj.previousWorld, float4(origin, 1.0)).xyz;
+        float3 rd = mul((float3x3)obj.previousWorld, R);
+        int shape = int(obj.flags.w + 0.5);
+        float tHit = bestT;
+        float3 localN = float3(0.0, 1.0, 0.0);
+        bool hit = false;
+        if (shape == 1) {
+            hit = intersectUnitSphere(ro, rd, tMin, bestT, tHit, localN);
+        } else if (shape == 2) {
+            hit = intersectUnitPlane(ro, rd, tMin, bestT, tHit, localN);
+        } else if (shape == 3) {
+            hit = intersectUnitCylinder(ro, rd, tMin, bestT, tHit, localN);
+        } else {
+            hit = intersectUnitBox(ro, rd, tMin, bestT, tHit, localN);
+        }
+        if (hit && tHit < bestT) {
+            bestT = tHit;
+            bestIdx = proxyStart + i;
+            bestLocalP = ro + rd * tHit;
+            bestLocalN = localN;
+            bestShape = shape;
+        }
+    }
+
+    if (bestIdx == 0xFFFFFFFFu) {
+        return false;
+    }
+
+    GpuObject obj = gObjects[bestIdx];
+    float3 hitPos = origin + R * bestT;
+    float3 hitN = normalize(mul((float3x3)obj.normalMatrix, bestLocalN));
+    if (dot(hitN, -R) < 0.0) {
+        hitN = -hitN;
+    }
+    float3 albedo = obj.baseColorMetallic.rgb;
+    if (obj.textures.x != NO_TEXTURE) {
+        float2 uv = materialUv(obj, proxyAnalyticUv(bestLocalP, bestLocalN, bestShape));
+        albedo *= gTextures[obj.textures.x].SampleLevel(gSamplers[gFrame.counts.z], uv, 1.0).rgb;
+    }
+    albedo *= proxySurfacePattern(hitPos, hitN, uint(obj.flags.y));
+
+    Surface hs;
+    hs.position = hitPos;
+    hs.normal = hitN;
+    hs.geometricNormal = hitN;
+    hs.view = -R;
+    hs.albedo = albedo;
+    hs.metallic = saturate(obj.baseColorMetallic.w);
+    hs.roughness = clamp(obj.emissiveRoughness.w, 0.04, 1.0);
+    surfaceDefaults(hs);
+
+    float3 dummySpec;
+    float3 lit = evaluateAmbient(hs, dummySpec);
+    uint lightCount = min(gFrame.counts.x, (uint)MAX_LIGHTS);
+    for (uint li = 0u; li < lightCount; ++li) {
+        GpuLight light = gFrame.lights[li];
+        float3 radiance = light.colorIntensity.rgb * light.colorIntensity.w;
+        lit += evaluateLight(hs, -light.directionType.xyz, radiance);
+    }
+    lit += obj.emissiveRoughness.rgb;
+    // Match editor ground grid lines subtly on y=0 ground planes.
+    if (gFrame.gridParams.x > 0.5 && gFrame.gridParams.w < 0.5 && abs(hitPos.y) < 0.03 && bestShape == 2) {
+        float cell = max(gFrame.gridParams.y, 0.01);
+        float2 g = abs(frac(hitPos.xz / cell - 0.5) - 0.5);
+        float lineMask = (1.0 - smoothstep(0.01, 0.025, min(g.x, g.y))) *
+                         saturate(1.0 - length(hitPos.xz) / max(gFrame.gridParams.z, 1.0));
+        lit = lerp(lit, lit * 0.62, lineMask * 0.45);
+    }
+    outT = bestT;
+    hitRadiance = min(applyFog(lit, hitPos), 256.0);
+    return true;
+}
+
 [numthreads(8, 8, 1)]
 void CSTrace(uint3 id : SV_DispatchThreadID) {
     uint2 traceSize;
@@ -74,8 +336,9 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         gOut[p] = 0.0;  // sky, rough, or not an opaque surface
         return;
     }
+    const float2 fullUv = (float2(fullP) + 0.5) * gFrame.viewportSize.zw;
     const float3 N = normalize(normalRoughness.xyz);
-    const float2 ndc = uv * 2.0 - 1.0;  // the projection's y points down, like the image rows
+    const float2 ndc = fullUv * 2.0 - 1.0;  // match exact full-res texel centre of depth & normal
     float4 w = mul(gFrame.inverseViewProjection, float4(ndc, depth, 1.0));
     const float3 position = w.xyz / w.w;
     const float3 camera = gFrame.cameraPositionTime.xyz;
@@ -84,14 +347,18 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     // Direction: the mirror, or (temporal) a GGX sample of the lobe, its long tail trimmed.
     const bool jitter = (gPush.flags & 1u) != 0u;
     const float frame = gPush.param3;
+    const uint packedProxies = asuint(gPush.param0);
+    const uint proxyStart = packedProxies & 0xFFFFu;
+    const uint proxyCount = (packedProxies >> 16u) & 0xFFFFu;
     float3 R = reflect(-V, N);
-    // Dead-on camera-facing reflections have cameraFade == 0 anyway; skip the 64-step march.
-    if (!jitter && dot(R, V) >= 0.995) {
+    // Dead-on camera-facing reflections have cameraFade == 0 in screen space; only skip the whole
+    // trace if there are no world-space reflection proxies available to reflect behind the camera.
+    if (!jitter && dot(R, V) >= 0.995 && proxyCount == 0u) {
         gOut[p] = 0.0;
         return;
     }
     float startOffset = 0.5;
-    if (jitter && roughness > 0.04) {
+    if (jitter && roughness > 0.08) {
         float2 xi = float2(interleavedGradientNoise(float2(p) + frame * 5.588238),
                            interleavedGradientNoise(float2(p.yx) + frame * 7.137921 + 13.0));
         // Trim the high-variance GGX tail so stochastic rays stay coherent (eliminates salt-and-pepper grain).
@@ -110,12 +377,15 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         }
         startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
     } else if (jitter) {
+        // Keep mirror-smooth surfaces (roughness <= 0.08) deterministic and noise-free; small march
+        // jitter still hides step banding without blurring the reflected image.
         startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
     }
 
     // The ray in clip space, from just off the surface to `maxDistance` (clipped at the near plane).
+    // Scale bias with camera distance so close-ups do not jump dozens of pixels off contact seams.
     const float camDist = distance(camera, position);
-    const float3 origin = position + N * (0.015 + 0.0025 * camDist);
+    const float3 origin = position + N * (0.003 + 0.0035 * camDist);
     const float near = max(gFrame.depthOfField.w, 1e-4);
     float4 c0 = mul(gFrame.viewProjection, float4(origin, 1.0));
     float4 c1 = mul(gFrame.viewProjection, float4(origin + R * gPush.param1, 1.0));
@@ -132,90 +402,120 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     const float k0 = 1.0 / c0.w;
     float k1 = 1.0 / c1.w;
     // Stop at the screen edge: shorten the segment so its end lies inside.
+    float clipScale = 1.0;
     {
         float2 delta = s1 - s0;
-        float scale = 1.0;
-        if (s1.x > 1.0 && delta.x > 1e-6) scale = min(scale, (1.0 - s0.x) / delta.x);
-        if (s1.x < -1.0 && delta.x < -1e-6) scale = min(scale, (-1.0 - s0.x) / delta.x);
-        if (s1.y > 1.0 && delta.y > 1e-6) scale = min(scale, (1.0 - s0.y) / delta.y);
-        if (s1.y < -1.0 && delta.y < -1e-6) scale = min(scale, (-1.0 - s0.y) / delta.y);
-        scale = saturate(scale);
-        s1 = s0 + delta * scale;
-        k1 = lerp(k0, k1, scale);
+        if (s1.x > 1.0 && delta.x > 1e-6) clipScale = min(clipScale, (1.0 - s0.x) / delta.x);
+        if (s1.x < -1.0 && delta.x < -1e-6) clipScale = min(clipScale, (-1.0 - s0.x) / delta.x);
+        if (s1.y > 1.0 && delta.y > 1e-6) clipScale = min(clipScale, (1.0 - s0.y) / delta.y);
+        if (s1.y < -1.0 && delta.y < -1e-6) clipScale = min(clipScale, (-1.0 - s0.y) / delta.y);
+        clipScale = saturate(clipScale);
+        s1 = s0 + delta * clipScale;
+        k1 = lerp(k0, k1, clipScale);
     }
 
     const float2 p0Px = (s0 * 0.5 + 0.5) * gFrame.viewportSize.xy;
     const float2 p1Px = (s1 * 0.5 + 0.5) * gFrame.viewportSize.xy;
     const float rayPixels = length(p1Px - p0Px);
-    if (rayPixels < 1.5) {
-        gOut[p] = 0.0;
-        return;
-    }
-    // Leave the originating pixel before testing depth so close-up surfaces never self-intersect.
-    const float minT = min(1.5 / rayPixels, 0.25);
-
-    float hitT = -1.0;
-    float previousT = minT;
-    float prevRayDepth = 1.0 / lerp(k0, k1, minT);
-    bool prevInFront = true;
-    [loop] for (int i = 0; i <= kSteps; ++i) {
-        float t = lerp(minT, 1.0, min((float(i) + startOffset) / float(kSteps), 1.0));
-        float2 s = lerp(s0, s1, t);
-        float rayDepth = 1.0 / lerp(k0, k1, t);
-        int2 q = clamp(int2((s * 0.5 + 0.5) * gFrame.viewportSize.xy), int2(0, 0), size - 1);
-        float rawDepth = depthTex.Load(int3(q, 0)).r;
-        float sceneDepth = viewDepth(rawDepth, near);
-        float stepDepth = abs(rayDepth - prevRayDepth);
-        // Generous distance-scaled slab thickness so curved surfaces (cylinders/spheres) do not
-        // slip through between depth-march steps while still rejecting distant foreground walls.
-        float thickness = 0.08 + 0.025 * sceneDepth + min(stepDepth * 1.35, 0.35 + 0.05 * sceneDepth);
-        float depthDiff = rayDepth - sceneDepth;
-        bool awayFromOrigin = dot(float2(q - fullP), float2(q - fullP)) >= 2.25;
-        if (rawDepth > 0.0 && awayFromOrigin && prevInFront && depthDiff > 0.0 && depthDiff < thickness) {
-            hitT = t;
-            break;
-        }
-        // Only allow a crossing from in front of the depth buffer (prevents false hits while
-        // emerging from behind a closer foreground object).
-        prevInFront = (rawDepth <= 0.0) || (rayDepth <= sceneDepth);
-        previousT = t;
-        prevRayDepth = rayDepth;
-    }
     float4 result = 0.0;
-    if (hitT >= 0.0) {
-        // Bisection between the last step in front and the first behind.
-        float lo = previousT, hi = hitT;
-        [unroll] for (int j = 0; j < kRefine; ++j) {
-            float mid = 0.5 * (lo + hi);
-            float2 s = lerp(s0, s1, mid);
+    float ssrHitDist = gPush.param1;
+    if (rayPixels >= 1.5 && dot(R, V) < 0.995) {
+        // Leave the originating pixel before testing depth so close-up surfaces never self-intersect.
+        const float minT = min(1.5 / rayPixels, 0.25);
+
+        float hitT = -1.0;
+        float previousT = minT;
+        float prevRayDepth = 1.0 / lerp(k0, k1, minT);
+        bool prevInFront = true;
+        [loop] for (int i = 0; i <= kSteps; ++i) {
+            float t = lerp(minT, 1.0, min((float(i) + startOffset) / float(kSteps), 1.0));
+            float2 s = lerp(s0, s1, t);
+            float rayDepth = 1.0 / lerp(k0, k1, t);
             int2 q = clamp(int2((s * 0.5 + 0.5) * gFrame.viewportSize.xy), int2(0, 0), size - 1);
-            float rayDepth = 1.0 / lerp(k0, k1, mid);
-            if (rayDepth > viewDepth(depthTex.Load(int3(q, 0)).r, near)) {
-                hi = mid;
-            } else {
-                lo = mid;
+            float rawDepth = depthTex.Load(int3(q, 0)).r;
+            float sceneDepth = viewDepth(rawDepth, near);
+            float stepDepth = abs(rayDepth - prevRayDepth);
+            // Balanced world-space thickness + foreground occluder rejection: a ray moving deeper than
+            // its origin (rayDepth > c0.w) cannot legally hit an object closer than c0.w, preventing
+            // foreground silhouettes from stretching into giant cones across background reflections.
+            float thickness = 0.28 + 0.03 * sceneDepth + min(stepDepth * 1.5, 0.35 + 0.05 * sceneDepth);
+            float depthDiff = rayDepth - sceneDepth;
+            bool awayFromOrigin = dot(float2(q - fullP), float2(q - fullP)) >= 2.25;
+            bool notForegroundOccluder = !(rayDepth > c0.w && sceneDepth < c0.w - 0.06);
+            if (rawDepth > 0.0 && awayFromOrigin && prevInFront && notForegroundOccluder && depthDiff > 0.0 && depthDiff < thickness) {
+                hitT = t;
+                break;
+            }
+            // Only allow a crossing from in front of the depth buffer (prevents false hits while
+            // emerging from behind a closer foreground object).
+            prevInFront = (rawDepth <= 0.0) || (rayDepth <= sceneDepth);
+            previousT = t;
+            prevRayDepth = rayDepth;
+        }
+        if (hitT >= 0.0) {
+            // Bisection between the last step in front and the first behind.
+            float lo = previousT, hi = hitT;
+            [unroll] for (int j = 0; j < kRefine; ++j) {
+                float mid = 0.5 * (lo + hi);
+                float2 s = lerp(s0, s1, mid);
+                int2 q = clamp(int2((s * 0.5 + 0.5) * gFrame.viewportSize.xy), int2(0, 0), size - 1);
+                float rayDepth = 1.0 / lerp(k0, k1, mid);
+                if (rayDepth > viewDepth(depthTex.Load(int3(q, 0)).r, near)) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            float2 hitUv = lerp(s0, s1, hi) * 0.5 + 0.5;
+            int2 hitPixel = clamp(int2(hitUv * gFrame.viewportSize.xy), int2(0, 0), size - 1);
+            float hitRawDepth = depthTex.Load(int3(hitPixel, 0)).r;
+            float hitSceneDepth = viewDepth(hitRawDepth, near);
+            float hitRayDepth = 1.0 / lerp(k0, k1, hi);
+            float2 loUv = lerp(s0, s1, lo) * 0.5 + 0.5;
+            int2 loPixel = clamp(int2(loUv * gFrame.viewportSize.xy), int2(0, 0), size - 1);
+            float loRawDepth = depthTex.Load(int3(loPixel, 0)).r;
+            float finalStepDepth = abs(hitRayDepth - 1.0 / lerp(k0, k1, lo));
+            // Tight tolerance at sky silhouettes (prevents stretched foreground cones on curved mirrors)
+            // while keeping solid world-space thickness on grounded objects (spheres/cylinders on floors).
+            float baseThickness = loRawDepth <= 0.0 ? 0.06 : 0.35;
+            float finalThickness = baseThickness + 0.03 * hitSceneDepth + min(finalStepDepth * 1.5, 0.30 + 0.04 * hitSceneDepth);
+            float3 hitNormal = normalTex.Load(int3(hitPixel, 0)).xyz;
+            float hitNormalLen2 = dot(hitNormal, hitNormal);
+            bool awayFromOrigin = dot(float2(hitPixel - fullP), float2(hitPixel - fullP)) >= 2.25;
+            bool notForegroundOccluder = !(hitRayDepth > c0.w && hitSceneDepth < c0.w - 0.06);
+            // Validate after bisection: reject true back-faces, coplanar self-hits, sky pixels,
+            // and foreground silhouette snaps.
+            bool validDepth = hitRawDepth > 0.0 && notForegroundOccluder && abs(hitRayDepth - hitSceneDepth) < finalThickness;
+            bool frontFacing = hitNormalLen2 >= 0.25 && dot(hitNormal * rsqrt(hitNormalLen2), R) < 0.10;
+            if (awayFromOrigin && validDepth && frontFacing) {
+                float4 hitWorldH = mul(gFrame.inverseViewProjection, float4(hitUv * 2.0 - 1.0, hitRawDepth, 1.0));
+                ssrHitDist = distance(origin, hitWorldH.xyz / hitWorldH.w);
+                float3 reflected = colorTex.SampleLevel(gSamplers[0], hitUv, 0.0).rgb;
+                float2 edge = smoothstep(0.0, 0.025, min(hitUv, 1.0 - hitUv));
+                float cameraFade = 1.0 - smoothstep(0.90, 0.995, dot(R, V));
+                // Fade at maxDistance (hi * clipScale -> 1) without double-dimming screen-edge hits.
+                float distFade = 1.0 - smoothstep(0.88, 1.0, hi * clipScale);
+                float confidence = edge.x * edge.y * distFade * cameraFade;
+                result = float4(min(reflected, 256.0), confidence);
             }
         }
-        float2 hitUv = lerp(s0, s1, hi) * 0.5 + 0.5;
-        int2 hitPixel = clamp(int2(hitUv * gFrame.viewportSize.xy), int2(0, 0), size - 1);
-        float hitRawDepth = depthTex.Load(int3(hitPixel, 0)).r;
-        float hitSceneDepth = viewDepth(hitRawDepth, near);
-        float hitRayDepth = 1.0 / lerp(k0, k1, hi);
-        float finalStepDepth = abs(hitRayDepth - 1.0 / lerp(k0, k1, lo));
-        float finalThickness = 0.12 + 0.035 * hitSceneDepth + min(finalStepDepth * 1.5, 0.35 + 0.05 * hitSceneDepth);
-        float3 hitNormal = normalTex.Load(int3(hitPixel, 0)).xyz;
-        float hitNormalLen2 = dot(hitNormal, hitNormal);
-        bool awayFromOrigin = dot(float2(hitPixel - fullP), float2(hitPixel - fullP)) >= 2.25;
-        // Validate after bisection: allow grazing hits on curved geometry (dot < 0.25) while still
-        // rejecting true back-faces, coplanar self-hits, sky pixels, and foreground wall snaps.
-        bool validDepth = hitRawDepth > 0.0 && abs(hitRayDepth - hitSceneDepth) < finalThickness;
-        bool frontFacing = hitNormalLen2 >= 0.25 && dot(hitNormal * rsqrt(hitNormalLen2), R) < 0.25;
-        if (awayFromOrigin && validDepth && frontFacing) {
-            float3 reflected = colorTex.SampleLevel(gSamplers[0], hitUv, 0.0).rgb;
-            float2 edge = smoothstep(0.0, 0.06, min(hitUv, 1.0 - hitUv));
-            float cameraFade = 1.0 - smoothstep(0.90, 0.995, dot(R, V));
-            float confidence = edge.x * edge.y * (1.0 - smoothstep(0.92, 1.0, hi)) * cameraFade;
-            result = float4(min(reflected, 256.0), confidence);
+    }
+    // Hybrid 360-degree world-space arbitration & fallback:
+    //  1. When SSR missed or faded near edges/camera, fill seamlessly with the analytic world hit.
+    //  2. When SSR stepped past a closer object onto the floor behind it (worldT < ssrHitDist) or
+    //     snapped onto a closer foreground silhouette (ssrHitDist < worldT), prefer the exact world hit
+    //     so false screen-space wedges never punch holes through reflected objects.
+    if (proxyCount > 0u) {
+        float worldT = gPush.param1;
+        float3 fallbackColor = 0.0;
+        if (traceWorldFallback(origin, R, gPush.param1, proxyStart, proxyCount, worldT, fallbackColor)) {
+            const float depthTol = 0.10 + 0.03 * worldT;
+            const bool ssrDepthMatches = result.a > 0.0 && abs(ssrHitDist - worldT) <= depthTol;
+            if (ssrDepthMatches) {
+                result = float4(lerp(fallbackColor, result.rgb, result.a), 1.0);
+            } else {
+                result = float4(fallbackColor, 1.0);
+            }
         }
     }
     gOut[p] = result;
@@ -254,10 +554,10 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     const float3 environment = environmentSpecular(position, N, V, roughness) * gFrame.skyZenith.w;
 
     // 17-tap Gaussian-weighted bilateral resolve (centre + 2 rotated rings) with lossless 1-tap
-    // fast path for mirror-smooth surfaces (roughness < 0.025).
+    // fast path for crisp mirror/glossy surfaces (roughness <= 0.08) so reflections stay razor-sharp.
     // Misses are blended with `environment` BEFORE averaging so isolated hits never
     // explode into bright salt-and-pepper pixel sparkles on glossy/dirty surfaces.
-    const float radius = lerp(1.25, 7.5, saturate(roughness / 0.5));
+    const float radius = lerp(0.8, 6.5, saturate((roughness - 0.08) / 0.42));
     const float angle = (gPush.flags & 1u) != 0u ? interleavedGradientNoise(float2(p) + gPush.param3 * 2.3) * 2.0 * PI : 0.0;
     uint2 raysSize;
     rays.GetDimensions(raysSize.x, raysSize.y);
@@ -265,7 +565,7 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     float totalWeight = 0.0;
     float confidence = 0.0;
     float hitTotal = 0.0;
-    const int taps = roughness < 0.025 ? 1 : 17;
+    const int taps = roughness <= 0.08 ? 1 : 17;
     [loop] for (int i = 0; i < taps; ++i) {
         int2 q = p;
         float spatialW = 1.0;

@@ -431,6 +431,9 @@ void RestirPass::ensureResources(std::uint32_t width, std::uint32_t height) {
         return;
     }
 
+    if (reservoirs_[0] || reservoirs_[1] || hdrOutput_) {
+        ctx_.gpu()->waitForIdle();  // previous in-flight frame may still sample old reservoir/HDR slots
+    }
     releaseTextures();
     nvrhi::IDevice* gpu = ctx_.gpu();
     for (std::size_t i = 0; i < reservoirs_.size(); ++i) {

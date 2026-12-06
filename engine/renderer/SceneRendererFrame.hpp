@@ -159,6 +159,8 @@ struct SceneFrame {
     std::vector<std::uint32_t> decals;
     std::vector<std::uint32_t> waters;
     const GpuMesh* waterGrid = nullptr;
+    std::uint32_t reflectionProxyStart = 0u;  // tail range of frame.objects for 360° off-screen SSR fallback
+    std::uint32_t reflectionProxyCount = 0u;
     VsmFrame vsmFrame;
 
     // ---- The graph's images

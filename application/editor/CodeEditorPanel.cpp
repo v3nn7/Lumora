@@ -851,8 +851,13 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
         "background: #1b2840; border: 1px solid #35588a; border-radius: 4px; "
         "padding: 2px 8px; color: #9bc1ff; font-weight: 600; font-size: 8.5pt;"));
     collabBadge_->hide();
-    status_ = new QLabel(tr("Open a LuaLum script (.lualum / .lua) from the Content Browser or Scripts > New LuaLum Script. Click a line number to set a breakpoint."));
+    setMinimumWidth(180);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    status_ = new QLabel(tr("Open a LuaLum script (.lualum / .lua) from Content Browser or Scripts > New LuaLum Script."));
     status_->setProperty("muted", true);
+    status_->setMinimumWidth(0);
+    status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    status_->setToolTip(tr("Open a LuaLum script (.lualum / .lua) from the Content Browser or Scripts > New LuaLum Script. Click a line number to set a breakpoint."));
     placement_ = new QPushButton;
     connect(placement_, &QPushButton::clicked, this, &CodeEditorPanel::placementToggled);
     setInMainArea(false);

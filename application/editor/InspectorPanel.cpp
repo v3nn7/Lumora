@@ -471,7 +471,7 @@ void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<Lu
                 break;
             }
             case LuaParamDecl::Kind::Color: {
-                const glm::vec3 c = glm::clamp(readVec3(decl), glm::vec3(0.0f), glm::vec3(1.0f));
+                glm::vec3 c = glm::clamp(readVec3(decl), glm::vec3(0.0f), glm::vec3(1.0f));
                 auto* btn = new QPushButton;
                 btn->setObjectName(QStringLiteral("luaParam_%1").arg(label));
                 auto updateBtn = [btn](const glm::vec3& col) {

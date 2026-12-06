@@ -604,6 +604,14 @@ bool CodeEdit::viewportEvent(QEvent* e) {
             return true;
         }
         QToolTip::hideText();
+    } else if (e->type() == QEvent::Wheel) {
+        auto* we = static_cast<QWheelEvent*>(e);
+        if ((we->modifiers() & Qt::ControlModifier) != 0) {
+            const int dy = we->angleDelta().y();
+            if (dy != 0) adjustFontSize(dy > 0 ? 1.0 : -1.0);
+            we->accept();
+            return true;
+        }
     }
     return QPlainTextEdit::viewportEvent(e);
 }

@@ -223,6 +223,7 @@ float2 vsmTap(float2 t, uint level, float2 page, float2 physical) {
 /// receivers neither shadow themselves nor show the texel grid.
 bool vsmLevel(uint level, float3 worldPosition, float3 normal, float ndotl, float2 slope, float pixelWorld,
               out float visibility) {
+    visibility = 1.0;
     float pages = gFrame.vsmParams.w;
     float texels = gFrame.vsmDepth.z;
     float pool = gFrame.vsmDepth.w;

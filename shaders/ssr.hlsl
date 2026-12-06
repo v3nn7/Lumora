@@ -208,13 +208,55 @@ float2 proxyAnalyticUv(float3 localP, float3 localN, int shape) {
     return localP.xy + 0.5;
 }
 
-/// 360-degree world-space analytic ray-traced reflection fallback against non-frustum-culled
-/// scene proxies. Ensures off-screen and behind-camera objects stay reflected when zooming in,
-/// and arbitrates against false SSR floor/foreground hits via exact world hit distance `outT`.
+/// Fast analytic shadow check along a directional light ray so 360° world-space reflections
+/// match screen-space shadowed lighting without a bright/dark seam.
+bool isShadowedByProxies(float3 origin, float3 dir, uint proxyStart, uint proxyCount) {
+    const float tMin = 0.03;
+    const float tMax = 40.0;
+    [loop] for (uint i = 0u; i < proxyCount; ++i) {
+        GpuObject obj = gObjects[proxyStart + i];
+        int shape = int(obj.flags.w + 0.5);
+        if (shape == 2) {
+            continue;  // skip ground/flat planes for shadow occlusion
+        }
+        float3 oc = obj.surface.yzw - origin;
+        float b = dot(oc, dir);
+        float r = obj.surface.x;
+        float c = dot(oc, oc) - r * r;
+        if (c > 0.0 && b < 0.0) {
+            continue;
+        }
+        float disc = b * b - c;
+        if (disc < 0.0 || b - sqrt(disc) > tMax) {
+            continue;
+        }
+        float3 ro = mul(obj.previousWorld, float4(origin, 1.0)).xyz;
+        float3 rd = mul((float3x3)obj.previousWorld, dir);
+        float tHit = tMax;
+        float3 localN;
+        bool hit = false;
+        if (shape == 1) {
+            hit = intersectUnitSphere(ro, rd, tMin, tMax, tHit, localN);
+        } else if (shape == 3) {
+            hit = intersectUnitCylinder(ro, rd, tMin, tMax, tHit, localN);
+        } else {
+            hit = intersectUnitBox(ro, rd, tMin, tMax, tHit, localN);
+        }
+        if (hit) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 360-degree world-space analytic ray-traced reflection pass against non-frustum-culled scene
+/// proxies. Returns `outExact = true` for exact analytic primitives (Cube/Sphere/Plane/Cylinder),
+/// and `outExact = false` for approximate OBB proxies (imported meshes / terrain / material graphs).
 bool traceWorldFallback(float3 origin, float3 R, float maxDist, uint proxyStart, uint proxyCount,
-                        out float outT, out float3 hitRadiance) {
+                        out float outT, out float3 hitRadiance, out bool outExact) {
     outT = maxDist;
     hitRadiance = 0.0;
+    outExact = false;
     float bestT = maxDist;
     uint bestIdx = 0xFFFFFFFFu;
     float3 bestLocalP = 0.0;
@@ -297,8 +339,31 @@ bool traceWorldFallback(float3 origin, float3 R, float maxDist, uint proxyStart,
     uint lightCount = min(gFrame.counts.x, (uint)MAX_LIGHTS);
     for (uint li = 0u; li < lightCount; ++li) {
         GpuLight light = gFrame.lights[li];
+        float3 L = -light.directionType.xyz;
         float3 radiance = light.colorIntensity.rgb * light.colorIntensity.w;
-        lit += evaluateLight(hs, -light.directionType.xyz, radiance);
+        if (li == gFrame.counts.y && dot(hitN, L) > 0.0 && proxyCount <= 64u) {
+            if (isShadowedByProxies(hitPos + hitN * 0.025, L, proxyStart, proxyCount)) {
+                radiance = 0.0;
+            }
+        }
+        lit += evaluateLight(hs, L, radiance);
+    }
+    uint pointCount = min(gFrame.lightGrid.w, 16u);
+    for (uint pi = 0u; pi < pointCount; ++pi) {
+        GpuLight pl = gPointLights[pi];
+        float3 toLight = pl.positionRange.xyz - hitPos;
+        float dist = length(toLight);
+        float atten = pointAttenuation(dist, pl.positionRange.w);
+        if (atten > 0.0) {
+            float3 L = toLight / max(dist, 1e-4);
+            if ((int)pl.directionType.w == LIGHT_SPOT) {
+                float cosAngle = dot(-L, pl.directionType.xyz);
+                atten *= smoothstep(pl.spot.x, pl.spot.y, cosAngle);
+            }
+            if (atten > 0.0) {
+                lit += evaluateLight(hs, L, pl.colorIntensity.rgb * pl.colorIntensity.w * atten);
+            }
+        }
     }
     lit += obj.emissiveRoughness.rgb;
     // Match editor ground grid lines subtly on y=0 ground planes.
@@ -310,6 +375,7 @@ bool traceWorldFallback(float3 origin, float3 R, float maxDist, uint proxyStart,
         lit = lerp(lit, lit * 0.62, lineMask * 0.45);
     }
     outT = bestT;
+    outExact = (bestShape <= 3);
     hitRadiance = min(applyFog(lit, hitPos), 256.0);
     return true;
 }
@@ -376,16 +442,30 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
             R = sampled;
         }
         startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
-    } else if (jitter) {
-        // Keep mirror-smooth surfaces (roughness <= 0.08) deterministic and noise-free; small march
-        // jitter still hides step banding without blurring the reflected image.
-        startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
     }
+    // Keep smooth mirrors (roughness <= 0.08) deterministic (startOffset = 0.5) so silhouette
+    // edges never show 1-pixel sawtooth combs in 1-tap mirror resolve.
 
     // The ray in clip space, from just off the surface to `maxDistance` (clipped at the near plane).
     // Scale bias with camera distance so close-ups do not jump dozens of pixels off contact seams.
     const float camDist = distance(camera, position);
     const float3 origin = position + N * (0.003 + 0.0035 * camDist);
+
+    // Run exact 360-degree analytic world-space ray tracing first when proxies are present.
+    // For exact primitives (Cube, Sphere, Plane, Cylinder), analytic tracing is geometrically exact
+    // with zero 64-step banding, zero front/back depth-buffer mismatches, and skips the SSR loop.
+    bool worldHit = false;
+    bool worldExact = false;
+    float worldT = gPush.param1;
+    float3 fallbackColor = 0.0;
+    if (proxyCount > 0u) {
+        worldHit = traceWorldFallback(origin, R, gPush.param1, proxyStart, proxyCount, worldT, fallbackColor, worldExact);
+        if (worldHit && worldExact) {
+            gOut[p] = float4(fallbackColor, 1.0);
+            return;
+        }
+    }
+
     const float near = max(gFrame.depthOfField.w, 1e-4);
     float4 c0 = mul(gFrame.viewProjection, float4(origin, 1.0));
     float4 c1 = mul(gFrame.viewProjection, float4(origin + R * gPush.param1, 1.0));
@@ -500,23 +580,14 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
             }
         }
     }
-    // Hybrid 360-degree world-space arbitration & fallback:
-    //  1. When SSR missed or faded near edges/camera, fill seamlessly with the analytic world hit.
-    //  2. When SSR stepped past a closer object onto the floor behind it (worldT < ssrHitDist) or
-    //     snapped onto a closer foreground silhouette (ssrHitDist < worldT), prefer the exact world hit
-    //     so false screen-space wedges never punch holes through reflected objects.
-    if (proxyCount > 0u) {
-        float worldT = gPush.param1;
-        float3 fallbackColor = 0.0;
-        if (traceWorldFallback(origin, R, gPush.param1, proxyStart, proxyCount, worldT, fallbackColor)) {
-            const float depthTol = 0.10 + 0.03 * worldT;
-            const bool ssrDepthMatches = result.a > 0.0 && abs(ssrHitDist - worldT) <= depthTol;
-            if (ssrDepthMatches) {
-                result = float4(lerp(fallbackColor, result.rgb, result.a), 1.0);
-            } else {
-                result = float4(fallbackColor, 1.0);
-            }
-        }
+    // Blend approximate OBB fallback (imported meshes / terrain) smoothly with screen-space detail.
+    if (worldHit) {
+        const float behindTol = 0.14 + 0.04 * worldT;
+        const float fgTol = 0.18 + 0.04 * worldT;
+        const float behindKeep = 1.0 - smoothstep(behindTol, behindTol * 2.2, ssrHitDist - worldT);
+        const float fgKeep = 1.0 - smoothstep(fgTol, fgTol * 2.2, worldT - ssrHitDist);
+        const float ssrKeep = result.a * behindKeep * fgKeep;
+        result = float4(lerp(fallbackColor, result.rgb, ssrKeep), 1.0);
     }
     gOut[p] = result;
 }

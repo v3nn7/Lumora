@@ -613,9 +613,12 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
                 const glm::vec3 bCenter = (c.gpuMesh->bounds.min + c.gpuMesh->bounds.max) * 0.5f;
                 const glm::vec3 bSize = glm::max(c.gpuMesh->bounds.max - c.gpuMesh->bounds.min, glm::vec3(0.02f));
                 unitWorld = (*c.world) * glm::translate(glm::mat4(1.0f), bCenter) * glm::scale(glm::mat4(1.0f), bSize);
-                shapeId = 0.0f;  // oriented bounding box
+                shapeId = 4.0f;  // approximate OBB (imported mesh / terrain): SSR wins on-screen, OBB catches off-screen
             } else {
                 shapeId = static_cast<float>(static_cast<std::int32_t>(c.mesh->mesh));
+                if (p.object.graph.x != kNoTexture) {
+                    shapeId = 4.0f;  // custom material graph: prefer SSR on-screen for custom shader output
+                }
             }
             if (std::abs(glm::determinant(unitWorld)) < 1e-8f) continue;
             GpuObject proxy = p.object;

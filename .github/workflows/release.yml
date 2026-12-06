@@ -325,16 +325,7 @@ jobs:
           echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
           echo "$sdk/bin" >> "$GITHUB_PATH"
 
-      - name: Qt (Linux host tools)
-        id: qt-host
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          dir: ${{ runner.temp }}/qt-host
-          cache: true
-          cache-key-prefix: qt-host-android
-
-      - name: Qt (Android arm64-v8a)
+      - name: Qt (Android arm64-v8a + host tools)
         id: qt-android
         uses: jurplel/install-qt-action@v4
         with:
@@ -354,13 +345,14 @@ jobs:
 
       - name: Configure and build Android APK
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
-          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}}"
           cmake --preset android-arm64-release \
-            -DCMAKE_PREFIX_PATH="${{ steps.qt-android.outputs.qt-path }}" \
-            -DQT_HOST_PATH="${{ steps.qt-host.outputs.qt-path }}" \
+            -DCMAKE_MAKE_PROGRAM="$(which ninja)" \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DQT_HOST_PATH="$QT_HOST_PATH" \
             -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build --preset android-arm64-release

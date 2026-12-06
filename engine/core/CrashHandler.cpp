@@ -19,7 +19,9 @@
 #    include <windows.h>
 #else
 #    include <csignal>
-#    include <execinfo.h>
+#    if !defined(__ANDROID__)
+#        include <execinfo.h>
+#    endif
 #    include <unistd.h>
 #endif
 
@@ -56,6 +58,8 @@ void writeStackTrace(std::ostream& out) {
         out << "  [" << std::setw(2) << i << "] 0x" << std::hex << reinterpret_cast<std::uintptr_t>(frames[i])
             << std::dec << '\n';
     }
+#elif defined(__ANDROID__)
+    out << "Stack frames: (see Android logcat / tombstone on API 26+)\n";
 #else
     void* frames[64]{};
     const int captured = backtrace(frames, 64);

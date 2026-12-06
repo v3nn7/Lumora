@@ -163,7 +163,7 @@ foreach(app IN LISTS LUMORA_APP_TARGETS)
     elseif(ANDROID)
         set_target_properties(${app} PROPERTIES
             QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_SOURCE_DIR}/packaging/android"
-            QT_ANDROID_MIN_SDK_VERSION 26
+            QT_ANDROID_MIN_SDK_VERSION 28
             QT_ANDROID_TARGET_SDK_VERSION 34
             QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
             QT_ANDROID_VERSION_CODE 1)

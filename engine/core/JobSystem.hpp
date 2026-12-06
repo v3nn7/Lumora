@@ -1,5 +1,8 @@
 #pragma once
 
+#include "core/MoveOnlyTask.hpp"
+
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -46,14 +49,15 @@ public:
     [[nodiscard]] std::size_t pending() const;
 
 private:
-    void enqueue(std::move_only_function<void()> job);
+    void enqueue(MoveOnlyTask job);
     bool runOne();  // executes one queued job on the calling thread if available
-    void workerLoop(std::stop_token stop);
+    void workerLoop();
 
     mutable std::mutex mutex_;
-    std::condition_variable_any wake_;
-    std::deque<std::move_only_function<void()>> queue_;
-    std::vector<std::jthread> workers_;
+    std::condition_variable wake_;
+    std::deque<MoveOnlyTask> queue_;
+    std::atomic<bool> stopRequested_{false};
+    std::vector<std::thread> workers_;
 };
 
 } // namespace lumora

@@ -210,6 +210,43 @@ void EditorContext::renameEntity(Uuid id, const QString& name) {
     emit valuesChanged(nullptr);
 }
 
+void EditorContext::setEntityTag(Uuid id, const QString& tag) {
+    if (scene_ == nullptr) return;
+    const std::string clean = tag.trimmed().isEmpty() ? std::string("Untagged") : tag.trimmed().toStdString();
+    std::vector<Uuid> targets;
+    if (selection_.size() > 1 && isSelected(id)) {
+        targets = selection_;
+    } else {
+        targets.push_back(id);
+    }
+    bool anyChange = false;
+    for (Uuid tid : targets) {
+        const entt::entity e = scene_->findByUuid(tid);
+        if (e != entt::null && scene_->tagOf(e) != clean) {
+            anyChange = true;
+            break;
+        }
+    }
+    if (!anyChange) return;
+    structuralEdit(tr("Set Tag to %1").arg(QString::fromStdString(clean)), [&] {
+        for (Uuid tid : targets) {
+            const entt::entity e = scene_->findByUuid(tid);
+            if (e != entt::null) scene_->setTag(e, clean);
+        }
+    });
+    emit structureChanged();
+    emit valuesChanged(nullptr);
+}
+
+void EditorContext::addSceneTag(const QString& tag) {
+    if (scene_ == nullptr) return;
+    const std::string clean = tag.trimmed().toStdString();
+    if (clean.empty()) return;
+    if (std::ranges::find(scene_->tags(), clean) != scene_->tags().end()) return;
+    structuralEdit(tr("Add Tag %1").arg(tag.trimmed()), [&] { scene_->addTag(clean); });
+    emit structureChanged();
+}
+
 bool EditorContext::reparent(Uuid child, Uuid parent, int index) {
     if (scene_ == nullptr) return false;
     const entt::entity c = scene_->findByUuid(child);

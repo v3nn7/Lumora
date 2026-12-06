@@ -1309,6 +1309,8 @@ UiEditorPanel::UiEditorPanel(QString projectRoot, AssetPicker pickAsset, QWidget
     auto* zoomIn = makeBtn({}, QStringLiteral("+"), tr("Zoom in"));
 
     addSep();
+    auto* addToSceneButton = makeBtn(QStringLiteral("ui"), tr("Add to Scene"),
+                                     tr("Save and attach this UI document to the active scene so it shows automatically in Play mode"));
     auto* saveButton = makeBtn(QStringLiteral("save"), tr("Save"), tr("Save (Ctrl+S)"));
     // Keep the dense UI toolbar inside a compact horizontal scroll container so UiEditorPanel never
     // inflates the main window's minimum width when tabbed in the bottom dock on 1080p/HiDPI screens.
@@ -1434,6 +1436,12 @@ UiEditorPanel::UiEditorPanel(QString projectRoot, AssetPicker pickAsset, QWidget
     connect(undoButton, &QToolButton::clicked, this, &UiEditorPanel::undo);
     connect(redoButton, &QToolButton::clicked, this, &UiEditorPanel::redo);
     connect(saveButton, &QToolButton::clicked, this, &UiEditorPanel::save);
+    connect(addToSceneButton, &QToolButton::clicked, this, [this] {
+        if (file_.isEmpty() || dirty_) {
+            if (!save()) return;
+        }
+        if (!file_.isEmpty()) emit addToSceneRequested(file_);
+    });
     connect(gridButton_, &QToolButton::toggled, this, &UiEditorPanel::setShowGrid);
     connect(snapButton_, &QToolButton::toggled, this, &UiEditorPanel::setSnapToGrid);
     connect(gridSizeBox_, &QComboBox::currentIndexChanged, this, [this] {

@@ -96,6 +96,10 @@ public:
     [[nodiscard]] std::string takeSceneRequest() { return std::exchange(context_.pendingScene, {}); }
     /// Immediately reloads an open .lui UI document if it is currently displayed.
     bool reloadUi(const std::filesystem::path& file) { return context_.screens.reload(file); }
+    /// Opens or updates an in-memory UI document so Play mode can display live UI Editor documents.
+    bool openUiDocument(const std::string& key, UiDocument document) {
+        return context_.screens.openDocument(key, std::move(document));
+    }
     /// Immediately hot-reloads a Luau (.luau/.lua) script or shared module in a running simulation
     /// without stopping Play mode. Returns true if at least one behaviour was reloaded.
     bool reloadScript(const std::filesystem::path& file);
@@ -157,6 +161,7 @@ private:
     std::shared_ptr<const visual::Graph> graph(const std::string& file, std::string& error);
 
     void createInstances();
+    void syncSceneUiScreens();
     void startNewInstances();  // behaviours on entities without one yet (e.g. clones)
     bool createInstance(entt::entity entity, const ScriptComponent& script);
     void finishStep();
@@ -175,6 +180,7 @@ private:
     double nextFileCheck_ = 0.0;
     std::vector<Instance> instances_;
     std::unordered_set<std::uint64_t> scripted_;  // entities that got an instance (or were skipped)
+    std::unordered_map<std::uint64_t, std::string> sceneUiScreens_;  // entity -> opened .lui key
     bool created_ = false;
     Stats stats_{};
 };

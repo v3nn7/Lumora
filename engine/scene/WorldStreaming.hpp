@@ -233,7 +233,7 @@ private:
         bool needsReconcile = false;
     };
 
-    void workerLoop(std::stop_token stopToken);
+    void workerLoop();
     void scheduleDirtyLockedMain(SectorCoord coord, ActiveSector& sector);
     bool reconcileSectorStep(Scene& scene, ActiveSector& sector, bool useBudget,
                              std::chrono::steady_clock::time_point startTime,
@@ -251,7 +251,7 @@ private:
 
     // Shared queue state between main thread and background I/O thread.
     mutable std::mutex queueMutex_;
-    std::condition_variable_any queueCv_;
+    std::condition_variable queueCv_;
     std::vector<LoadRequest> loadQueue_;
     std::unordered_map<SectorCoord, PendingState> pendingMap_;
     std::deque<StagedSector> stagedQueue_;
@@ -266,7 +266,7 @@ private:
     std::atomic<bool> stopped_{false};
 
     // Declared last so it joins before any state it might access during shutdown.
-    std::jthread ioThread_;
+    std::thread ioThread_;
 };
 
 } // namespace lumora

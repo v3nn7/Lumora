@@ -195,7 +195,25 @@ int Simulation::advance(double frameSeconds) {
     return executed;
 }
 
+void Simulation::ensureScripts() {
+    if (scripts_) return;
+    scripts_ = std::make_unique<ScriptRunner>(scene_, scriptInput_);
+    scripts_->setHud(&hud_);
+    scripts_->setDebugDraw(&debug_);
+    scripts_->setPhysics(physics_.get());
+    scripts_->setAudio(audio_.get());
+    scripts_->setProjectRoot(projectRoot_);
+    scripts_->setAnimation(animation_.get());
+    scripts_->setSaveData(save_.get());
+    scripts_->setNavigation(navigation_.get());
+    scripts_->setLocalization(localization_.get());
+    scripts_->setTimelines(timelines_.get());
+    scripts_->setNetwork(net_.get());
+}
+
 void Simulation::setScripts(const InputState* input) {
+    scriptInput_ = input;
+    scriptsEnabled_ = true;
     // Lua/visual-script behaviours and scene-placed UI screens (.lui) run in ScriptRunner.
     const bool scripted = !scene_.registry().view<ScriptComponent>().empty() ||
                           !scene_.registry().view<UiScreenComponent>().empty();
@@ -203,19 +221,13 @@ void Simulation::setScripts(const InputState* input) {
         scripts_->setInput(input);
         scripts_->restart();
     } else if (scripted) {
-        scripts_ = std::make_unique<ScriptRunner>(scene_, input);
-        scripts_->setHud(&hud_);
-        scripts_->setDebugDraw(&debug_);
-        scripts_->setPhysics(physics_.get());
-        scripts_->setAudio(audio_.get());
-        scripts_->setProjectRoot(projectRoot_);
-        scripts_->setAnimation(animation_.get());
-        scripts_->setSaveData(save_.get());
-        scripts_->setNavigation(navigation_.get());
-        scripts_->setLocalization(localization_.get());
-        scripts_->setTimelines(timelines_.get());
-        scripts_->setNetwork(net_.get());
+        ensureScripts();
     }
+}
+
+bool Simulation::openUiDocument(const std::string& key, UiDocument document) {
+    ensureScripts();
+    return scripts_->openUiDocument(key, std::move(document));
 }
 
 int Simulation::takeGameMenuRequest() { return scripts_ ? scripts_->takeMenuRequest() : 0; }
@@ -282,6 +294,10 @@ void Simulation::step() {
     net_->beginStep(fixedStep_, simulatedSeconds());
     // Behaviours first, so physics and rendering see what they did this step. They redraw the
     // HUD every step.
+    if (!scripts_ && scriptsEnabled_ &&
+        (!scene_.registry().view<ScriptComponent>().empty() || !scene_.registry().view<UiScreenComponent>().empty())) {
+        ensureScripts();
+    }
     if (scripts_) {
         hud_.clear();
         debug_.clear();

@@ -15,6 +15,9 @@ struct ScriptApiEntry {
         Key,          // "W", "Space", ...
         MouseButton,  // "Left", "Right", "Middle"
         Member,       // after '.' or ':': vec3 and raycast hit fields/methods
+        Tag,          // "Player", "Enemy", "Ground", ...
+        AudioBus,     // "Master", "Music", "SFX", "UI", "Voice"
+        LuaLumMember, // LuaLum.extend, LuaLum.Signal, LuaLum.Tween, ...
     };
     Scope scope;
     const char* name;       // what is typed and matched

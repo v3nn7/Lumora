@@ -14,12 +14,14 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -373,6 +375,48 @@ void InspectorPanel::buildEntity() {
     headerLayout->addWidget(icon);
     headerLayout->addWidget(nameEdit_, 1);
     contentLayout_->addWidget(header);
+
+    // Unity-style Tag row: pick built-in or custom tags, or create a new tag inline.
+    auto* tagRow = new QWidget;
+    auto* tagLayout = new QHBoxLayout(tagRow);
+    tagLayout->setContentsMargins(4, 0, 4, 4);
+    tagLayout->setSpacing(8);
+    auto* tagLabel = new QLabel(tr("Tag"));
+    tagLabel->setProperty("muted", true);
+    auto* tagCombo = new QComboBox;
+    tagCombo->setObjectName(QStringLiteral("inspectorTagCombo"));
+    const QString currentTag = QString::fromStdString(scene.tagOf(e));
+    for (const std::string& t : scene.tags()) {
+        tagCombo->addItem(QString::fromStdString(t));
+    }
+    if (tagCombo->findText(currentTag) < 0) tagCombo->addItem(currentTag);
+    tagCombo->insertSeparator(tagCombo->count());
+    const int addTagIndex = tagCombo->count();
+    tagCombo->addItem(tr("+ Add Tag…"));
+    tagCombo->setCurrentText(currentTag);
+    connect(tagCombo, qOverload<int>(&QComboBox::activated), this,
+            [this, id, addTagIndex, combo = QPointer<QComboBox>(tagCombo)](int idx) {
+                if (!combo || idx < 0) return;
+                if (idx == addTagIndex) {
+                    bool ok = false;
+                    const QString name =
+                        QInputDialog::getText(this, tr("Add Tag"), tr("New tag name:"), QLineEdit::Normal, {}, &ok)
+                            .trimmed();
+                    if (ok && !name.isEmpty()) {
+                        ctx_.addSceneTag(name);
+                        ctx_.setEntityTag(id, name);
+                    } else if (ctx_.scene()) {
+                        const entt::entity cur = ctx_.scene()->findByUuid(id);
+                        if (cur != entt::null) combo->setCurrentText(QString::fromStdString(ctx_.scene()->tagOf(cur)));
+                    }
+                    return;
+                }
+                ctx_.setEntityTag(id, combo->itemText(idx));
+            });
+    tagLayout->addWidget(tagLabel);
+    tagLayout->addWidget(tagCombo, 1);
+    contentLayout_->addWidget(tagRow);
+
     auto* uuid = new QLabel(QStringLiteral("UUID  %1").arg(QString::fromStdString(id.toString())));
     uuid->setProperty("muted", true);
     uuid->setTextInteractionFlags(Qt::TextSelectableByMouse);

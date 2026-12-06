@@ -112,7 +112,7 @@ LuaHighlighter::LuaHighlighter(QTextDocument* document, bool json) : QSyntaxHigh
                           textFormat(QColor(0x98, 0xc3, 0x79))});
         return;
     }
-    const QStringList api = {"Behaviour", "vec3", "self", "extend", "start", "update", "onCollision", "onRpc",
+    const QStringList api = {"LuaLum", "Behaviour", "vec3", "self", "extend", "start", "update", "onCollision", "onRpc",
                              "onPlayerJoined", "onPlayerLeft", "onConnected", "onDisconnected", "print",
                              "require", "math", "string", "table", "vector", "buffer", "bit32", "utf8",
                              "pairs", "ipairs", "tostring", "tonumber", "number", "boolean", "any"};
@@ -607,6 +607,57 @@ void CodeEdit::paintEvent(QPaintEvent* e) {
     }
 }
 
+void CodeEdit::setDynamicProviders(StringListProvider tagsProvider, StringListProvider uiWidgetsProvider) {
+    tagsProvider_ = std::move(tagsProvider);
+    uiWidgetsProvider_ = std::move(uiWidgetsProvider);
+}
+
+void CodeEdit::showCallTip() {
+    if (!isLuauScript(path_)) return;
+    const QTextCursor cursor = textCursor();
+    const QString before = cursor.block().text().left(cursor.positionInBlock());
+    int depth = 0;
+    int openPos = -1;
+    bool inSingle = false;
+    bool inDouble = false;
+    for (int i = static_cast<int>(before.size()) - 1; i >= 0; --i) {
+        const QChar c = before.at(i);
+        if (c == QLatin1Char('"') && !inSingle) inDouble = !inDouble;
+        else if (c == QLatin1Char('\'') && !inDouble) inSingle = !inSingle;
+        if (inSingle || inDouble) continue;
+        if (c == QLatin1Char(')')) {
+            ++depth;
+        } else if (c == QLatin1Char('(')) {
+            if (depth == 0) {
+                openPos = i;
+                break;
+            }
+            --depth;
+        }
+    }
+    if (openPos <= 0) {
+        QToolTip::hideText();
+        return;
+    }
+    static const QRegularExpression fnExpr(QStringLiteral("(?:[A-Za-z_]\\w*\\s*[:.]\\s*)?([A-Za-z_]\\w*)\\s*$"));
+    const auto m = fnExpr.match(before.left(openPos));
+    if (!m.hasMatch()) {
+        QToolTip::hideText();
+        return;
+    }
+    const QString fnName = m.captured(1);
+    for (const ScriptApiEntry& entry : scriptApi()) {
+        if (fnName == QLatin1String(entry.name) && QString::fromUtf8(entry.signature).contains(QLatin1Char('('))) {
+            const QString sig = QString::fromUtf8(entry.signature);
+            const QString doc = QString::fromUtf8(entry.doc);
+            const QString tip = doc.isEmpty() ? sig : (sig + QStringLiteral("\n") + doc);
+            const QPoint pt = viewport()->mapToGlobal(cursorRect().topLeft() - QPoint(0, 28));
+            QToolTip::showText(pt, tip, this);
+            return;
+        }
+    }
+}
+
 void CodeEdit::showCompletions(bool forced) {
     using Scope = ScriptApiEntry::Scope;
     const QTextCursor cursor = textCursor();
@@ -621,6 +672,13 @@ void CodeEdit::showCompletions(bool forced) {
 
     static const QRegularExpression keyCall(QStringLiteral("\\b(?:keyDown|keyPressed)\\s*\\(\\s*[\"'](\\w*)$"));
     static const QRegularExpression mouseCall(QStringLiteral("\\b(?:mouseDown|mousePressed|mouseReleased)\\s*\\(\\s*[\"'](\\w*)$"));
+    static const QRegularExpression tagCall(
+        QStringLiteral("\\b(?:findWithTag|findAllWithTag|findByTag|findAllByTag|compareTag|setTag)\\s*\\(\\s*(?:[^,]*,\\s*)?[\"']([A-Za-z0-9_\\- ]*)$"));
+    static const QRegularExpression busCall(
+        QStringLiteral("\\b(?:setBusVolume|busVolume|setBusMuted|busMuted)\\s*\\(\\s*[\"'](\\w*)$"));
+    static const QRegularExpression uiWidgetCall(
+        QStringLiteral("\\b(?:uiClicked|uiChanged|uiValue|setUiValue|setUiText|setUiVisible|uiText)\\s*\\(\\s*[\"']([A-Za-z0-9_\\- .]*)$"));
+    static const QRegularExpression luaLumMember(QStringLiteral("\\bLuaLum\\.(\\w*)$"));
     static const QRegularExpression method(QStringLiteral("(?:\\b[A-Za-z_]\\w*|\\)|\\]):(\\w*)$"));
     static const QRegularExpression member(QStringLiteral("(?:\\b[A-Za-z_]\\w*|\\)|\\])\\.(\\w*)$"));
     static const QRegularExpression plain(QStringLiteral("\\b([A-Za-z_]\\w*)$"));
@@ -629,6 +687,8 @@ void CodeEdit::showCompletions(bool forced) {
     std::vector<Scope> scopes;
     bool documentWords = false;
     bool insideString = false;
+    bool dynamicTags = false;
+    bool dynamicUiWidgets = false;
 
     if (const auto m = keyCall.match(before); m.hasMatch()) {
         prefix = m.captured(1);
@@ -638,12 +698,28 @@ void CodeEdit::showCompletions(bool forced) {
         prefix = m2.captured(1);
         scopes = {Scope::MouseButton};
         insideString = true;
+    } else if (const auto mTag = tagCall.match(before); mTag.hasMatch()) {
+        prefix = mTag.captured(1);
+        scopes = {Scope::Tag};
+        insideString = true;
+        dynamicTags = true;
+    } else if (const auto mBus = busCall.match(before); mBus.hasMatch()) {
+        prefix = mBus.captured(1);
+        scopes = {Scope::AudioBus};
+        insideString = true;
+    } else if (const auto mUi = uiWidgetCall.match(before); mUi.hasMatch()) {
+        prefix = mUi.captured(1);
+        insideString = true;
+        dynamicUiWidgets = true;
     } else {
         if (before.count(QLatin1Char('"')) % 2 == 1 || before.count(QLatin1Char('\'')) % 2 == 1) {
             completer_->popup()->hide();
             return;
         }
-        if (const auto m3 = method.match(before); m3.hasMatch()) {
+        if (const auto mLum = luaLumMember.match(before); mLum.hasMatch()) {
+            prefix = mLum.captured(1);
+            scopes = {Scope::LuaLumMember};
+        } else if (const auto m3 = method.match(before); m3.hasMatch()) {
             prefix = m3.captured(1);
             scopes = {Scope::Behaviour, Scope::Member};
         } else if (const auto m4 = member.match(before); m4.hasMatch() && !before.endsWith(QStringLiteral(".."))) {
@@ -651,7 +727,7 @@ void CodeEdit::showCompletions(bool forced) {
             scopes = {Scope::Member};
         } else if (const auto m5 = plain.match(before); m5.hasMatch() || forced) {
             prefix = m5.hasMatch() ? m5.captured(1) : QString();
-            if (!forced && prefix.size() < 3) {
+            if (!forced && prefix.size() < 2) {
                 completer_->popup()->hide();
                 return;
             }
@@ -676,6 +752,16 @@ void CodeEdit::showCompletions(bool forced) {
         item->setToolTip(doc);
         completions_->appendRow(item);
     };
+    if (dynamicTags && tagsProvider_) {
+        for (const QString& tag : tagsProvider_()) {
+            if (!tag.isEmpty()) add(tag, QStringLiteral("\"%1\"").arg(tag), tag, tr("Scene tag"));
+        }
+    }
+    if (dynamicUiWidgets && uiWidgetsProvider_) {
+        for (const QString& w : uiWidgetsProvider_()) {
+            if (!w.isEmpty()) add(w, QStringLiteral("\"%1\"").arg(w), w, tr("UI widget"));
+        }
+    }
     // Type-aware completions from Luau.Analysis first (real inferred fields, locals, modules & types).
     if (!insideString && analyzer_ != nullptr && isLuauScript(path_)) {
         const int lineNo = cursor.blockNumber() + 1;
@@ -702,7 +788,8 @@ void CodeEdit::showCompletions(bool forced) {
             const bool function =
                 (entry.scope == Scope::Behaviour && !signature.startsWith(QStringLiteral("function "))) ||
                 (entry.scope == Scope::Member && signature.endsWith(QLatin1Char(')'))) ||
-                (entry.scope == Scope::Global && signature.endsWith(QLatin1Char(')')));
+                (entry.scope == Scope::Global && signature.endsWith(QLatin1Char(')'))) ||
+                (entry.scope == Scope::LuaLumMember && signature.endsWith(QLatin1Char(')')) && name == QLatin1String("extend"));
             if (function) insert += QStringLiteral("()");
         }
         add(name, signature, insert, QString::fromUtf8(entry.doc));
@@ -746,10 +833,12 @@ void CodeEdit::insertCompletion(const QModelIndex& index) {
         cursor.insertText(insert);
     }
     const QString signature = index.data(Qt::DisplayRole).toString();
-    if (insert.endsWith(QStringLiteral("()")) && !signature.contains(QStringLiteral("()"))) {
+    const bool insideParens = insert.endsWith(QStringLiteral("()")) && !signature.contains(QStringLiteral("()"));
+    if (insideParens) {
         cursor.movePosition(QTextCursor::Left);
     }
     setTextCursor(cursor);
+    if (insideParens) showCallTip();
 }
 
 void CodeEdit::keyPressEvent(QKeyEvent* e) {
@@ -820,6 +909,11 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
         showCompletions(false);
     } else if (completer_->popup()->isVisible() && e->key() != Qt::Key_Shift) {
         completer_->popup()->hide();
+    }
+    if (typed == QLatin1String("(") || typed == QLatin1String(",")) {
+        showCallTip();
+    } else if (typed == QLatin1String(")") || e->key() == Qt::Key_Escape) {
+        QToolTip::hideText();
     }
 }
 
@@ -1015,6 +1109,17 @@ void CodeEditorPanel::setProjectRoot(const QString& root) {
     analyzer_->setProjectRoot(app::toPath(root));
 }
 
+void CodeEditorPanel::setDynamicProviders(CodeEdit::StringListProvider tagsProvider,
+                                          CodeEdit::StringListProvider uiWidgetsProvider) {
+    tagsProvider_ = std::move(tagsProvider);
+    uiWidgetsProvider_ = std::move(uiWidgetsProvider);
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* edit = qobject_cast<CodeEdit*>(tabs_->widget(i))) {
+            edit->setDynamicProviders(tagsProvider_, uiWidgetsProvider_);
+        }
+    }
+}
+
 QString CodeEditorPanel::relativePathOf(const QString& absolutePath) const {
     if (projectRoot_.isEmpty() || absolutePath.isEmpty()) return {};
     QString rel = QDir(projectRoot_).relativeFilePath(QFileInfo(absolutePath).absoluteFilePath());
@@ -1155,6 +1260,7 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
     }
     auto* edit = new CodeEdit(absolute);
     edit->setAnalyzer(analyzer_.get());
+    edit->setDynamicProviders(tagsProvider_, uiWidgetsProvider_);
     const int index = tabs_->addTab(edit, QFileInfo(absolute).fileName());
     tabs_->setTabToolTip(index, absolute);
     tabs_->setCurrentIndex(index);

@@ -501,6 +501,15 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     resize(1600, 960);
 
     client_->onSimulate = [this](float dt) {
+        client_->pixelRatio = static_cast<float>(viewport_->devicePixelRatio());
+        client_->viewportPixels = glm::vec2(viewport_->width(), viewport_->height()) * client_->pixelRatio;
+        if (simulation_) {
+            // Set HUD viewport dimensions BEFORE stepping scripts/UI so Frame 1 lays out at the real screen size.
+            const qreal dpr = viewport_->devicePixelRatio();
+            simulation_->hud().screenSize = glm::vec2(std::max(1.0, viewport_->width() * dpr),
+                                                      std::max(1.0, viewport_->height() * dpr));
+            simulation_->hud().pixelRatio = static_cast<float>(dpr);
+        }
         if (simulation_ && !paused_ && !debugPaused_) {
             const std::uint64_t loads = simulation_->sceneLoads();
             simulation_->advance(dt);
@@ -518,14 +527,6 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
         if (!simulation_ && editScene_ && !editScene_->registry().view<ParticleEmitterComponent>().empty()) {
             // Particle effects run in the editor too, so they can be tuned without playing.
             updateParticles(*editScene_, std::min(dt, 0.1f));
-        }
-        client_->pixelRatio = static_cast<float>(viewport_->devicePixelRatio());
-        client_->viewportPixels = glm::vec2(viewport_->width(), viewport_->height()) * client_->pixelRatio;
-        if (simulation_) {
-            // The HUD is laid out in the viewport's pixels.
-            const qreal dpr = viewport_->devicePixelRatio();
-            simulation_->hud().screenSize = glm::vec2(viewport_->width() * dpr, viewport_->height() * dpr);
-            simulation_->hud().pixelRatio = static_cast<float>(dpr);
         }
         if (simulation_ && simulation_->audio() != nullptr) {
             simulation_->audio()->setListenerFromView(client_->viewportCamera(1.0f).view);  // hear from the camera
@@ -869,10 +870,47 @@ void EditorWindow::buildDocks() {
     };
     uiEditor_ = new UiEditorPanel(app::toQString(project_.rootDir()), pickAsset);
     connect(uiEditor_, &UiEditorPanel::saved, this, [this](const QString& file) {
-        if (simulation_ && simulation_->reloadUi(app::toPath(file))) {
-            statusBar()->showMessage(tr("Reloaded UI: %1").arg(QFileInfo(file).fileName()), 3000);
+        if (simulation_) {
+            if (simulation_->reloadUi(app::toPath(file))) {
+                statusBar()->showMessage(tr("Reloaded UI: %1").arg(QFileInfo(file).fileName()), 3000);
+            } else if (!uiEditor_->document().root.children.empty() || uiEditor_->document().root.color.a > 0.0f) {
+                std::string rel = project_.relativePath(std::filesystem::absolute(app::toPath(file)));
+                std::ranges::replace(rel, '\\', '/');
+                simulation_->openUiDocument(rel, uiEditor_->document());
+                statusBar()->showMessage(tr("Updated live Play UI: %1").arg(QFileInfo(file).fileName()), 3000);
+            }
         }
         broadcastProjectFile(file);
+    });
+    connect(uiEditor_, &UiEditorPanel::addToSceneRequested, this, [this](const QString& file) {
+        if (ctx_.scene() == nullptr) return;
+        std::string relKey = project_.relativePath(std::filesystem::absolute(app::toPath(file)));
+        std::ranges::replace(relKey, '\\', '/');
+        if (relKey.empty() || relKey.starts_with("..")) return;
+        // Reuse existing UiScreen pointing to this file, otherwise create a new UI Screen entity.
+        for (auto [e, ui] : ctx_.scene()->registry().view<UiScreenComponent>().each()) {
+            if (ui.document == relKey) {
+                if (!ui.showOnStart) {
+                    ctx_.edit(tr("Show UI Screen"), [&](Scene& s) {
+                        if (auto* comp = s.registry().try_get<UiScreenComponent>(e)) comp->showOnStart = true;
+                    });
+                }
+                ctx_.select(ctx_.scene()->uuidOf(e));
+                statusBar()->showMessage(tr("UI Screen '%1' is already active in the scene").arg(QFileInfo(file).fileName()), 3500);
+                return;
+            }
+        }
+        Uuid createdId;
+        const std::string name = app::toPath(file).stem().string();
+        ctx_.edit(tr("Add UI Screen %1").arg(QString::fromStdString(name)), [&](Scene& s) {
+            const entt::entity e = s.createEntity(name.empty() ? "UI Screen" : name);
+            auto& ui = s.registry().emplace<UiScreenComponent>(e);
+            ui.document = relKey;
+            ui.showOnStart = true;
+            createdId = s.uuidOf(e);
+        });
+        if (createdId.isValid()) ctx_.select(createdId);
+        statusBar()->showMessage(tr("Added UI Screen '%1' to scene (visible in Play mode)").arg(QFileInfo(file).fileName()), 4000);
     });
     connect(uiEditor_, &UiEditorPanel::localCursorMoved, this, [this](const QString& relPath, int x, int y) {
         if (!collabClient_) return;
@@ -943,6 +981,42 @@ void EditorWindow::buildDocks() {
     consoleDock_ = console;
     code_ = new CodeEditorPanel;
     code_->setProjectRoot(app::toQString(project_.rootDir()));
+    code_->setDynamicProviders(
+        [this]() -> QStringList {
+            QStringList out;
+            if (const Scene* s = ctx_.scene()) {
+                for (const std::string& t : s->tags()) out << QString::fromStdString(t);
+            }
+            return out;
+        },
+        [this]() -> QStringList {
+            QStringList out;
+            QSet<QString> seen;
+            auto collect = [&](auto&& self, const UiWidget& w) -> void {
+                if (!w.name.empty()) {
+                    const QString q = QString::fromStdString(w.name);
+                    if (!seen.contains(q)) {
+                        seen.insert(q);
+                        out << q;
+                    }
+                }
+                for (const UiWidget& c : w.children) self(self, c);
+            };
+            if (uiEditor_ != nullptr) {
+                collect(collect, uiEditor_->document().root);
+            }
+            std::error_code ec;
+            const std::filesystem::path contentDir = project_.rootDir() / "Content";
+            if (std::filesystem::exists(contentDir, ec)) {
+                for (const auto& entry : std::filesystem::recursive_directory_iterator(contentDir, ec)) {
+                    if (!entry.is_regular_file() || entry.path().extension() != ".lui") continue;
+                    if (auto doc = loadUiDocument(entry.path())) {
+                        collect(collect, doc->root);
+                    }
+                }
+            }
+            return out;
+        });
     codeDock_ = makeDock(this, overlay, tr("Code"), QStringLiteral("dock.code"), QStringLiteral("code"), code_);
     connect(code_, &CodeEditorPanel::placementToggled, this, [this] { setCodeInMainArea(!codeInMainArea()); });
     connect(code_, &CodeEditorPanel::fileSaved, this, [this](const QString& file) {
@@ -2590,7 +2664,37 @@ void EditorWindow::play() {
             log::warn("Editor", "{} - playing without sound", audio.error().message);
         }
     }
+    if (uiEditor_ != nullptr && !uiEditor_->file().isEmpty() && uiEditor_->isDirty()) {
+        uiEditor_->save();
+    }
     simulation_->setScripts(&viewport_->input());  // Lua and visual scripts
+    // Initialize HUD screen size immediately so frame 1 renders UI at full viewport resolution.
+    if (viewport_ != nullptr) {
+        const qreal dpr = viewport_->devicePixelRatio();
+        simulation_->hud().screenSize = glm::vec2(std::max(1.0, viewport_->width() * dpr),
+                                                  std::max(1.0, viewport_->height() * dpr));
+        simulation_->hud().pixelRatio = static_cast<float>(dpr);
+    }
+    // If the user designed UI in the UI Editor but has not placed a UiScreenComponent in the scene yet,
+    // display the active UI Editor document automatically during Play mode so UI is immediately visible.
+    bool hasSceneUi = false;
+    for (auto [e, ui] : playScene_->registry().view<UiScreenComponent>().each()) {
+        if (ui.showOnStart && !ui.document.empty()) {
+            hasSceneUi = true;
+            break;
+        }
+    }
+    if (!hasSceneUi && uiEditor_ != nullptr) {
+        const UiDocument& editorDoc = uiEditor_->document();
+        if (!editorDoc.root.children.empty() || editorDoc.root.color.a > 0.0f) {
+            std::string key = "__editor_ui__";
+            if (!uiEditor_->file().isEmpty()) {
+                key = project_.relativePath(std::filesystem::absolute(app::toPath(uiEditor_->file())));
+                std::ranges::replace(key, '\\', '/');
+            }
+            simulation_->openUiDocument(key, editorDoc);
+        }
+    }
     client_->hud = &simulation_->hud();
     client_->debug = &simulation_->debugDraw();
     paused_ = false;

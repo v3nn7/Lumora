@@ -10,6 +10,16 @@ isolation, overhauled 2D/3D collider detection and live physics sync, LZ4-compre
 `Game.lpak` archives, AgX/Neutral tonemapping, improved SSR & shadows, and major editor workflow
 upgrades:
 
+- **Live UI in Play Mode, Unity-Style Entity Tags & Enhanced LuaLum Autocomplete**:
+  - Fixed Play Mode HUD sizing on frame 1, added live `UiScreenComponent` syncing and automatic
+    preview of the active UI Editor document during Play Mode, plus an **Add to Scene** button in
+    the UI Editor and `UI Screen` creation in 3D mode.
+  - Added Unity-style **Entity Tags** (`TagComponent`, scene tag registry with built-in & custom
+    tags, Inspector tag dropdown with `+ Add Tag…`, scene serialization, and LuaLum API
+    `self:tag`, `self:setTag`, `self:compareTag`, `self:findWithTag`, `self:findAllWithTag`).
+  - Upgraded LuaLum Code Editor IntelliSense with live parameter signature calltips, faster 2-char
+    auto-trigger, `LuaLum.*` framework completions, and string-literal autocomplete for Scene Tags,
+    UI Editor widget names, and Audio Mixer buses.
 - **2D & 3D Collider Detection Overhaul + Explicit 3D Box/Sphere/Capsule Colliders**:
   - Fixed Kinematic-vs-Static solid contact detection (`mCollideKinematicVsNonDynamic`), auto-promoted
     script-moved Static colliders (`self:setPosition`) to Kinematic so they reliably detect static

@@ -670,7 +670,7 @@ Result<SectorPackage> loadSectorPackage(const std::filesystem::path& file) {
 WorldStreamer::WorldStreamer(std::filesystem::path sectorRoot, StreamingConfig config)
     : sectorRoot_(std::move(sectorRoot)),
       config_(config),
-      ioThread_([this](std::stop_token st) { workerLoop(std::move(st)); }) {}
+      ioThread_([this] { workerLoop(); }) {}
 
 WorldStreamer::~WorldStreamer() { shutdown(); }
 
@@ -678,7 +678,9 @@ void WorldStreamer::shutdown() {
     if (stopped_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    ioThread_.request_stop();
+    {
+        std::scoped_lock lock(queueMutex_);
+    }
     queueCv_.notify_all();
     if (ioThread_.joinable()) {
         ioThread_.join();
@@ -1079,13 +1081,13 @@ void WorldStreamer::setConfig(const StreamingConfig& config) {
     config_ = config;
 }
 
-void WorldStreamer::workerLoop(std::stop_token stopToken) {
-    while (!stopToken.stop_requested()) {
+void WorldStreamer::workerLoop() {
+    while (!stopped_.load(std::memory_order_acquire)) {
         LoadRequest req;
         {
             std::unique_lock lock(queueMutex_);
-            queueCv_.wait(lock, stopToken, [&]() { return !loadQueue_.empty(); });
-            if (stopToken.stop_requested()) {
+            queueCv_.wait(lock, [&]() { return stopped_.load(std::memory_order_acquire) || !loadQueue_.empty(); });
+            if (stopped_.load(std::memory_order_acquire)) {
                 return;
             }
             if (loadQueue_.empty()) {
@@ -1109,7 +1111,7 @@ void WorldStreamer::workerLoop(std::stop_token stopToken) {
             loadResult = loadSectorPackage(filePath);
         }
 
-        if (stopToken.stop_requested()) {
+        if (stopped_.load(std::memory_order_acquire)) {
             return;
         }
 

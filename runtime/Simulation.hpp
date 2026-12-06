@@ -5,6 +5,7 @@
 
 #include "core/Error.hpp"
 #include "runtime/RvoCrowd.hpp"
+#include "runtime/UiDocument.hpp"
 #include "scene/DebugDraw.hpp"
 #include "scene/Hud.hpp"
 #include "scene/MultiScene.hpp"
@@ -121,12 +122,15 @@ public:
     [[nodiscard]] ScriptTelemetry scriptTelemetry() const noexcept;
     /// Immediately reloads an open .lui UI document (e.g. after saving in the UI Editor).
     bool reloadUi(const std::filesystem::path& file);
+    /// Opens or updates an in-memory UI document (e.g. active UI Editor document during Play).
+    bool openUiDocument(const std::string& key, UiDocument document);
     /// Immediately hot-reloads a saved Luau (.luau/.lua) script in the running simulation.
     bool reloadScript(const std::filesystem::path& file);
     /// Executes a Luau snippet inside the active simulation's Luau state (for live console/MCP).
     bool runLua(const std::string& code, std::string& error);
 
 private:
+    void ensureScripts();
     void runOscillators(float dt);
     std::unordered_map<entt::entity, glm::vec3> oscillatorOrigins_;
     Scene& scene_;
@@ -150,6 +154,8 @@ private:
     HudCanvas hud_;
     DebugDraw debug_;
     std::unique_ptr<net::NetSession> net_;    // before the behaviours: it calls them, never the other way at teardown
+    const InputState* scriptInput_ = nullptr;
+    bool scriptsEnabled_ = false;
     std::unique_ptr<ScriptRunner> scripts_;  // last: behaviours may still reference physics and audio
 };
 

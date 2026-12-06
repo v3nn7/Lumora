@@ -746,6 +746,32 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     EXPECT_TRUE(offered().contains(QStringLiteral("myVariable")));
     QCoreApplication::sendEvent(edit, &ctrlSpace);
     EXPECT_TRUE(completer->popup()->isVisible());
+
+    // Dynamic Tags, UI widgets, AudioBus, and LuaLum.* framework completions
+    panel.setDynamicProviders(
+        [] { return QStringList{QStringLiteral("Player"), QStringLiteral("BossEnemy")}; },
+        [] { return QStringList{QStringLiteral("StartButton"), QStringLiteral("ScoreLabel")}; });
+
+    type(QStringLiteral("\nself:findWithTag(\""));
+    ASSERT_TRUE(completer->popup()->isVisible());
+    EXPECT_TRUE(offered().contains(QStringLiteral("Player")));
+    EXPECT_TRUE(offered().contains(QStringLiteral("BossEnemy")));
+
+    type(QStringLiteral("Player\")\nself:uiClicked(\""));
+    ASSERT_TRUE(completer->popup()->isVisible());
+    EXPECT_TRUE(offered().contains(QStringLiteral("StartButton")));
+    EXPECT_TRUE(offered().contains(QStringLiteral("ScoreLabel")));
+
+    type(QStringLiteral("StartButton\")\nself:setBusVolume(\"M"));
+    ASSERT_TRUE(completer->popup()->isVisible());
+    EXPECT_TRUE(offered().contains(QStringLiteral("Master")));
+    EXPECT_TRUE(offered().contains(QStringLiteral("Music")));
+
+    type(QStringLiteral("aster\", 1)\nLuaLum."));
+    ASSERT_TRUE(completer->popup()->isVisible());
+    EXPECT_TRUE(offered().contains(QStringLiteral("Signal")));
+    EXPECT_TRUE(offered().contains(QStringLiteral("Tween")));
+    EXPECT_TRUE(offered().contains(QStringLiteral("extend")));
 }
 
 #include "assets/Material.hpp"

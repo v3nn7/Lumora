@@ -32,6 +32,17 @@ bool UiScreens::open(const std::filesystem::path& projectRoot, const std::string
     return true;
 }
 
+bool UiScreens::openDocument(const std::string& key, UiDocument document) {
+    const std::string id = key.empty() ? std::string("__editor_ui__") : key;
+    if (const auto it = std::ranges::find(open_, id, &Open::key); it != open_.end()) {
+        it->document = std::move(document);
+        std::rotate(it, it + 1, open_.end());
+        return true;
+    }
+    open_.push_back({id, {}, {}, std::move(document), {}});
+    return true;
+}
+
 int UiScreens::reloadModified() {
     int reloaded = 0;
     for (Open& o : open_) {

@@ -56,6 +56,8 @@ public:
     void deleteSelected();
     void duplicateSelected();
     void renameEntity(Uuid id, const QString& name);
+    void setEntityTag(Uuid id, const QString& tag);
+    void addSceneTag(const QString& tag);
     /// Moves `child` under `parent` (null = root) at sibling position `index`.
     bool reparent(Uuid child, Uuid parent, int index);
     void addComponent(Uuid id, const ComponentDesc& component);

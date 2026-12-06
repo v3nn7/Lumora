@@ -953,6 +953,37 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
             default: return 0;
         }
     };
+    api_.getTag = [](void* raw, script::Entity entity) -> const char* {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        const entt::entity e = toEntity(entity);
+        if (c == nullptr || c->scene == nullptr || entity == script::kNoEntity || !c->scene->registry().valid(e)) {
+            return nullptr;
+        }
+        c->nameScratch = c->scene->tagOf(e);
+        return c->nameScratch.c_str();
+    };
+    api_.setTag = [](void* raw, script::Entity entity, const char* tag) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        const entt::entity e = toEntity(entity);
+        if (c == nullptr || c->scene == nullptr || entity == script::kNoEntity || !c->scene->registry().valid(e)) {
+            return 0;
+        }
+        c->scene->setTag(e, tag != nullptr ? std::string(tag) : std::string("Untagged"));
+        return 1;
+    };
+    api_.findByTag = [](void* raw, const char* tag, script::Entity* out, int capacity) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || tag == nullptr) return 0;
+        const std::vector<entt::entity> found = c->scene->findAllByTag(tag);
+        const int total = static_cast<int>(found.size());
+        if (out != nullptr && capacity > 0) {
+            const int n = std::min(total, capacity);
+            for (int i = 0; i < n; ++i) {
+                out[i] = static_cast<script::Entity>(entt::to_integral(found[static_cast<std::size_t>(i)]));
+            }
+        }
+        return total;
+    };
 }
 
 
@@ -1276,6 +1307,32 @@ bool ScriptRunner::reloadScript(const std::filesystem::path& file) {
     return true;
 }
 
+void ScriptRunner::syncSceneUiScreens() {
+    auto& reg = scene_.registry();
+    // Close screens whose entity was removed, lost UiScreenComponent, changed document, or disabled showOnStart.
+    for (auto it = sceneUiScreens_.begin(); it != sceneUiScreens_.end();) {
+        const entt::entity e = toEntity(it->first);
+        const auto* ui = reg.valid(e) ? reg.try_get<UiScreenComponent>(e) : nullptr;
+        if (ui == nullptr || !ui->showOnStart || ui->document != it->second) {
+            const std::string oldDoc = it->second;
+            it = sceneUiScreens_.erase(it);
+            const bool stillUsed = std::ranges::any_of(sceneUiScreens_, [&](const auto& p) { return p.second == oldDoc; });
+            if (!stillUsed && !oldDoc.empty()) context_.screens.close(oldDoc);
+        } else {
+            ++it;
+        }
+    }
+    // Open any newly added or re-enabled UiScreenComponent documents.
+    for (auto [e, ui] : reg.view<UiScreenComponent>().each()) {
+        if (!ui.showOnStart || ui.document.empty()) continue;
+        const auto id = static_cast<std::uint64_t>(entt::to_integral(e));
+        if (sceneUiScreens_.contains(id)) continue;
+        if (context_.screens.open(context_.projectRoot, ui.document)) {
+            sceneUiScreens_.emplace(id, ui.document);
+        }
+    }
+}
+
 void ScriptRunner::update(float dt, double simulatedSeconds) {
     context_.time = simulatedSeconds;
     context_.actions.beginStep(context_.input);
@@ -1283,13 +1340,7 @@ void ScriptRunner::update(float dt, double simulatedSeconds) {
     context_.ui.beginStep(context_.input, context_.hud,
                           {actions.pressed("Up"), actions.pressed("Down"), actions.pressed("Left"),
                            actions.pressed("Right"), actions.pressed("Submit")});
-    if (!created_) {
-        for (auto [e, ui] : scene_.registry().view<UiScreenComponent>().each()) {
-            if (ui.showOnStart && !ui.document.empty()) {
-                context_.screens.open(context_.projectRoot, ui.document);
-            }
-        }
-    }
+    syncSceneUiScreens();
     // Open UI documents first: behaviours see their clicks in this step.
     if (context_.hud != nullptr) context_.screens.draw(context_.ui, *context_.hud, context_.input, context_.localization);
     if (!created_) {
@@ -1346,6 +1397,8 @@ void ScriptRunner::restart() {
     if (lua_) lua_->collectGarbage();
     context_.pendingDestroy.clear();
     context_.pendingScene.clear();
+    context_.screens.close({});
+    sceneUiScreens_.clear();
     created_ = false;
 }
 

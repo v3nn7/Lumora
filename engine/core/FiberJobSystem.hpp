@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/LockFreeQueue.hpp"
+#include "core/MoveOnlyTask.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -23,7 +24,7 @@ struct Fiber;
 struct Worker;
 
 struct JobItem {
-    std::move_only_function<void()> task;
+    MoveOnlyTask task;
     JobCounter* counter{nullptr};
 };
 
@@ -90,10 +91,10 @@ public:
     void shutdown();
 
     /// Enqueues a job into the lock-free MPMC queue, optionally tracking completion via `counter`.
-    void submit(std::move_only_function<void()> job, JobCounter* counter = nullptr);
+    void submit(MoveOnlyTask job, JobCounter* counter = nullptr);
 
     /// Non-blocking submit into the lock-free MPMC queue. Returns false if shutting down or full.
-    [[nodiscard]] bool trySubmit(std::move_only_function<void()> job, JobCounter* counter = nullptr);
+    [[nodiscard]] bool trySubmit(MoveOnlyTask job, JobCounter* counter = nullptr);
 
     /// Suspends the current fiber (or blocks an external thread) until `counter.value() <= targetValue`.
     void waitForCounter(JobCounter& counter, std::uint32_t targetValue = 0);

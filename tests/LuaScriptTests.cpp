@@ -771,3 +771,38 @@ return J
     w.sim->step();
     EXPECT_FALSE(w.scene.registry().all_of<JointComponent>(door)) << "breakJoint() detached the joint";
 }
+
+TEST(LuaScript, UnityStyleTagsQueryCompareAndMutateFromLuaLum) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/TagProbe.lualum", R"(
+local T = LuaLum.extend()
+function T:start()
+    assert(self:tag() == "Player")
+    assert(self:compareTag("Player"))
+    local boss = self:findWithTag("Boss")
+    assert(boss ~= nil)
+    assert(self:compareTag(boss, "Boss"))
+    assert(self:compareTag("Boss", boss))
+    local enemies = self:findAllWithTag("Enemy")
+    assert(#enemies == 2)
+    self:setTag(boss, "Defeated")
+    assert(self:tag(boss) == "Defeated")
+    self:setPosition(vec3(#enemies, 7, 0))
+end
+return T
+)");
+    const entt::entity player = w.add("Hero", "Scripts/TagProbe.lualum");
+    w.scene.setTag(player, "Player");
+    const entt::entity boss = w.scene.createEntity("Dragon");
+    w.scene.setTag(boss, "Boss");
+    const entt::entity e1 = w.scene.createEntity("Slime1");
+    const entt::entity e2 = w.scene.createEntity("Slime2");
+    w.scene.setTag(e1, "Enemy");
+    w.scene.setTag(e2, "Enemy");
+
+    w.start();
+    w.sim->step();
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(player).position.x, 2.0f);
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(player).position.y, 7.0f);
+    EXPECT_EQ(w.scene.tagOf(boss), "Defeated");
+}

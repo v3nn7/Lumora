@@ -19,6 +19,7 @@
 #include "project/ProjectTemplates.hpp"
 #include "renderer/RenderContext.hpp"
 #include "renderer/Renderer.hpp"
+#include "renderer/RenderThread.hpp"
 #include "scene/Scene.hpp"
 
 #include <QButtonGroup>
@@ -37,6 +38,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPointer>
 #include <QPushButton>
 #include <QScroller>
 #include <QSettings>
@@ -173,31 +175,50 @@ void HubWindow::checkForHubUpdate() {
 }
 
 void HubWindow::renderHero() {
-    render::Renderer* renderer = app_.renderer();
-    if (renderer == nullptr) return;  // painted gradient stays; reason is in the log
-    auto scene = createTemplateScene(ProjectTemplate::MaterialShowcase);
-    scene->updateWorldTransforms();
-    FlyCameraController camera;
-    camera.fovDeg = 32.0f;
-    camera.setPosition({4.6f, 1.5f, 5.4f});
-    camera.lookAt({0.9f, 1.05f, 0.0f});
-    const qreal dpr = devicePixelRatioF();
-    const QSize size = hero_->size() * dpr;
-    const std::uint32_t w = static_cast<std::uint32_t>(std::max(size.width(), 400));
-    const std::uint32_t h = static_cast<std::uint32_t>(std::max(size.height(), 120));
-    render::RenderSettings settings;
-    settings.shadowDistance = 20.0f;
-    try {
-        auto image = renderer->capture(*scene, camera.view(static_cast<float>(w) / static_cast<float>(h)), {w, h}, settings);
-        if (!image) return;
-        QImage qimg = QImage(image->rgba.data(), static_cast<int>(image->width), static_cast<int>(image->height),
-                             QImage::Format_RGBA8888)
-                          .copy();
-        qimg.setDevicePixelRatio(dpr);
-        hero_->setBackground(std::move(qimg));
-    } catch (const std::exception& e) {
-        log::warn("Hub", "hero render failed: {}", e.what());
-    }
+    // Warm up Vulkan and capture the hero banner off the UI thread so cold NVIDIA shader
+    // compilation never freezes the Hub window with "Not Responding" right after launch.
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) return;
+    QPointer<HubWindow> self(this);
+    app_.initRendererAsync(this, [this, self](bool ok) {
+        if (!self || !ok) return;
+        render::Renderer* renderer = app_.renderer();
+        if (renderer == nullptr) return;
+        const qreal dpr = devicePixelRatioF();
+        const QSize size = hero_->size() * dpr;
+        const std::uint32_t w = static_cast<std::uint32_t>(std::max(size.width(), 400));
+        const std::uint32_t h = static_cast<std::uint32_t>(std::max(size.height(), 120));
+        auto captureJob = [renderer, w, h, dpr, self]() {
+            auto scene = createTemplateScene(ProjectTemplate::MaterialShowcase);
+            scene->updateWorldTransforms();
+            FlyCameraController camera;
+            camera.fovDeg = 32.0f;
+            camera.setPosition({4.6f, 1.5f, 5.4f});
+            camera.lookAt({0.9f, 1.05f, 0.0f});
+            render::RenderSettings settings;
+            settings.shadowDistance = 20.0f;
+            try {
+                auto image = renderer->capture(*scene, camera.view(static_cast<float>(w) / static_cast<float>(h)), {w, h}, settings);
+                if (!image) return;
+                QImage qimg = QImage(image->rgba.data(), static_cast<int>(image->width), static_cast<int>(image->height),
+                                     QImage::Format_RGBA8888)
+                                  .copy();
+                qimg.setDevicePixelRatio(dpr);
+                QMetaObject::invokeMethod(
+                    QCoreApplication::instance(),
+                    [self, img = std::move(qimg)]() mutable {
+                        if (self) self->hero_->setBackground(std::move(img));
+                    },
+                    Qt::QueuedConnection);
+            } catch (const std::exception& e) {
+                log::warn("Hub", "hero render failed: {}", e.what());
+            }
+        };
+        if (render::RenderThread* thread = app_.renderThread()) {
+            thread->post(this, std::move(captureJob));
+        } else {
+            captureJob();
+        }
+    });
 }
 
 QWidget* HubWindow::buildSidebar() {

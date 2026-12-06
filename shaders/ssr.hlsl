@@ -209,8 +209,11 @@ float2 proxyAnalyticUv(float3 localP, float3 localN, int shape) {
 }
 
 /// 360-degree world-space analytic ray-traced reflection fallback against non-frustum-culled
-/// scene proxies. Ensures off-screen and behind-camera objects stay reflected when zooming in.
-bool traceWorldFallback(float3 origin, float3 R, float maxDist, uint proxyStart, uint proxyCount, out float3 hitRadiance) {
+/// scene proxies. Ensures off-screen and behind-camera objects stay reflected when zooming in,
+/// and arbitrates against false SSR floor/foreground hits via exact world hit distance `outT`.
+bool traceWorldFallback(float3 origin, float3 R, float maxDist, uint proxyStart, uint proxyCount,
+                        out float outT, out float3 hitRadiance) {
+    outT = maxDist;
     hitRadiance = 0.0;
     float bestT = maxDist;
     uint bestIdx = 0xFFFFFFFFu;
@@ -306,6 +309,7 @@ bool traceWorldFallback(float3 origin, float3 R, float maxDist, uint proxyStart,
                          saturate(1.0 - length(hitPos.xz) / max(gFrame.gridParams.z, 1.0));
         lit = lerp(lit, lit * 0.62, lineMask * 0.45);
     }
+    outT = bestT;
     hitRadiance = min(applyFog(lit, hitPos), 256.0);
     return true;
 }
@@ -354,7 +358,7 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         return;
     }
     float startOffset = 0.5;
-    if (jitter && roughness > 0.04) {
+    if (jitter && roughness > 0.08) {
         float2 xi = float2(interleavedGradientNoise(float2(p) + frame * 5.588238),
                            interleavedGradientNoise(float2(p.yx) + frame * 7.137921 + 13.0));
         // Trim the high-variance GGX tail so stochastic rays stay coherent (eliminates salt-and-pepper grain).
@@ -373,6 +377,8 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         }
         startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
     } else if (jitter) {
+        // Keep mirror-smooth surfaces (roughness <= 0.08) deterministic and noise-free; small march
+        // jitter still hides step banding without blurring the reflected image.
         startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
     }
 
@@ -412,6 +418,7 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     const float2 p1Px = (s1 * 0.5 + 0.5) * gFrame.viewportSize.xy;
     const float rayPixels = length(p1Px - p0Px);
     float4 result = 0.0;
+    float ssrHitDist = gPush.param1;
     if (rayPixels >= 1.5 && dot(R, V) < 0.995) {
         // Leave the originating pixel before testing depth so close-up surfaces never self-intersect.
         const float minT = min(1.5 / rayPixels, 0.25);
@@ -481,6 +488,8 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
             bool validDepth = hitRawDepth > 0.0 && notForegroundOccluder && abs(hitRayDepth - hitSceneDepth) < finalThickness;
             bool frontFacing = hitNormalLen2 >= 0.25 && dot(hitNormal * rsqrt(hitNormalLen2), R) < 0.10;
             if (awayFromOrigin && validDepth && frontFacing) {
+                float4 hitWorldH = mul(gFrame.inverseViewProjection, float4(hitUv * 2.0 - 1.0, hitRawDepth, 1.0));
+                ssrHitDist = distance(origin, hitWorldH.xyz / hitWorldH.w);
                 float3 reflected = colorTex.SampleLevel(gSamplers[0], hitUv, 0.0).rgb;
                 float2 edge = smoothstep(0.0, 0.025, min(hitUv, 1.0 - hitUv));
                 float cameraFade = 1.0 - smoothstep(0.90, 0.995, dot(R, V));
@@ -491,12 +500,22 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
             }
         }
     }
-    // Hybrid 360-degree fallback: whenever screen-space tracing misses, fades at the viewport edge,
-    // or looks back behind the camera, trace world-space scene proxies so reflections never disappear.
-    if (result.a < 0.999 && proxyCount > 0u) {
+    // Hybrid 360-degree world-space arbitration & fallback:
+    //  1. When SSR missed or faded near edges/camera, fill seamlessly with the analytic world hit.
+    //  2. When SSR stepped past a closer object onto the floor behind it (worldT < ssrHitDist) or
+    //     snapped onto a closer foreground silhouette (ssrHitDist < worldT), prefer the exact world hit
+    //     so false screen-space wedges never punch holes through reflected objects.
+    if (proxyCount > 0u) {
+        float worldT = gPush.param1;
         float3 fallbackColor = 0.0;
-        if (traceWorldFallback(origin, R, gPush.param1, proxyStart, proxyCount, fallbackColor)) {
-            result = float4(lerp(fallbackColor, result.rgb, result.a), 1.0);
+        if (traceWorldFallback(origin, R, gPush.param1, proxyStart, proxyCount, worldT, fallbackColor)) {
+            const float depthTol = 0.10 + 0.03 * worldT;
+            const bool ssrDepthMatches = result.a > 0.0 && abs(ssrHitDist - worldT) <= depthTol;
+            if (ssrDepthMatches) {
+                result = float4(lerp(fallbackColor, result.rgb, result.a), 1.0);
+            } else {
+                result = float4(fallbackColor, 1.0);
+            }
         }
     }
     gOut[p] = result;
@@ -535,10 +554,10 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     const float3 environment = environmentSpecular(position, N, V, roughness) * gFrame.skyZenith.w;
 
     // 17-tap Gaussian-weighted bilateral resolve (centre + 2 rotated rings) with lossless 1-tap
-    // fast path for mirror-smooth surfaces (roughness < 0.025).
+    // fast path for crisp mirror/glossy surfaces (roughness <= 0.08) so reflections stay razor-sharp.
     // Misses are blended with `environment` BEFORE averaging so isolated hits never
     // explode into bright salt-and-pepper pixel sparkles on glossy/dirty surfaces.
-    const float radius = lerp(1.25, 7.5, saturate(roughness / 0.5));
+    const float radius = lerp(0.8, 6.5, saturate((roughness - 0.08) / 0.42));
     const float angle = (gPush.flags & 1u) != 0u ? interleavedGradientNoise(float2(p) + gPush.param3 * 2.3) * 2.0 * PI : 0.0;
     uint2 raysSize;
     rays.GetDimensions(raysSize.x, raysSize.y);
@@ -546,7 +565,7 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     float totalWeight = 0.0;
     float confidence = 0.0;
     float hitTotal = 0.0;
-    const int taps = roughness < 0.025 ? 1 : 17;
+    const int taps = roughness <= 0.08 ? 1 : 17;
     [loop] for (int i = 0; i < taps; ++i) {
         int2 q = p;
         float spatialW = 1.0;

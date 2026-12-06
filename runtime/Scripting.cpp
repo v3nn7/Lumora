@@ -1073,7 +1073,7 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
         } else if (lower == "cylinder") {
             reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cylinder;
         } else if (lower == "capsule") {
-            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Capsule;
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cylinder;
             reg.emplace<ColliderComponent>(e).shape = ColliderShape::Capsule;
         } else if (lower == "light" || lower == "pointlight" || lower == "directionallight" || lower == "spotlight") {
             auto& l = reg.emplace<LightComponent>(e);

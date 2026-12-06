@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lumora Engine</title>
-  <meta name="description" content="Lumora is a free (GPL-3.0-or-later) C++23 3D engine on Vulkan 1.4 with an integrated editor, visual, Lua and C++ scripting, multiplayer, live collaboration and a Hub that installs editor versions.">
-  <meta name="theme-color" content="#0d0f14" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
+  <title>Lumora Engine — Free 3D &amp; 2D Engine on Vulkan 1.4</title>
+  <meta name="description" content="Lumora is a free (GPL-3.0-or-later) C++23 3D &amp; 2D engine on Vulkan 1.4 with an integrated editor, LuaLum (Lua 5.4.8) and visual scripting, encrypted Game.lpak exports, live collaboration, and desktop + Android APK builds.">
+  <meta name="theme-color" content="#080a10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f5f7fc" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://lumoraengine.xyz/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Lumora Engine">
-  <meta property="og:title" content="Lumora Engine: a free real-time 3D engine on Vulkan 1.4">
-  <meta property="og:description" content="C++23 engine with an integrated editor, physically based rendering, three kinds of hot-reloaded scripts, multiplayer and live collaboration.">
+  <meta property="og:title" content="Lumora Engine: free real-time 3D &amp; 2D engine on Vulkan 1.4">
+  <meta property="og:description" content="C++23 engine with an integrated editor, PCSS virtual shadows, SDF GI, LuaLum &amp; visual scripting, live collaboration, and Linux, Windows &amp; Android APK builds.">
   <meta property="og:url" content="https://lumoraengine.xyz/">
   <meta property="og:image" content="https://lumoraengine.xyz/assets/editor.webp">
   <meta name="twitter:card" content="summary_large_image">
@@ -27,9 +27,11 @@
       <a href="#features">Features</a>
       <a href="#gallery">Gallery</a>
       <a href="#download">Download</a>
+      <a href="#android">Android APK</a>
       <a href="docs.html">Guide</a>
       <a href="scripting.html">Scripting</a>
       <a href="https://github.com/v3nn7/Lumora">GitHub</a>
+      <a class="nav-cta" href="#download">Get Lumora</a>
     </nav>
   </div>
 </header>
@@ -37,149 +39,181 @@
 <main id="main">
   <div class="hero">
     <div class="wrap">
-      <span class="eyebrow">Free software · GPL-3.0-or-later</span>
-      <h1>A real-time 3D engine built on <span>Vulkan 1.4</span></h1>
-      <p class="lead">Lumora is a C++23 engine with an integrated editor: modern physically based
-        rendering, physics and animation, scripts in nodes, Lua or C++ that reload while the game
-        runs, multiplayer for your games and live collaborative editing for your team.</p>
+      <div class="eyebrow-row">
+        <span class="eyebrow">Free software · GPL-3.0-or-later</span>
+        <span class="eyebrow mobile-pill">Now with Android APK &amp; 2D Mode</span>
+      </div>
+      <h1>Build 3D &amp; 2D worlds on <span>Vulkan 1.4</span></h1>
+      <p class="lead">Lumora is a fast, open-source C++23 game engine with an integrated editor,
+        real-time SDF GI &amp; PCSS virtual shadows, state-preserving <strong>LuaLum</strong> &amp; visual
+        scripting, encrypted <code>Game.lpak</code> exports, live collaborative editing, and unified
+        Linux, Windows &amp; Android builds.</p>
       <div class="actions">
-        <a class="button primary" href="#download">Download the Hub</a>
-        <a class="button" href="docs.html">Read the guide</a>
+        <a class="button primary" href="#download">Download Lumora Hub</a>
+        <a class="button android" href="#android">Download Android .apk</a>
+        <a class="button" href="docs.html">Read the Guide</a>
       </div>
       <ul class="facts" aria-label="At a glance">
-        <li><strong>Vulkan 1.4</strong><span>Direct3D 12 back end in progress</span></li>
-        <li><strong>C++23</strong><span>one shared library per module</span></li>
-        <li><strong>173 tests</strong><span>GPU tests check real frames</span></li>
-        <li><strong>Linux &amp; Windows</strong><span>signed, delta-updated releases</span></li>
+        <li><strong>Vulkan 1.4 &amp; D3D12</strong><span>SDF GI, ReSTIR DI, PCSS VSM &amp; AgX</span></li>
+        <li><strong>LuaLum + Visual</strong><span>Vendored Lua 5.4.8 VM + live hot-reload</span></li>
+        <li><strong>600+ Tests</strong><span>Headless GPU tests check real frames</span></li>
+        <li><strong>Linux · Windows · Android</strong><span>Signed delta Hub updates + ARM64 APK</span></li>
       </ul>
-      <img class="shot" src="assets/editor.webp" width="1600" height="960" fetchpriority="high"
-           alt="The Lumora editor: scene hierarchy, a Vulkan viewport showing a grid of PBR spheres with shadows, and the inspector">
+      <div class="shot-frame">
+        <img class="shot" src="assets/editor.webp" width="1600" height="960" fetchpriority="high"
+             alt="The Lumora editor: scene hierarchy, a Vulkan viewport showing a grid of PBR spheres with shadows, and the inspector">
+      </div>
     </div>
   </div>
 
   <section id="features">
     <div class="wrap">
-      <h2>What is in it</h2>
-      <p class="sub">Everything here is implemented today. The
-        <a href="https://github.com/v3nn7/Lumora#what-works-today">README</a> keeps what works apart
-        from the <a href="https://github.com/v3nn7/Lumora/blob/main/docs/ROADMAP.md">roadmap</a>.</p>
+      <div class="section-head">
+        <span class="section-kicker">Engine Capabilities</span>
+        <h2>Everything built in — ready to ship</h2>
+        <p class="sub">Every feature listed here runs in the engine today. See the
+          <a href="https://github.com/v3nn7/Lumora#what-works-today">README</a> and
+          <a href="https://github.com/v3nn7/Lumora/blob/main/docs/ROADMAP.md">roadmap</a> for full details.</p>
+      </div>
 
-      <h3 class="group">Rendering</h3>
+      <h3 class="group">3D &amp; 2D Rendering</h3>
       <div class="grid">
-        <article class="card"><div class="icon" aria-hidden="true">✦</div><h3>Modern core</h3>
-          <p>A render graph that culls unused passes and shares transient textures, bindless
-            textures, GPU instancing and multithreaded recording. Forward+ with up to 4096 point
-            and spot lights. Block-compressed textures streamed by their size on screen.</p></article>
-        <article class="card"><div class="icon" aria-hidden="true">◐</div><h3>Light and shadow</h3>
-          <p>Virtual shadow maps for the sun, cached spot and point light shadows, image-based
-            lighting from HDR and OpenEXR skies, baked global illumination in light probe volumes,
-            reflection probes, GTAO and screen-space contact shadows.</p></article>
-        <article class="card"><div class="icon" aria-hidden="true">◇</div><h3>Image quality</h3>
-          <p>Temporal anti-aliasing with optional upscaling, screen-space reflections, volumetric
-            fog lit by every light, ray-marched clouds, physically based bloom, eye adaptation,
-            motion blur and ACES tonemapping.</p></article>
-        <article class="card"><div class="icon" aria-hidden="true">⬡</div><h3>Materials</h3>
-          <p>Everything a glTF material has, including clear coat, sheen and refractive
-            transmission, in shared material assets, plus node-based material graphs (noise,
-            layers, wind for foliage) that run on the GPU and update as you edit.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">✦</div><h3>Modern Vulkan 1.4 Core</h3>
+          <p>Render graph with pass culling and transient aliasing, bindless textures, GPU instancing,
+            multi-core world transforms, Forward+ up to 4096 lights, and block-compressed texture streaming.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">◐</div><h3>PCSS Shadows &amp; SDF GI</h3>
+          <p>2.4 mm Virtual Shadow Maps with 8-tap PCSS blocker search and 32-tap Vogel-disk PCF,
+            multi-core async SDF Global Illumination, ReSTIR DI, GTAO, contact shadows, and HDR IBL.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">◇</div><h3>AAA Shaders &amp; AgX</h3>
+          <p>AgX, Neutral &amp; ACES tonemapping, TAA with Auto 60 FPS DRS + AMD FidelityFX CAS,
+            screen-space reflections, projected PBR decals, volumetric clouds/fog, rain puddles, and lens optics.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">⬡</div><h3>Dedicated 2D Suite</h3>
+          <p>Isolated 2D workspace mode with 2D lights &amp; soft shadows, sprite normal maps,
+            Sprite Sheet Slicer, Rule Tile auto-tiling, Parallax 2D, Camera2D Follow, and 2D physics.</p></article>
       </div>
       <ul class="chips" aria-label="More rendering features">
-        <li>Levels of detail with cross-fade</li><li>See-through surfaces</li><li>Cut-out leaves and fences</li>
-        <li>Decals</li><li>GPU skinning</li><li>Morph targets</li><li>Particles</li>
-        <li>Height fog</li><li>Water with reflections</li><li>Terrain and foliage</li>
+        <li>Projected PBR Decals</li><li>Material Graphs (GPU)</li><li>Anisotropic GGX &amp; POM</li>
+        <li>Subsurface Scattering</li><li>Foliage Wind</li><li>Voronoi Water Caustics</li>
+        <li>Post-Process Volumes</li><li>Day/Night Progression</li><li>GPU Skinning &amp; Morphs</li>
+        <li>GPU Bitonic Particles</li>
       </ul>
 
-      <h3 class="group">Making games</h3>
+      <h3 class="group">Editor &amp; Scripting</h3>
       <div class="grid">
-        <article class="card"><div class="icon" aria-hidden="true">⬚</div><h3>Integrated editor</h3>
-          <p>Docking UI around the viewport: hierarchy, inspector, gizmos with snapping, undo/redo
-            for every edit, content browser, a UI editor for menus and HUDs, console, GPU profiler
-            and play mode.</p></article>
-        <article class="card"><div class="icon" aria-hidden="true">{ }</div><h3>Three ways to script</h3>
-          <p>Visual scripts with 100+ nodes, sandboxed Lua 5.4, or C++ for heavy lifting. Mix them
-            in one scene; all three reload on save, even while the game is playing.</p></article>
-        <article class="card"><div class="icon" aria-hidden="true">◉</div><h3>Physics and animation</h3>
-          <p>Jolt rigid bodies, triggers, raycasts and a character controller that climbs steps
-            and rides platforms. Skinned animation with state-machine controllers and crossfades.</p></article>
-        <article class="card"><div class="icon" aria-hidden="true">▲</div><h3>Worlds</h3>
-          <p>Terrain with grass and rock by slope, water, scattered foliage, decals, particle
-            effects, prefabs and 3D audio with mixer buses, all placed and previewed in the
-            editor.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">⬚</div><h3>Responsive Docking Editor</h3>
+          <p>Command Palette (<kbd>Ctrl+K</kbd>), 1-click Weather &amp; Atmosphere presets, Drop to Floor (<kbd>End</kbd>),
+            UI Editor (<code>.lui</code>), Graph Editor, live GPU &amp; LuaLum VM Profiler, and full Undo/Redo.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">{ }</div><h3>LuaLum &amp; Visual Scripts</h3>
+          <p>Vendored single-TU Lua 5.4.8 VM with Generational GC, built-in gameplay framework
+            (Signal, Tween, Task, Spring, Store, BehaviorTree), Inspector <code>--@param</code> sliders,
+            live REPL console, and state-preserving hot-reload.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">◉</div><h3>Jolt Physics &amp; Worlds</h3>
+          <p>Rigid bodies, character controllers, vehicles, ragdolls, runtime LuaLum joints (hinges,
+            ropes, motors), Verlet cloth, destructible fracture shards, Recast navigation, and 3D reverb zones.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">🔒</div><h3>Encrypted Game.lpak Export</h3>
+          <p>Export standalone Desktop, WebGPU, and Android Gradle builds with LZ4-compressed,
+            XChaCha20-Poly1305 encrypted <code>Game.lpak</code> archives and stripped LuaLum bytecode.</p></article>
       </div>
 
-      <h3 class="group">Together and shipped</h3>
+      <h3 class="group">Collaboration, Multiplayer &amp; Mobile</h3>
       <div class="grid">
-        <article class="card"><div class="icon" aria-hidden="true">⇄</div><h3>Live collaboration</h3>
-          <p>Edit one scene together on your LAN or through a playit.gg tunnel. Edits merge per
-            field, you see each other's cameras and selections, and missing models travel to
-            whoever lacks them.</p></article>
-        <article class="card"><div class="icon" aria-hidden="true">⌘</div><h3>Multiplayer games</h3>
-          <p>Players host or join over encrypted UDP. Entities with a Network Identity are shared
-            and smoothed, and RPCs and shared values work from C++, Lua and visual scripts.</p></article>
-        <article class="card"><div class="icon" aria-hidden="true">⇲</div><h3>Import and export</h3>
-          <p>glTF, FBX and OBJ models with skins, morph targets and animations; PNG, JPEG, WebP and
-            KTX2 textures. <em>Export Game</em> writes a standalone folder with cooked assets.</p></article>
-        <article class="card"><div class="icon" aria-hidden="true">⬇</div><h3>Hub and updates</h3>
-          <p>The Hub installs editor versions side by side and opens each project in its own.
-            Releases are signed, come on stable, beta and alpha channels, and updates download
-            only the modules that changed.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">⇄</div><h3>Live Collaboration</h3>
+          <p>Edit the same scene together on LAN or over a tunnel with per-field merging, live
+            collaborator cursors and cameras, and automatic asset transfer.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">⌘</div><h3>Encrypted Multiplayer</h3>
+          <p>Built-in encrypted UDP networking with Network Identity transform smoothing, client
+            prediction, RPCs, and shared state directly from LuaLum and visual scripts.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">📱</div><h3>Android Hub + Editor + Player</h3>
+          <p>Unified ARM64 Android APK with touch-friendly mobile UI, multi-touch LuaLum input API,
+            and Gradle project export straight from the editor.</p></article>
+        <article class="card"><div class="icon" aria-hidden="true">⬇</div><h3>Signed Delta Updates</h3>
+          <p>The Hub manages multiple editor versions side by side across <strong>stable</strong>,
+            <strong>beta</strong>, and <strong>alpha</strong> channels, downloading only changed modules.</p></article>
       </div>
     </div>
   </section>
 
-  <section id="gallery">
+  <section id="gallery" class="alt">
     <div class="wrap">
-      <h2>Rendered by Lumora</h2>
-      <p class="sub">Straight from the engine's headless renderer
-        (<code>lumora-editor --headless --render</code>), using the project templates.</p>
+      <div class="section-head">
+        <span class="section-kicker">Real Frames</span>
+        <h2>Rendered by Lumora</h2>
+        <p class="sub">Captured straight from the engine's headless renderer
+          (<code>lumora-editor --headless --render</code>) using the built-in templates.</p>
+      </div>
       <div class="gallery">
         <figure><a href="assets/render-materials.webp"><img src="assets/render-materials.webp" width="1600" height="900" loading="lazy"
                      alt="Two rows of spheres sweeping metallic and roughness values"></a>
           <figcaption>Material showcase: metallic and roughness sweeps</figcaption></figure>
         <figure><a href="assets/render-physics.webp"><img src="assets/render-physics.webp" width="1600" height="900" loading="lazy"
                      alt="The physics playground: a tower of crates, balls and a paddle casting shadows on a grid floor"></a>
-          <figcaption>Physics playground: soft sun shadows</figcaption></figure>
+          <figcaption>Physics playground: soft PCSS sun shadows</figcaption></figure>
         <figure><a href="assets/render-basic.webp"><img src="assets/render-basic.webp" width="1600" height="900" loading="lazy"
                      alt="A basic scene with a few primitive shapes under a sun"></a>
-          <figcaption>The basic template</figcaption></figure>
+          <figcaption>The basic scene template</figcaption></figure>
       </div>
     </div>
   </section>
 
   <section id="download">
     <div class="wrap">
-      <h2>Download</h2>
-      <p class="sub">Install the Hub; it downloads and updates editor versions for you. In its
-        <em>Editors</em> page you choose the channel: <strong>stable</strong>,
-        <strong>beta</strong> or <strong>alpha</strong> for the newest features.</p>
+      <div class="section-head">
+        <span class="section-kicker">Get Started</span>
+        <h2>Download Lumora</h2>
+        <p class="sub">Install the Hub on desktop to manage editor versions on <strong>stable</strong>,
+          <strong>beta</strong>, or <strong>alpha</strong> channels — or grab the unified Android APK below.</p>
+      </div>
+
       <div class="download">
         <div class="card">
-          <h3>Lumora Hub for Linux</h3>
-          <p class="note">x86-64, glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch).
-            Needs a GPU and driver with Vulkan 1.4.</p>
+          <div class="platform-head">
+            <h3>Lumora Hub for Linux</h3>
+            <span class="badge">x86-64</span>
+          </div>
+          <p class="note">glibc 2.39+ (Ubuntu 24.04, Debian 13, Fedora 40, Arch). Requires a Vulkan 1.4 capable GPU &amp; driver.</p>
           <a class="button primary" href="https://pub-dd139ac9b37f45229727e7708dd46000.r2.dev/hub/latest/lumora-hub-x86_64.AppImage">Download AppImage</a>
-          <p class="note">Make it executable (<code>chmod +x lumora-hub-x86_64.AppImage</code>) and run it.
+          <p class="note">Run <code>chmod +x lumora-hub-x86_64.AppImage</code> and launch.
             Prefer a folder? <a href="https://pub-dd139ac9b37f45229727e7708dd46000.r2.dev/hub/latest/lumora-hub-linux-x64.zip">Portable .zip</a>.</p>
         </div>
+
         <div class="card">
-          <h3>Lumora Hub for Windows</h3>
-          <p class="note">Windows 10 or 11, x86-64. Needs a GPU and driver with Vulkan 1.4.</p>
-          <a class="button primary" href="https://pub-dd139ac9b37f45229727e7708dd46000.r2.dev/hub/latest/lumora-hub-setup.exe">Download installer</a>
-          <p class="note">Installs for your user, no administrator rights needed. The installer is not
-            code-signed yet, so SmartScreen may ask you to confirm (<em>More info → Run anyway</em>).
+          <div class="platform-head">
+            <h3>Lumora Hub for Windows</h3>
+            <span class="badge">x86-64</span>
+          </div>
+          <p class="note">Windows 10 or 11. Requires a Vulkan 1.4 or Direct3D 12 capable GPU &amp; driver.</p>
+          <a class="button primary" href="https://pub-dd139ac9b37f45229727e7708dd46000.r2.dev/hub/latest/lumora-hub-setup.exe">Download Installer (.exe)</a>
+          <p class="note">Per-user install, no admin rights required (if SmartScreen prompts, click <em>More info → Run anyway</em>).
             <a href="https://pub-dd139ac9b37f45229727e7708dd46000.r2.dev/hub/latest/lumora-hub-windows-x64.zip">Portable .zip</a>.</p>
         </div>
+
         <div class="card">
-          <h3>Build from source</h3>
-          <p class="note">CMake 3.28+ and Ninja, GCC 14 or Clang 18 (MSVC on Windows), Qt 6.5+,
-            Vulkan SDK 1.4.</p>
+          <div class="platform-head">
+            <h3>Build from Source</h3>
+            <span class="badge">C++23</span>
+          </div>
+          <p class="note">CMake 3.28+, Ninja, GCC 14 / Clang 18 / MSVC, Qt 6.8+, Vulkan SDK 1.4.</p>
           <pre><code>cmake --preset release
 cmake --build --preset release</code></pre>
-          <a class="button" href="docs.html#build-from-source">Build instructions</a>
+          <a class="button" href="docs.html#build-from-source">Build Instructions</a>
         </div>
       </div>
+
+      <div id="android" class="android-banner">
+        <div>
+          <span class="badge android">Android · ARM64-v8a · Vulkan</span>
+          <h3>Lumora for Android (Hub + Editor + Player .apk)</h3>
+          <p>Run the unified Lumora Engine directly on Android 8.0+ (API 26+) phones and tablets with
+            Vulkan rendering, mobile-adapted UI, multi-touch LuaLum controls, and full 2D &amp; 3D project support.</p>
+        </div>
+        <div class="android-actions">
+          <a class="button android" href="https://pub-dd139ac9b37f45229727e7708dd46000.r2.dev/hub/latest/lumora-android-arm64.apk">Download Android .apk</a>
+          <span class="note">Or grab the latest CI artifact from <a href="https://github.com/v3nn7/Lumora/actions/workflows/ci.yml">GitHub Actions</a></span>
+        </div>
+      </div>
+
       <p class="note help">Something not working? <a href="https://github.com/v3nn7/Lumora/issues">Open an issue</a>
-        with your GPU, driver and the output of <code>lumora-editor --headless --info</code>.</p>
+        with your GPU, driver, and the output of <code>lumora-editor --headless --info</code>.</p>
     </div>
   </section>
 </main>
@@ -188,6 +222,7 @@ cmake --build --preset release</code></pre>
   <div class="wrap">
     <span>Lumora Engine · free software under the <a href="https://github.com/v3nn7/Lumora/blob/main/LICENSE">GNU GPL v3 or later</a></span>
     <span><a href="docs.html">Guide</a> · <a href="scripting.html">Scripting</a> ·
+      <a href="#android">Android APK</a> ·
       <a href="https://github.com/v3nn7/Lumora">Source</a> ·
       <a href="https://github.com/v3nn7/Lumora/blob/main/CONTRIBUTING.md">Contributing</a></span>
   </div>

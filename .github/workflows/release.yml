@@ -367,7 +367,7 @@ jobs:
           if [[ -z "$apk" ]]; then echo "::error::no .apk produced"; exit 1; fi
           bt=$(ls -d "$ANDROID_SDK_ROOT/build-tools/"* | sort -V | tail -n 1)
           out_apk="out/lumora-${VERSION}-android-arm64.apk"
-          if [[ "$apk" == *-unsigned.apk ]] && [[ -x "$bt/apksigner" ]]; then
+          if [[ -x "$bt/apksigner" ]] && ! "$bt/apksigner" verify "$apk" >/dev/null 2>&1; then
             keytool -genkeypair -v -keystore "$RUNNER_TEMP/lumora-release.jks" -storepass lumora123 \
               -keypass lumora123 -alias lumora -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Lumora Engine, O=Lumora, C=US"

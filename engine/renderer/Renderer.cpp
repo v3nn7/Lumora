@@ -49,8 +49,14 @@ bool PresentTarget::presentBlocks() const noexcept {
 
 PresentTarget::~PresentTarget() {
     // NVRHI's views of the swapchain images go before the swapchain does.
-    ctx_.gpu()->waitForIdle();
-    releaseImages();
+    // Guard against vk::DeviceLostError so cleanup after a driver reset never calls std::terminate().
+    try {
+        ctx_.gpu()->waitForIdle();
+        releaseImages();
+    } catch (const std::exception& e) {
+        log::error("Renderer", "swapchain teardown failed (device lost?): {}", e.what());
+        images_.clear();
+    }
 }
 
 void PresentTarget::releaseImages() {
@@ -134,7 +140,11 @@ Renderer::~Renderer() {
     framebuffers_.clear();
     transients_.reset();
     for (FrameResources& f : frames_) f.lists.clear();
-    ctx_.gpu()->runGarbageCollection();
+    try {
+        ctx_.gpu()->runGarbageCollection();
+    } catch (const std::exception& e) {
+        log::error("Renderer", "shutdown GC failed: {}", e.what());
+    }
 }
 
 FrameStats Renderer::stats() const {
@@ -238,6 +248,7 @@ FrameResult Renderer::renderD3D12(PresentTarget& target, const Scene& scene, con
     if (target.dirty_) {
         waitIdle();
         framebuffers_.clear();
+        if (transients_) transients_->clear();  // drop old-resolution HDR/depth/GBuffer targets immediately
         target.releaseImages();
         if (!swapchain.resize(target.desired_)) return FrameResult::Skipped;  // minimized
         target.dirty_ = false;
@@ -270,6 +281,7 @@ FrameResult Renderer::render(PresentTarget& target, const Scene& scene, const Ca
     if (target.dirty_ || !swapchain.valid()) {
         waitIdle();
         framebuffers_.clear();
+        if (transients_) transients_->clear();  // prevent multi-GB VRAM spikes during rapid window resizes
         target.releaseImages();
         if (!swapchain.recreate(target.desired_)) {
             return FrameResult::Skipped;  // zero-sized (minimized) or surface temporarily unavailable

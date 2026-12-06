@@ -152,6 +152,9 @@ VulkanViewport::VulkanViewport(AppContext& app, ViewportClient& client)
     connect(this, &QWindow::visibleChanged, this, [this](bool visible) {
         if (!visible) releaseTarget();
     });
+    resizeDebounce_.setSingleShot(true);
+    resizeDebounce_.setInterval(40);
+    connect(&resizeDebounce_, &QTimer::timeout, this, [this] { scheduleNextFrame(); });
     if (!canWarpCursor_) {
         pointerLock_ = WaylandPointerLock::create();
         if (pointerLock_) {
@@ -299,7 +302,12 @@ bool VulkanViewport::event(QEvent* e) {
             break;
         case QEvent::Resize:
             if (inputContainer_ != nullptr) inputContainer_->update();
-            scheduleNextFrame();
+            // Coalesce rapid drag-resizes so we don't recreate the Vulkan swapchain 30+ times/sec.
+            if (target_) {
+                resizeDebounce_.start();
+            } else {
+                scheduleNextFrame();
+            }
             break;
         case QEvent::UpdateRequest:
             scheduleNextFrame();
@@ -370,6 +378,7 @@ void VulkanViewport::exposeEvent(QExposeEvent*) {
 
 void VulkanViewport::renderFrame() {
     if (failed_ || !isExposed() || width() <= 0 || height() <= 0) return;  // exposeEvent restarts the loop
+    if (resizeDebounce_.isActive()) return;                                // wait for rapid resize drag to settle
     if (app_.renderThread() != nullptr && frameInFlight_) return;          // wait for previous snapshot to finish
     if (!ensureTarget()) {
         if (!failed_) scheduleNextFrame();

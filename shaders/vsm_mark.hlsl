@@ -41,8 +41,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     float pages = gFrame.vsmParams.w;
     float pageWorld = 2.0 * gFrame.vsmParams.y * exp2((float)level) / pages;
     float2 ls = mul(gFrame.vsmLightView, float4(position, 1.0)).xy;
-    // Filter (1.5 texels) plus normal offset (up to 3 texels) around the point.
-    float reach = pageWorld / gFrame.vsmDepth.z * 4.0;
+    // Filter (up to 8 texels) plus normal offset (up to 1.5 texels) around the point.
+    float reach = pageWorld / gFrame.vsmDepth.z * 10.0;
     mark(level, (ls + float2(-reach, -reach)) / pageWorld, pages);
     mark(level, (ls + float2(reach, -reach)) / pageWorld, pages);
     mark(level, (ls + float2(-reach, reach)) / pageWorld, pages);

@@ -133,3 +133,98 @@ jobs:
           LUMORA_BACKEND: d3d12
           LUMORA_WARP: "1"
         run: ctest --preset release --output-on-failure -R "RendererTest\."
+
+  android-apk:
+    name: Build Android APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Vulkan SDK cache
+        id: vulkan-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vulkan
+          key: vulkan-sdk-Linux-${{ env.VULKAN_SDK_VERSION }}
+
+      - name: Vulkan SDK (glslc)
+        env:
+          CACHED: ${{ steps.vulkan-cache.outputs.cache-hit }}
+        run: |
+          if [[ "$CACHED" != "true" ]]; then
+            curl -sSLf -o "$RUNNER_TEMP/vulkan.tar.xz" \
+              "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/linux/vulkansdk-linux-x86_64-$VULKAN_SDK_VERSION.tar.xz"
+            mkdir -p "$RUNNER_TEMP/vulkan" && tar -xJf "$RUNNER_TEMP/vulkan.tar.xz" -C "$RUNNER_TEMP/vulkan"
+          fi
+          sdk="$RUNNER_TEMP/vulkan/$VULKAN_SDK_VERSION/x86_64"
+          echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+
+      - name: Qt (Linux host tools)
+        id: qt-host
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          dir: ${{ runner.temp }}/qt-host
+          cache: true
+          cache-key-prefix: qt-host-android
+
+      - name: Qt (Android arm64-v8a)
+        id: qt-android
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: android
+          arch: android_arm64_v8a
+          dir: ${{ runner.temp }}/qt-android
+          cache: true
+          cache-key-prefix: qt-android-arm64
+
+      - name: Compiler cache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ci-android-arm64
+          max-size: 1G
+
+      - name: Configure Android arm64-v8a
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+        run: |
+          cmake --preset android-arm64-release \
+            -DCMAKE_PREFIX_PATH="${{ steps.qt-android.outputs.qt-path }}" \
+            -DQT_HOST_PATH="${{ steps.qt-host.outputs.qt-path }}" \
+            -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build Android APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+        run: |
+          cmake --build --preset android-arm64-release
+          mkdir -p out
+          apk=$(find build/android-arm64-release -name "*.apk" | head -n 1)
+          if [[ -z "$apk" ]]; then echo "::error::no .apk produced"; exit 1; fi
+          cp "$apk" out/lumora-android-arm64.apk
+          ls -lh out/lumora-android-arm64.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumora-android-arm64-apk
+          path: out/lumora-android-arm64.apk
+          if-no-files-found: error

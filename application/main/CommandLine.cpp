@@ -1,6 +1,11 @@
 #include "main/CommandLine.hpp"
 
 #include <charconv>
+#if defined(__ANDROID__)
+#include <locale>
+#include <sstream>
+#include <type_traits>
+#endif
 
 namespace lumora::app {
 
@@ -9,11 +14,24 @@ namespace {
 template <class T>
 Result<T> parseNumber(const std::string& flag, const std::string& text) {
     T value{};
-    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (ec != std::errc{} || ptr != text.data() + text.size()) {
-        return makeError("{} expects a number, got '{}'", flag, text);
+#if defined(__ANDROID__)
+    if constexpr (std::is_floating_point_v<T>) {
+        if (text.empty()) return makeError("{} expects a number, got '{}'", flag, text);
+        std::istringstream iss(text);
+        iss.imbue(std::locale::classic());
+        if (!(iss >> value) || !(iss >> std::ws).eof()) {
+            return makeError("{} expects a number, got '{}'", flag, text);
+        }
+        return value;
+    } else
+#endif
+    {
+        const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (ec != std::errc{} || ptr != text.data() + text.size()) {
+            return makeError("{} expects a number, got '{}'", flag, text);
+        }
+        return value;
     }
-    return value;
 }
 
 std::optional<LogLevel> parseLevel(const std::string& s) {

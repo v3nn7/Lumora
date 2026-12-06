@@ -160,6 +160,15 @@ pre code { background: none; border: none; padding: 0; }
 .hero h1 span { background: var(--gradient); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .hero p.lead { font-size: 1.16rem; color: var(--text-muted); max-width: 740px; margin: 0 auto 32px; }
 .hero .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+.os-hint {
+  margin: 14px auto 0; font-size: 0.88rem; color: var(--text-muted);
+  display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+}
+.os-hint[hidden] { display: none; }
+.os-hint .os-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--accent-3);
+  box-shadow: 0 0 10px rgba(62, 228, 197, 0.7);
+}
 
 .facts {
   list-style: none; padding: 0; margin: 44px auto 0; max-width: 980px;
@@ -250,6 +259,26 @@ h3.group:first-of-type { margin-top: 0; }
   background: var(--accent-soft); color: var(--accent);
 }
 .badge.android { background: rgba(39, 215, 148, 0.14); color: var(--accent-3); }
+.detected-pill {
+  display: inline-flex; align-items: center; gap: 6px; width: fit-content;
+  padding: 3px 10px; border-radius: 999px; font-size: 0.74rem; font-weight: 700;
+  letter-spacing: 0.04em; text-transform: uppercase;
+  background: rgba(122, 162, 255, 0.16); color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+}
+.detected-pill[hidden] { display: none; }
+.android-banner .detected-pill {
+  background: rgba(39, 215, 148, 0.18); color: var(--accent-3);
+  border-color: rgba(39, 215, 148, 0.42); margin-bottom: 10px;
+}
+.download .card.recommended {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), 0 16px 40px rgba(85, 128, 255, 0.14);
+}
+.android-banner.recommended {
+  border-color: rgba(39, 215, 148, 0.72);
+  box-shadow: 0 0 0 1px rgba(39, 215, 148, 0.30), 0 18px 44px rgba(39, 215, 148, 0.14);
+}
 .android-banner {
   margin-top: 22px;
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 24px;

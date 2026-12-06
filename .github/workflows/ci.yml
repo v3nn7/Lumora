@@ -200,20 +200,39 @@ jobs:
           echo "QT_HOST_PATH=$QT_HOST_PATH"
           cmake --preset android-arm64-release \
             -DCMAKE_MAKE_PROGRAM="$(which ninja)" \
+            -DLUMORA_GLSLC="$VULKAN_SDK/bin/glslc" \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
             -DQT_HOST_PATH="$QT_HOST_PATH" \
             -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
-      - name: Build Android APK
+      - name: Build & sign Android APK
         run: |
           export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}}"
           cmake --build --preset android-arm64-release
           mkdir -p out
-          apk=$(find build/android-arm64-release -name "*.apk" | head -n 1)
+          apk=$(find build/android-arm64-release -name "*.apk" ! -name "*-unsigned.apk" | head -n 1)
+          if [[ -z "$apk" ]]; then
+            apk=$(find build/android-arm64-release -name "*.apk" | head -n 1)
+          fi
           if [[ -z "$apk" ]]; then echo "::error::no .apk produced"; exit 1; fi
-          cp "$apk" out/lumora-android-arm64.apk
+          echo "Found APK: $apk"
+          bt=$(ls -d "$ANDROID_SDK_ROOT/build-tools/"* | sort -V | tail -n 1)
+          if [[ "$apk" == *-unsigned.apk ]] && [[ -x "$bt/apksigner" ]]; then
+            keytool -genkeypair -v -keystore "$RUNNER_TEMP/lumora-ci.jks" -storepass lumora123 \
+              -keypass lumora123 -alias lumora -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Lumora Engine, O=Lumora, C=US"
+            "$bt/zipalign" -f -p 4 "$apk" "$RUNNER_TEMP/aligned.apk"
+            "$bt/apksigner" sign --ks "$RUNNER_TEMP/lumora-ci.jks" --ks-key-alias lumora \
+              --ks-pass pass:lumora123 --key-pass pass:lumora123 \
+              --out out/lumora-android-arm64.apk "$RUNNER_TEMP/aligned.apk"
+          else
+            cp "$apk" out/lumora-android-arm64.apk
+          fi
+          if [[ -x "$bt/apksigner" ]]; then
+            "$bt/apksigner" verify --print-certs out/lumora-android-arm64.apk
+          fi
           ls -lh out/lumora-android-arm64.apk
 
       - name: Upload Android APK artifact

@@ -3,6 +3,7 @@
 # Slang can replace the compilers later without touching call sites.
 find_program(LUMORA_GLSLC glslc
     HINTS $ENV{VULKAN_SDK}/bin $ENV{VULKAN_SDK}/Bin
+    NO_CMAKE_FIND_ROOT_PATH
     REQUIRED)
 option(LUMORA_BUILD_DXIL "Compile the shaders to DXIL too (needs DXC)" ${LUMORA_WITH_D3D12})
 option(LUMORA_BUILD_WGSL "Translate compiled SPIR-V shaders to WGSL via Tint (for WebGPU)" ${LUMORA_WITH_WEBGPU})

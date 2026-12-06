@@ -806,3 +806,53 @@ return T
     EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(player).position.y, 7.0f);
     EXPECT_EQ(w.scene.tagOf(boss), "Defeated");
 }
+
+TEST(LuaScript, PhysicsLayersCollisionMatrixAndMaskedRaycastFromLuaLum) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/LayerProbe.lualum", R"(
+local L = LuaLum.extend()
+function L:start()
+    assert(self:layer() == "Player")
+    assert(self:layerIndex() == 1)
+    assert(self:layersCollide("Player", "Projectile"))
+    self:setLayersCollide("Player", "Projectile", false)
+    assert(not self:layersCollide("Player", "Projectile"))
+
+    local hitAny = self:raycast(vec3(0, 0, 0), vec3(1, 0, 0), 30)
+    assert(hitAny ~= nil and self:name(hitAny.entity) == "Enemy")
+
+    local wallMask = self:layerMask("Wall")
+    local hitWall = self:raycast(vec3(0, 0, 0), vec3(1, 0, 0), 30, wallMask)
+    assert(hitWall ~= nil and self:name(hitWall.entity) == "Wall")
+
+    local hitWall2D = self:raycast2D(0, 0, 1, 0, 30, {"Wall"})
+    assert(hitWall2D ~= nil and self:name(hitWall2D.entity) == "Wall")
+
+    local hitNone = self:raycast(vec3(0, 0, 0), vec3(1, 0, 0), 30, "Ground")
+    assert(hitNone == nil)
+
+    self:setLayer("Enemy")
+    assert(self:layer() == "Enemy")
+    self:setPosition(vec3(42, 0, 0))
+end
+return L
+)");
+    const entt::entity probe = w.add("Probe", "Scripts/LayerProbe.lualum");
+    ASSERT_TRUE(w.scene.setLayerByName(probe, "Player"));
+
+    const entt::entity enemy = w.scene.createEntity("Enemy");
+    ASSERT_TRUE(w.scene.setLayerByName(enemy, "Enemy"));
+    w.scene.registry().get<TransformComponent>(enemy).position = {3.0f, 0.0f, 0.0f};
+    w.scene.registry().emplace<ColliderComponent>(enemy).size = {1.0f, 2.0f, 2.0f};
+
+    const entt::entity wall = w.scene.createEntity("Wall");
+    ASSERT_TRUE(w.scene.setLayerByName(wall, "Wall"));
+    w.scene.registry().get<TransformComponent>(wall).position = {7.0f, 0.0f, 0.0f};
+    w.scene.registry().emplace<ColliderComponent>(wall).size = {1.0f, 2.0f, 2.0f};
+
+    w.start();
+    w.sim->step();
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(probe).position.x, 42.0f);
+    EXPECT_EQ(w.scene.layerName(w.scene.layerOf(probe)), "Enemy");
+    EXPECT_FALSE(w.scene.canLayersCollide(*w.scene.findLayer("Player"), *w.scene.findLayer("Projectile")));
+}

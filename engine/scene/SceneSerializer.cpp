@@ -69,6 +69,9 @@ json SceneSerializer::entityToJson(const Scene& scene, entt::entity e) {
     if (const std::string& tag = scene.tagOf(e); !tag.empty() && tag != "Untagged") {
         out["tag"] = tag;
     }
+    if (const std::uint8_t layer = scene.layerOf(e); layer != 0) {
+        out["layer"] = static_cast<int>(layer);
+    }
     const entt::entity parent = scene.parentOf(e);
     if (parent != entt::null) {
         out["parent"] = scene.uuidOf(parent).toString();
@@ -231,6 +234,26 @@ json SceneSerializer::toJson(const Scene& scene) {
     if (scene.tags() != Scene::defaultTags()) {
         root["tags"] = scene.tags();
     }
+    if (const PhysicsLayerSettings defaults = PhysicsLayerSettings::defaults(); scene.physicsLayers() != defaults) {
+        json pl = json::object();
+        json customNames = json::object();
+        for (std::uint32_t i = 0; i < kMaxPhysicsLayers; ++i) {
+            if (scene.physicsLayers().names[i] != defaults.names[i]) {
+                customNames[std::to_string(i)] = scene.physicsLayers().names[i];
+            }
+        }
+        if (!customNames.empty()) pl["names"] = std::move(customNames);
+        json ignored = json::array();
+        for (std::uint8_t a = 0; a < kMaxPhysicsLayers; ++a) {
+            for (std::uint8_t b = a; b < kMaxPhysicsLayers; ++b) {
+                if (!scene.canLayersCollide(a, b)) {
+                    ignored.push_back(json::array({static_cast<int>(a), static_cast<int>(b)}));
+                }
+            }
+        }
+        if (!ignored.empty()) pl["ignoredPairs"] = std::move(ignored);
+        if (!pl.empty()) root["physicsLayers"] = std::move(pl);
+    }
     root["environment"] = environmentToJson(scene.environment());
     json entities = json::array();
     // Depth-first order guarantees parents precede children and preserves sibling order.
@@ -266,6 +289,31 @@ Result<> populateScene(Scene& target, const json& root) {
             if (tj.is_string()) scene->addTag(tj.get<std::string>());
         }
     }
+    if (const auto plIt = root.find("physicsLayers"); plIt != root.end() && plIt->is_object()) {
+        if (const auto namesIt = plIt->find("names"); namesIt != plIt->end() && namesIt->is_object()) {
+            for (const auto& [k, v] : namesIt->items()) {
+                if (!v.is_string()) continue;
+                try {
+                    const int idx = std::stoi(k);
+                    if (idx >= 0 && idx < static_cast<int>(kMaxPhysicsLayers)) {
+                        scene->setLayerName(static_cast<std::uint8_t>(idx), v.get<std::string>());
+                    }
+                } catch (...) {}
+            }
+        }
+        if (const auto igIt = plIt->find("ignoredPairs"); igIt != plIt->end() && igIt->is_array()) {
+            for (const json& pair : *igIt) {
+                if (pair.is_array() && pair.size() == 2 && pair[0].is_number_integer() && pair[1].is_number_integer()) {
+                    const int a = pair[0].get<int>();
+                    const int b = pair[1].get<int>();
+                    if (a >= 0 && a < static_cast<int>(kMaxPhysicsLayers) &&
+                        b >= 0 && b < static_cast<int>(kMaxPhysicsLayers)) {
+                        scene->setLayersCollide(static_cast<std::uint8_t>(a), static_cast<std::uint8_t>(b), false);
+                    }
+                }
+            }
+        }
+    }
 
     if (const auto it = root.find("environment"); it != root.end()) {
         SceneSerializer::applyEnvironment(scene->environment(), *it);
@@ -298,6 +346,16 @@ Result<> populateScene(Scene& target, const json& root) {
         const entt::entity e = scene->createEntity(ej.value("name", std::string("Entity")), *uuid, parent);
         if (const auto tagIt = ej.find("tag"); tagIt != ej.end() && tagIt->is_string()) {
             scene->setTag(e, tagIt->get<std::string>());
+        }
+        if (const auto layerIt = ej.find("layer"); layerIt != ej.end()) {
+            if (layerIt->is_number_integer()) {
+                const int idx = layerIt->get<int>();
+                if (idx >= 0 && idx < static_cast<int>(kMaxPhysicsLayers)) {
+                    scene->setLayer(e, static_cast<std::uint8_t>(idx));
+                }
+            } else if (layerIt->is_string()) {
+                scene->setLayerByName(e, layerIt->get<std::string>());
+            }
         }
         if (const auto compsIt = ej.find("components"); compsIt != ej.end()) {
             SceneSerializer::applyComponents(*scene, e, *compsIt, false);

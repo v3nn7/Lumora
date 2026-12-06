@@ -607,9 +607,11 @@ void CodeEdit::paintEvent(QPaintEvent* e) {
     }
 }
 
-void CodeEdit::setDynamicProviders(StringListProvider tagsProvider, StringListProvider uiWidgetsProvider) {
+void CodeEdit::setDynamicProviders(StringListProvider tagsProvider, StringListProvider uiWidgetsProvider,
+                                   StringListProvider layersProvider) {
     tagsProvider_ = std::move(tagsProvider);
     uiWidgetsProvider_ = std::move(uiWidgetsProvider);
+    layersProvider_ = std::move(layersProvider);
 }
 
 void CodeEdit::showCallTip() {
@@ -674,6 +676,8 @@ void CodeEdit::showCompletions(bool forced) {
     static const QRegularExpression mouseCall(QStringLiteral("\\b(?:mouseDown|mousePressed|mouseReleased)\\s*\\(\\s*[\"'](\\w*)$"));
     static const QRegularExpression tagCall(
         QStringLiteral("\\b(?:findWithTag|findAllWithTag|findByTag|findAllByTag|compareTag|setTag)\\s*\\(\\s*(?:[^,]*,\\s*)?[\"']([A-Za-z0-9_\\- ]*)$"));
+    static const QRegularExpression layerCall(
+        QStringLiteral("\\b(?:setLayer|layerMask|layersCollide|setLayersCollide)\\s*\\([^)]*[\"']([A-Za-z0-9_\\- ]*)$"));
     static const QRegularExpression busCall(
         QStringLiteral("\\b(?:setBusVolume|busVolume|setBusMuted|busMuted)\\s*\\(\\s*[\"'](\\w*)$"));
     static const QRegularExpression uiWidgetCall(
@@ -689,6 +693,7 @@ void CodeEdit::showCompletions(bool forced) {
     bool insideString = false;
     bool dynamicTags = false;
     bool dynamicUiWidgets = false;
+    bool dynamicLayers = false;
 
     if (const auto m = keyCall.match(before); m.hasMatch()) {
         prefix = m.captured(1);
@@ -703,6 +708,11 @@ void CodeEdit::showCompletions(bool forced) {
         scopes = {Scope::Tag};
         insideString = true;
         dynamicTags = true;
+    } else if (const auto mLayer = layerCall.match(before); mLayer.hasMatch()) {
+        prefix = mLayer.captured(1);
+        scopes = {Scope::PhysicsLayer};
+        insideString = true;
+        dynamicLayers = true;
     } else if (const auto mBus = busCall.match(before); mBus.hasMatch()) {
         prefix = mBus.captured(1);
         scopes = {Scope::AudioBus};
@@ -760,6 +770,11 @@ void CodeEdit::showCompletions(bool forced) {
     if (dynamicUiWidgets && uiWidgetsProvider_) {
         for (const QString& w : uiWidgetsProvider_()) {
             if (!w.isEmpty()) add(w, QStringLiteral("\"%1\"").arg(w), w, tr("UI widget"));
+        }
+    }
+    if (dynamicLayers && layersProvider_) {
+        for (const QString& l : layersProvider_()) {
+            if (!l.isEmpty()) add(l, QStringLiteral("\"%1\"").arg(l), l, tr("Physics layer"));
         }
     }
     // Type-aware completions from Luau.Analysis first (real inferred fields, locals, modules & types).
@@ -1110,12 +1125,14 @@ void CodeEditorPanel::setProjectRoot(const QString& root) {
 }
 
 void CodeEditorPanel::setDynamicProviders(CodeEdit::StringListProvider tagsProvider,
-                                          CodeEdit::StringListProvider uiWidgetsProvider) {
+                                          CodeEdit::StringListProvider uiWidgetsProvider,
+                                          CodeEdit::StringListProvider layersProvider) {
     tagsProvider_ = std::move(tagsProvider);
     uiWidgetsProvider_ = std::move(uiWidgetsProvider);
+    layersProvider_ = std::move(layersProvider);
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto* edit = qobject_cast<CodeEdit*>(tabs_->widget(i))) {
-            edit->setDynamicProviders(tagsProvider_, uiWidgetsProvider_);
+            edit->setDynamicProviders(tagsProvider_, uiWidgetsProvider_, layersProvider_);
         }
     }
 }
@@ -1260,7 +1277,7 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
     }
     auto* edit = new CodeEdit(absolute);
     edit->setAnalyzer(analyzer_.get());
-    edit->setDynamicProviders(tagsProvider_, uiWidgetsProvider_);
+    edit->setDynamicProviders(tagsProvider_, uiWidgetsProvider_, layersProvider_);
     const int index = tabs_->addTab(edit, QFileInfo(absolute).fileName());
     tabs_->setTabToolTip(index, absolute);
     tabs_->setCurrentIndex(index);

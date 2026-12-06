@@ -33,6 +33,7 @@ entt::entity Scene::createEntity(std::string_view name, Uuid id, entt::entity pa
     registry_.emplace<IdComponent>(e, id);
     registry_.emplace<NameComponent>(e, std::string(name));
     registry_.emplace<TagComponent>(e);
+    registry_.emplace<LayerComponent>(e);
     registry_.emplace<TransformComponent>(e);
     registry_.emplace<WorldTransformComponent>(e);
     registry_.emplace<HierarchyComponent>(e);
@@ -64,6 +65,7 @@ void Scene::clear() {
     uuidMap_.clear();
     roots_.clear();
     tags_ = defaultTags();
+    physicsLayers_ = PhysicsLayerSettings::defaults();
     environment_ = EnvironmentSettings{};
 }
 
@@ -171,6 +173,59 @@ bool Scene::addTag(std::string tag) {
     return true;
 }
 
+std::uint8_t Scene::layerOf(entt::entity entity) const {
+    if (!registry_.valid(entity)) return 0;
+    if (const auto* l = registry_.try_get<LayerComponent>(entity)) {
+        return static_cast<std::uint8_t>(l->layer % kMaxPhysicsLayers);
+    }
+    return 0;
+}
+
+void Scene::setLayer(entt::entity entity, std::uint8_t layer) {
+    if (!registry_.valid(entity)) return;
+    registry_.emplace_or_replace<LayerComponent>(entity, static_cast<std::uint8_t>(layer % kMaxPhysicsLayers));
+}
+
+bool Scene::setLayerByName(entt::entity entity, std::string_view name) {
+    const auto idx = findLayer(name);
+    if (!idx) return false;
+    setLayer(entity, *idx);
+    return true;
+}
+
+std::string_view Scene::layerName(std::uint8_t layer) const {
+    if (layer >= kMaxPhysicsLayers) return {};
+    return physicsLayers_.names[layer];
+}
+
+std::optional<std::uint8_t> Scene::findLayer(std::string_view name) const {
+    if (name.empty()) return std::nullopt;
+    for (std::uint32_t i = 0; i < kMaxPhysicsLayers; ++i) {
+        if (physicsLayers_.names[i] == name) return static_cast<std::uint8_t>(i);
+    }
+    return std::nullopt;
+}
+
+bool Scene::setLayerName(std::uint8_t layer, std::string name) {
+    if (layer >= kMaxPhysicsLayers) return false;
+    if (layer == 0 && name.empty()) return false;  // layer 0 must remain named ("Default")
+    physicsLayers_.names[layer] = std::move(name);
+    return true;
+}
+
+bool Scene::canLayersCollide(std::uint8_t a, std::uint8_t b) const noexcept {
+    return physicsLayers_.canCollide(a, b);
+}
+
+void Scene::setLayersCollide(std::uint8_t a, std::uint8_t b, bool collide) noexcept {
+    physicsLayers_.setCollide(a, b, collide);
+}
+
+std::uint32_t Scene::layerMaskOf(std::string_view name) const {
+    const auto idx = findLayer(name);
+    return idx ? (1u << *idx) : 0u;
+}
+
 void Scene::updateWorldTransforms() {
     auto updateRoot = [this](entt::entity root) {
         const glm::mat4 world = registry_.get<TransformComponent>(root).localMatrix();
@@ -256,11 +311,13 @@ entt::entity Scene::duplicateEntity(entt::entity entity) {
 entt::entity Scene::cloneRecursive(entt::entity source, entt::entity newParent) {
     const entt::entity copy = createEntity(nameOf(source), Uuid::generate(), newParent);
     setTag(copy, tagOf(source));
+    setLayer(copy, layerOf(source));
     registry_.get<TransformComponent>(copy) = registry_.get<TransformComponent>(source);
     // Copy every other storage that holds a component for 'source', except identity/graph data.
     for (auto [id, storage] : registry_.storage()) {
         if (id == entt::type_id<IdComponent>().hash() || id == entt::type_id<HierarchyComponent>().hash() ||
             id == entt::type_id<NameComponent>().hash() || id == entt::type_id<TagComponent>().hash() ||
+            id == entt::type_id<LayerComponent>().hash() ||
             id == entt::type_id<TransformComponent>().hash() ||
             id == entt::type_id<WorldTransformComponent>().hash()) {
             continue;

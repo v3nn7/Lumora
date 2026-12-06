@@ -83,7 +83,8 @@ public:
     void paintLineNumbers(class QPaintEvent* event);
     using StringListProvider = std::function<QStringList()>;
     void setAnalyzer(LuauAnalyzer* analyzer) noexcept { analyzer_ = analyzer; }
-    void setDynamicProviders(StringListProvider tagsProvider, StringListProvider uiWidgetsProvider);
+    void setDynamicProviders(StringListProvider tagsProvider, StringListProvider uiWidgetsProvider,
+                             StringListProvider layersProvider = {});
     /// Shows a parameter-signature tooltip when the cursor is inside a LuaLum API call `func(...)`.
     void showCallTip();
     void setDiagnostics(std::vector<LuauDiagnostic> diagnostics);
@@ -129,6 +130,7 @@ private:
     LuauAnalyzer* analyzer_ = nullptr;
     StringListProvider tagsProvider_;
     StringListProvider uiWidgetsProvider_;
+    StringListProvider layersProvider_;
     std::vector<LuauDiagnostic> diagnostics_;
     std::vector<RemoteCodeCursor> remoteCursors_;
     bool applyingRemote_ = false;
@@ -150,8 +152,9 @@ public:
 
     /// Sets the project root so Luau `require(...)` resolves Scripts/*.luau and *.lua.
     void setProjectRoot(const QString& root);
-    /// Provides dynamic scene tags and UI widget names for string-literal autocomplete.
-    void setDynamicProviders(CodeEdit::StringListProvider tagsProvider, CodeEdit::StringListProvider uiWidgetsProvider);
+    /// Provides dynamic scene tags, UI widget names, and physics layers for string-literal autocomplete.
+    void setDynamicProviders(CodeEdit::StringListProvider tagsProvider, CodeEdit::StringListProvider uiWidgetsProvider,
+                             CodeEdit::StringListProvider layersProvider = {});
     /// Opens a file (or switches to it if it is open already).
     CodeEdit* openFile(const QString& path, int line = 0);
     /// Runs Luau syntax + type + lint analysis on `edit` (or the current tab); true if no errors.
@@ -204,6 +207,7 @@ private:
     std::unique_ptr<LuauAnalyzer> analyzer_;
     CodeEdit::StringListProvider tagsProvider_;
     CodeEdit::StringListProvider uiWidgetsProvider_;
+    CodeEdit::StringListProvider layersProvider_;
     QString projectRoot_;
     QTimer* liveCheckTimer_ = nullptr;
     QTimer* collabEditTimer_ = nullptr;

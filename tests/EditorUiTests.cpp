@@ -747,17 +747,23 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     QCoreApplication::sendEvent(edit, &ctrlSpace);
     EXPECT_TRUE(completer->popup()->isVisible());
 
-    // Dynamic Tags, UI widgets, AudioBus, and LuaLum.* framework completions
+    // Dynamic Tags, UI widgets, Physics Layers, AudioBus, and LuaLum.* framework completions
     panel.setDynamicProviders(
         [] { return QStringList{QStringLiteral("Player"), QStringLiteral("BossEnemy")}; },
-        [] { return QStringList{QStringLiteral("StartButton"), QStringLiteral("ScoreLabel")}; });
+        [] { return QStringList{QStringLiteral("StartButton"), QStringLiteral("ScoreLabel")}; },
+        [] { return QStringList{QStringLiteral("Default"), QStringLiteral("Player"), QStringLiteral("Water")}; });
 
     type(QStringLiteral("\nself:findWithTag(\""));
     ASSERT_TRUE(completer->popup()->isVisible());
     EXPECT_TRUE(offered().contains(QStringLiteral("Player")));
     EXPECT_TRUE(offered().contains(QStringLiteral("BossEnemy")));
 
-    type(QStringLiteral("Player\")\nself:uiClicked(\""));
+    type(QStringLiteral("Player\")\nself:setLayer(\""));
+    ASSERT_TRUE(completer->popup()->isVisible());
+    EXPECT_TRUE(offered().contains(QStringLiteral("Player")));
+    EXPECT_TRUE(offered().contains(QStringLiteral("Water")));
+
+    type(QStringLiteral("Water\")\nself:uiClicked(\""));
     ASSERT_TRUE(completer->popup()->isVisible());
     EXPECT_TRUE(offered().contains(QStringLiteral("StartButton")));
     EXPECT_TRUE(offered().contains(QStringLiteral("ScoreLabel")));

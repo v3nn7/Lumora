@@ -15,11 +15,13 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -30,6 +32,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSlider>
+#include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -376,11 +379,11 @@ void InspectorPanel::buildEntity() {
     headerLayout->addWidget(nameEdit_, 1);
     contentLayout_->addWidget(header);
 
-    // Unity-style Tag row: pick built-in or custom tags, or create a new tag inline.
+    // Unity-style Tag + Layer row: pick built-in or custom tags & physics layers inline.
     auto* tagRow = new QWidget;
     auto* tagLayout = new QHBoxLayout(tagRow);
     tagLayout->setContentsMargins(4, 0, 4, 4);
-    tagLayout->setSpacing(8);
+    tagLayout->setSpacing(6);
     auto* tagLabel = new QLabel(tr("Tag"));
     tagLabel->setProperty("muted", true);
     auto* tagCombo = new QComboBox;
@@ -413,8 +416,44 @@ void InspectorPanel::buildEntity() {
                 }
                 ctx_.setEntityTag(id, combo->itemText(idx));
             });
+
+    auto* layerLabel = new QLabel(tr("Layer"));
+    layerLabel->setProperty("muted", true);
+    auto* layerCombo = new QComboBox;
+    layerCombo->setObjectName(QStringLiteral("inspectorLayerCombo"));
+    const std::uint8_t currentLayer = scene.layerOf(e);
+    int currentLayerComboIdx = 0;
+    for (std::uint32_t i = 0; i < kMaxPhysicsLayers; ++i) {
+        const std::string_view n = scene.layerName(static_cast<std::uint8_t>(i));
+        if (n.empty() && i != currentLayer) continue;
+        const QString display = n.empty()
+                                    ? QStringLiteral("%1: Layer %1").arg(i)
+                                    : QStringLiteral("%1: %2").arg(i).arg(QString::fromUtf8(n.data(), static_cast<int>(n.size())));
+        if (i == currentLayer) currentLayerComboIdx = layerCombo->count();
+        layerCombo->addItem(display, static_cast<int>(i));
+    }
+    layerCombo->insertSeparator(layerCombo->count());
+    const int editLayersIdx = layerCombo->count();
+    layerCombo->addItem(tr("Edit Layers & Collision Matrix…"), -1);
+    layerCombo->setCurrentIndex(currentLayerComboIdx);
+    connect(layerCombo, qOverload<int>(&QComboBox::activated), this,
+            [this, id, editLayersIdx, combo = QPointer<QComboBox>(layerCombo)](int idx) {
+                if (!combo || idx < 0) return;
+                if (idx == editLayersIdx) {
+                    openPhysicsLayersDialog(ctx_, this);
+                    rebuild();
+                    return;
+                }
+                const int layerIdx = combo->itemData(idx).toInt();
+                if (layerIdx >= 0 && layerIdx < static_cast<int>(kMaxPhysicsLayers)) {
+                    ctx_.setEntityLayer(id, static_cast<std::uint8_t>(layerIdx));
+                }
+            });
+
     tagLayout->addWidget(tagLabel);
     tagLayout->addWidget(tagCombo, 1);
+    tagLayout->addWidget(layerLabel);
+    tagLayout->addWidget(layerCombo, 1);
     contentLayout_->addWidget(tagRow);
 
     auto* uuid = new QLabel(QStringLiteral("UUID  %1").arg(QString::fromStdString(id.toString())));
@@ -837,6 +876,137 @@ void InspectorPanel::refreshValues() {
         }
     }
     for (const Refresher& r : refreshers_) r();
+}
+
+void openPhysicsLayersDialog(EditorContext& ctx, QWidget* parent) {
+    Scene* scene = ctx.scene();
+    if (scene == nullptr) return;
+
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("physicsLayersDialog"));
+    dialog.setWindowTitle(QObject::tr("Physics Layers & Collision Matrix"));
+    dialog.resize(680, 520);
+
+    auto* root = new QVBoxLayout(&dialog);
+    auto* tabs = new QTabWidget(&dialog);
+    root->addWidget(tabs, 1);
+
+    // Tab 1: Unity-style Collision Matrix (triangular checkbox grid for all named layers)
+    auto* matrixScroll = new QScrollArea;
+    matrixScroll->setWidgetResizable(true);
+    matrixScroll->setFrameShape(QFrame::NoFrame);
+    auto* matrixHost = new QWidget;
+    matrixScroll->setWidget(matrixHost);
+
+    auto rebuildMatrix = [&ctx, matrixHost]() {
+        Scene* s = ctx.scene();
+        if (s == nullptr) return;
+        if (QLayout* old = matrixHost->layout()) {
+            QLayoutItem* item = nullptr;
+            while ((item = old->takeAt(0)) != nullptr) {
+                if (QWidget* w = item->widget()) w->deleteLater();
+                delete item;
+            }
+            delete old;
+        }
+        auto* grid = new QGridLayout(matrixHost);
+        grid->setSpacing(4);
+        grid->setContentsMargins(10, 10, 10, 10);
+
+        std::vector<std::uint8_t> active;
+        for (std::uint32_t i = 0; i < kMaxPhysicsLayers; ++i) {
+            if (!s->layerName(static_cast<std::uint8_t>(i)).empty()) {
+                active.push_back(static_cast<std::uint8_t>(i));
+            }
+        }
+        const int n = static_cast<int>(active.size());
+        auto layerLabelOf = [s](std::uint8_t idx) {
+            const std::string_view sv = s->layerName(idx);
+            return QString::fromUtf8(sv.data(), static_cast<int>(sv.size()));
+        };
+
+        auto* corner = new QLabel(QObject::tr("Layer \\ Layer"));
+        corner->setProperty("muted", true);
+        grid->addWidget(corner, 0, 0);
+
+        for (int col = 0; col < n; ++col) {
+            const std::uint8_t layerB = active[static_cast<std::size_t>(col)];
+            auto* hdr = new QLabel(layerLabelOf(layerB));
+            hdr->setAlignment(Qt::AlignCenter);
+            hdr->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 8.5pt; padding: 2px 4px;"));
+            grid->addWidget(hdr, 0, col + 1);
+        }
+
+        for (int row = 0; row < n; ++row) {
+            const std::uint8_t layerA = active[static_cast<std::size_t>(row)];
+            const QString nameA = layerLabelOf(layerA);
+            auto* rowHdr = new QLabel(QStringLiteral("%1: %2").arg(layerA).arg(nameA));
+            rowHdr->setStyleSheet(QStringLiteral("font-weight: 600; padding-right: 8px;"));
+            grid->addWidget(rowHdr, row + 1, 0);
+
+            for (int col = 0; col <= row; ++col) {
+                const std::uint8_t layerB = active[static_cast<std::size_t>(col)];
+                const QString nameB = layerLabelOf(layerB);
+                auto* cb = new QCheckBox;
+                cb->setObjectName(QStringLiteral("collisionCell_%1_%2").arg(layerA).arg(layerB));
+                cb->setChecked(s->canLayersCollide(layerA, layerB));
+                cb->setToolTip(QStringLiteral("%1 ↔ %2").arg(nameA, nameB));
+                QObject::connect(cb, &QCheckBox::toggled, &ctx, [&ctx, layerA, layerB](bool checked) {
+                    ctx.setPhysicsLayersCollide(layerA, layerB, checked);
+                });
+                grid->addWidget(cb, row + 1, col + 1, Qt::AlignCenter);
+            }
+        }
+        grid->setRowStretch(n + 1, 1);
+        grid->setColumnStretch(n + 1, 1);
+    };
+
+    // Tab 2: 32 Physics Layer Name slots
+    auto* namesScroll = new QScrollArea;
+    namesScroll->setWidgetResizable(true);
+    namesScroll->setFrameShape(QFrame::NoFrame);
+    auto* namesHost = new QWidget;
+    auto* namesForm = new QFormLayout(namesHost);
+    namesForm->setContentsMargins(10, 10, 10, 10);
+    namesForm->setSpacing(6);
+    for (std::uint32_t i = 0; i < kMaxPhysicsLayers; ++i) {
+        const auto layerIdx = static_cast<std::uint8_t>(i);
+        const std::string_view n = scene->layerName(layerIdx);
+        auto* edit = new QLineEdit(QString::fromUtf8(n.data(), static_cast<int>(n.size())));
+        edit->setObjectName(QStringLiteral("physicsLayerName_%1").arg(i));
+        edit->setPlaceholderText(i < 8 ? QObject::tr("Built-in layer") : QObject::tr("Custom layer name…"));
+        if (i == 0) {
+            edit->setReadOnly(true);
+            edit->setToolTip(QObject::tr("Layer 0 is always Default"));
+        } else {
+            QObject::connect(edit, &QLineEdit::editingFinished, &ctx, [&ctx, layerIdx, edit, rebuildMatrix]() {
+                ctx.setPhysicsLayerName(layerIdx, edit->text());
+                rebuildMatrix();
+            });
+        }
+        namesForm->addRow(QStringLiteral("Layer %1").arg(i), edit);
+    }
+    namesScroll->setWidget(namesHost);
+
+    rebuildMatrix();
+    tabs->addTab(matrixScroll, QObject::tr("Collision Matrix"));
+    tabs->addTab(namesScroll, QObject::tr("Layers (0–31)"));
+
+    auto* buttons = new QHBoxLayout;
+    auto* resetBtn = new QPushButton(QObject::tr("Reset All Collisions"));
+    QObject::connect(resetBtn, &QPushButton::clicked, &dialog, [&ctx, rebuildMatrix]() {
+        ctx.resetPhysicsCollisionMatrix();
+        rebuildMatrix();
+    });
+    auto* closeBtn = new QPushButton(QObject::tr("Close"));
+    closeBtn->setDefault(true);
+    QObject::connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+    buttons->addWidget(resetBtn);
+    buttons->addStretch(1);
+    buttons->addWidget(closeBtn);
+    root->addLayout(buttons);
+
+    dialog.exec();
 }
 
 } // namespace lumora::editor

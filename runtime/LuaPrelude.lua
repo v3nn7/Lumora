@@ -110,6 +110,62 @@ function Behaviour:findWithTag(tag) return engine.findWithTag(tag) end
 function Behaviour:findByTag(tag) return engine.findWithTag(tag) end
 function Behaviour:findAllWithTag(tag) return engine.findAllWithTag(tag) end
 function Behaviour:findAllByTag(tag) return engine.findAllWithTag(tag) end
+local function resolveLayerIndex(layer)
+    if type(layer) == "number" then return math.floor(layer) end
+    if type(layer) == "string" then return engine.findLayer(layer) end
+    return -1
+end
+local function normalizeLayerMask(self, mask)
+    if mask == nil then return 0xFFFFFFFF end
+    if type(mask) == "number" then return math.floor(mask) & 0xFFFFFFFF end
+    if type(mask) == "string" or type(mask) == "table" then return self:layerMask(mask) end
+    return 0xFFFFFFFF
+end
+function Behaviour:layerIndex(e) return engine.getLayer(e or self.entity) end
+function Behaviour:layer(e) return engine.getLayerName(engine.getLayer(e or self.entity)) end
+function Behaviour:setLayer(a, b)
+    local ent, layer = self.entity, a
+    if type(a) == "number" and b ~= nil then
+        if type(b) == "string" then
+            ent, layer = a, b
+        else
+            ent, layer = b, a
+        end
+    elseif b ~= nil then
+        ent, layer = b, a
+    end
+    local idx = resolveLayerIndex(layer)
+    if idx < 0 or idx >= 32 then return false end
+    return engine.setLayer(ent, idx)
+end
+function Behaviour:layerMask(...)
+    local mask = 0
+    local n = select("#", ...)
+    for i = 1, n do
+        local v = select(i, ...)
+        if type(v) == "table" then
+            for _, item in ipairs(v) do
+                local idx = resolveLayerIndex(item)
+                if idx >= 0 and idx < 32 then mask = mask | (1 << idx) end
+            end
+        else
+            local idx = resolveLayerIndex(v)
+            if idx >= 0 and idx < 32 then mask = mask | (1 << idx) end
+        end
+    end
+    return mask
+end
+function Behaviour:layersCollide(a, b)
+    local la, lb = resolveLayerIndex(a), resolveLayerIndex(b)
+    if la < 0 or lb < 0 then return false end
+    return engine.getLayersCollide(la, lb)
+end
+function Behaviour:setLayersCollide(a, b, collide)
+    local la, lb = resolveLayerIndex(a), resolveLayerIndex(b)
+    if la < 0 or lb < 0 then return false end
+    engine.setLayersCollide(la, lb, collide and true or false)
+    return true
+end
 function Behaviour:clone(e) return engine.clone(e or self.entity) end
 function Behaviour:spawn(prefab, position) return engine.spawn(prefab, vecArgs(position or vec3())) end
 function Behaviour:destroy(e) engine.destroy(e or self.entity) end
@@ -139,8 +195,9 @@ function Behaviour:addForce(v, e) engine.addForce(e or self.entity, v.x, v.y, v.
 function Behaviour:setVelocity2D(vx, vy, e) engine.setVelocity(e or self.entity, vx, vy, 0) end
 function Behaviour:addForce2D(fx, fy, e) engine.addForce(e or self.entity, fx, fy, 0, false) end
 function Behaviour:addImpulse2D(ix, iy, e) engine.addForce(e or self.entity, ix, iy, 0, true) end
-function Behaviour:raycast2D(ox, oy, dx, dy, maxDistance)
-    local e, px, py, pz, nx, ny, nz, d = engine.raycast(ox, oy, 0, dx, dy, 0, maxDistance or 1000)
+function Behaviour:raycast2D(ox, oy, dx, dy, maxDistance, layerMask)
+    local mask = normalizeLayerMask(self, layerMask)
+    local e, px, py, pz, nx, ny, nz, d = engine.raycast(ox, oy, 0, dx, dy, 0, maxDistance or 1000, mask)
     if not e then return nil end
     return { entity = e, point = vec3(px, py, pz), normal = vec3(nx, ny, nz), distance = d }
 end
@@ -184,9 +241,10 @@ function Behaviour:breakJoint(e)
 end
 function Behaviour:addImpulse(v, e) engine.addForce(e or self.entity, v.x, v.y, v.z, true) end
 --- Returns nil, or { entity, point, normal, distance }.
-function Behaviour:raycast(origin, direction, maxDistance)
+function Behaviour:raycast(origin, direction, maxDistance, layerMask)
     local d = direction:normalized()
-    local e, px, py, pz, nx, ny, nz, dist = engine.raycast(origin.x, origin.y, origin.z, d.x, d.y, d.z, maxDistance or 100)
+    local mask = normalizeLayerMask(self, layerMask)
+    local e, px, py, pz, nx, ny, nz, dist = engine.raycast(origin.x, origin.y, origin.z, d.x, d.y, d.z, maxDistance or 100, mask)
     if e == false then return nil end
     return { entity = e, point = vec3(px, py, pz), normal = vec3(nx, ny, nz), distance = dist }
 end

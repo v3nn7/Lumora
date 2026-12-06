@@ -5,6 +5,7 @@
 #include "scene/SceneSerializer.hpp"
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 using namespace lumora;
 
@@ -636,4 +637,89 @@ TEST(Physics2D, FitCollider2DMatchesSpriteSize) {
     CircleCollider2DComponent circle;
     fitCircleCollider2DToSprite(circle, sprite);
     EXPECT_FLOAT_EQ(circle.radius, 2.0f);
+}
+
+TEST(Physics, LayersCollisionMatrixRaycastMaskAndSerialization) {
+    Scene scene("LayersTest");
+    auto& reg = scene.registry();
+
+    ASSERT_TRUE(scene.setLayerName(8, "Water"));
+    EXPECT_EQ(scene.layerName(8), "Water");
+    ASSERT_TRUE(scene.findLayer("Water").has_value());
+    EXPECT_EQ(*scene.findLayer("Water"), 8);
+
+    const std::uint8_t playerLayer = *scene.findLayer("Player");
+    const std::uint8_t enemyLayer = *scene.findLayer("Enemy");
+    const std::uint8_t projectileLayer = *scene.findLayer("Projectile");
+    const std::uint8_t wallLayer = *scene.findLayer("Wall");
+
+    // Disable Player <-> Projectile collisions in the Collision Matrix
+    scene.setLayersCollide(playerLayer, projectileLayer, false);
+    EXPECT_FALSE(scene.canLayersCollide(playerLayer, projectileLayer));
+    EXPECT_FALSE(scene.canLayersCollide(projectileLayer, playerLayer));
+    EXPECT_TRUE(scene.canLayersCollide(projectileLayer, enemyLayer));
+
+    const entt::entity player = scene.createEntity("Player");
+    scene.setLayer(player, playerLayer);
+    reg.get<TransformComponent>(player).position = {0.0f, 0.0f, 0.0f};
+    reg.emplace<ColliderComponent>(player).size = {1.0f, 1.0f, 1.0f};
+
+    const entt::entity bullet = scene.createEntity("Bullet");
+    scene.setLayer(bullet, projectileLayer);
+    reg.get<TransformComponent>(bullet).position = {-2.0f, 0.0f, 0.0f};
+    reg.emplace<ColliderComponent>(bullet).size = {0.5f, 0.5f, 0.5f};
+    auto& rb = reg.emplace<RigidBodyComponent>(bullet);
+    rb.motion = BodyMotion::Dynamic;
+    rb.gravityFactor = 0.0f;
+
+    const entt::entity enemy = scene.createEntity("Enemy");
+    scene.setLayer(enemy, enemyLayer);
+    reg.get<TransformComponent>(enemy).position = {2.0f, 0.0f, 0.0f};
+    reg.emplace<ColliderComponent>(enemy).size = {1.0f, 1.0f, 1.0f};
+
+    const entt::entity wall = scene.createEntity("Wall");
+    scene.setLayer(wall, wallLayer);
+    reg.get<TransformComponent>(wall).position = {5.0f, 0.0f, 0.0f};
+    reg.emplace<ColliderComponent>(wall).size = {1.0f, 2.0f, 2.0f};
+
+    scene.updateWorldTransforms();
+    PhysicsWorld physics(scene);
+    physics.setGravity({0.0f, 0.0f, 0.0f});
+    ASSERT_TRUE(physics.setLinearVelocity(bullet, {8.0f, 0.0f, 0.0f}));
+
+    bool hitPlayer = false;
+    bool hitEnemy = false;
+    for (int i = 0; i < 60; ++i) {
+        scene.updateWorldTransforms();
+        physics.step(1.0f / 60.0f);
+        for (const auto& [a, b] : physics.takeContacts()) {
+            if ((a == bullet && b == player) || (a == player && b == bullet)) hitPlayer = true;
+            if ((a == bullet && b == enemy) || (a == enemy && b == bullet)) hitEnemy = true;
+        }
+    }
+    EXPECT_FALSE(hitPlayer) << "Player <-> Projectile is disabled in Collision Matrix";
+    EXPECT_TRUE(hitEnemy) << "Projectile must pass through Player and hit Enemy behind them";
+
+    // Raycast layer mask filtering: ray from x=0.6 along +X passes Enemy(x=2) then Wall(x=5)
+    const auto hitAll = physics.raycast({0.6f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 20.0f);
+    ASSERT_TRUE(hitAll.has_value());
+    EXPECT_EQ(hitAll->entity, enemy);
+
+    const auto hitWallOnly = physics.raycast({0.6f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 20.0f, scene.layerMaskOf("Wall"));
+    ASSERT_TRUE(hitWallOnly.has_value());
+    EXPECT_EQ(hitWallOnly->entity, wall);
+
+    const auto hitGroundOnly = physics.raycast({0.6f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 20.0f, scene.layerMaskOf("Ground"));
+    EXPECT_FALSE(hitGroundOnly.has_value());
+
+    // Serialization round-trip
+    const auto json = SceneSerializer::toJson(scene);
+    auto loaded = SceneSerializer::fromJson(json);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    EXPECT_EQ((*loaded)->layerName(8), "Water");
+    EXPECT_FALSE((*loaded)->canLayersCollide(playerLayer, projectileLayer));
+    EXPECT_TRUE((*loaded)->canLayersCollide(projectileLayer, enemyLayer));
+    const entt::entity loadedBullet = (*loaded)->findByUuid(scene.uuidOf(bullet));
+    ASSERT_TRUE(loadedBullet != entt::null);
+    EXPECT_EQ((*loaded)->layerOf(loadedBullet), projectileLayer);
 }

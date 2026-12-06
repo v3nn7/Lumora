@@ -984,6 +984,68 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
         }
         return total;
     };
+    api_.getLayer = [](void* raw, script::Entity entity) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        const entt::entity e = toEntity(entity);
+        if (c == nullptr || c->scene == nullptr || entity == script::kNoEntity || !c->scene->registry().valid(e)) {
+            return 0;
+        }
+        return static_cast<int>(c->scene->layerOf(e));
+    };
+    api_.setLayer = [](void* raw, script::Entity entity, int layer) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        const entt::entity e = toEntity(entity);
+        if (c == nullptr || c->scene == nullptr || entity == script::kNoEntity || !c->scene->registry().valid(e)) {
+            return 0;
+        }
+        if (layer < 0 || layer >= static_cast<int>(kMaxPhysicsLayers)) return 0;
+        c->scene->setLayer(e, static_cast<std::uint8_t>(layer));
+        return 1;
+    };
+    api_.findLayer = [](void* raw, const char* name) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || name == nullptr) return -1;
+        const auto idx = c->scene->findLayer(name);
+        return idx ? static_cast<int>(*idx) : -1;
+    };
+    api_.getLayerName = [](void* raw, int layer) -> const char* {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || layer < 0 || layer >= static_cast<int>(kMaxPhysicsLayers)) {
+            return "";
+        }
+        c->nameScratch = std::string(c->scene->layerName(static_cast<std::uint8_t>(layer)));
+        return c->nameScratch.c_str();
+    };
+    api_.getLayersCollide = [](void* raw, int a, int b) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || a < 0 || b < 0 ||
+            a >= static_cast<int>(kMaxPhysicsLayers) || b >= static_cast<int>(kMaxPhysicsLayers)) {
+            return 0;
+        }
+        return c->scene->canLayersCollide(static_cast<std::uint8_t>(a), static_cast<std::uint8_t>(b)) ? 1 : 0;
+    };
+    api_.setLayersCollide = [](void* raw, int a, int b, int collide) {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || a < 0 || b < 0 ||
+            a >= static_cast<int>(kMaxPhysicsLayers) || b >= static_cast<int>(kMaxPhysicsLayers)) {
+            return;
+        }
+        c->scene->setLayersCollide(static_cast<std::uint8_t>(a), static_cast<std::uint8_t>(b), collide != 0);
+    };
+    api_.raycastMasked = [](void* raw, const float origin[3], const float direction[3], float maxDistance,
+                            std::uint32_t layerMask, script::RayHit* out) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->physics == nullptr || out == nullptr) return 0;
+        const auto hit = c->physics->raycast(glm::vec3(origin[0], origin[1], origin[2]),
+                                             glm::vec3(direction[0], direction[1], direction[2]),
+                                             maxDistance, layerMask);
+        if (!hit) return 0;
+        out->entity = static_cast<script::Entity>(entt::to_integral(hit->entity));
+        out->point = {hit->point.x, hit->point.y, hit->point.z};
+        out->normal = {hit->normal.x, hit->normal.y, hit->normal.z};
+        out->distance = hit->distance;
+        return 1;
+    };
 }
 
 

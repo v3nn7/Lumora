@@ -100,12 +100,20 @@ void releaseJolt() {
     JPH::Factory::sInstance = nullptr;
 }
 
-// ---- Collision layers: static vs moving ---------------------------------------------------
+// ---- Collision layers: 32 static layers (0..31) + 32 moving layers (32..63) -----------------
 
 namespace Layers {
-constexpr JPH::ObjectLayer kStatic = 0;
-constexpr JPH::ObjectLayer kMoving = 1;
-constexpr JPH::ObjectLayer kCount = 2;
+constexpr JPH::ObjectLayer kStaticBase = 0;
+constexpr JPH::ObjectLayer kMovingBase = static_cast<JPH::ObjectLayer>(kMaxPhysicsLayers);
+constexpr JPH::ObjectLayer kCount = static_cast<JPH::ObjectLayer>(kMaxPhysicsLayers * 2);
+
+[[nodiscard]] inline JPH::ObjectLayer make(bool moving, std::uint8_t physicsLayer) noexcept {
+    return static_cast<JPH::ObjectLayer>((moving ? kMovingBase : kStaticBase) + (physicsLayer % kMaxPhysicsLayers));
+}
+[[nodiscard]] inline bool isMoving(JPH::ObjectLayer layer) noexcept { return layer >= kMovingBase; }
+[[nodiscard]] inline std::uint8_t physicsLayer(JPH::ObjectLayer layer) noexcept {
+    return static_cast<std::uint8_t>(layer % kMaxPhysicsLayers);
+}
 } // namespace Layers
 
 namespace BroadPhaseLayers {
@@ -116,16 +124,22 @@ constexpr JPH::uint kCount = 2;
 
 class ObjectPairFilter final : public JPH::ObjectLayerPairFilter {
 public:
+    explicit ObjectPairFilter(const Scene* scene = nullptr) : scene_(scene) {}
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
-        return !(a == Layers::kStatic && b == Layers::kStatic);
+        if (!Layers::isMoving(a) && !Layers::isMoving(b)) return false;
+        if (scene_ == nullptr) return true;
+        return scene_->canLayersCollide(Layers::physicsLayer(a), Layers::physicsLayer(b));
     }
+
+private:
+    const Scene* scene_ = nullptr;
 };
 
 class BroadPhaseLayerMapping final : public JPH::BroadPhaseLayerInterface {
 public:
     JPH::uint GetNumBroadPhaseLayers() const override { return BroadPhaseLayers::kCount; }
     JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
-        return layer == Layers::kStatic ? BroadPhaseLayers::kStatic : BroadPhaseLayers::kMoving;
+        return Layers::isMoving(layer) ? BroadPhaseLayers::kMoving : BroadPhaseLayers::kStatic;
     }
 #if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
     const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer layer) const override {
@@ -137,8 +151,19 @@ public:
 class ObjectVsBroadPhaseFilter final : public JPH::ObjectVsBroadPhaseLayerFilter {
 public:
     bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer broad) const override {
-        return layer == Layers::kMoving || broad == BroadPhaseLayers::kMoving;
+        return Layers::isMoving(layer) || broad == BroadPhaseLayers::kMoving;
     }
+};
+
+class LayerMaskObjectFilter final : public JPH::ObjectLayerFilter {
+public:
+    explicit LayerMaskObjectFilter(std::uint32_t mask) : mask_(mask) {}
+    bool ShouldCollide(JPH::ObjectLayer layer) const override {
+        return (mask_ & (1u << Layers::physicsLayer(layer))) != 0u;
+    }
+
+private:
+    std::uint32_t mask_ = kAllPhysicsLayersMask;
 };
 
 JPH::Vec3 toJolt(const glm::vec3& v) { return {v.x, v.y, v.z}; }
@@ -319,8 +344,10 @@ struct PhysicsWorld::Impl {
     };
     std::unordered_map<entt::entity, TerrainBody> terrains;
 
-    static std::uint64_t terrainBodyKey(const TerrainComponent& t, const glm::mat4& world, const std::filesystem::path& folder) {
+    static std::uint64_t terrainBodyKey(const TerrainComponent& t, const glm::mat4& world,
+                                        const std::filesystem::path& folder, std::uint8_t layer) {
         std::uint64_t h = terrainKey(t, folder);
+        h = h * 1099511628211ull ^ static_cast<std::uint64_t>(layer);
         for (int c = 0; c < 4; ++c) {
             for (int r = 0; r < 4; ++r) h = h * 1099511628211ull ^ std::hash<float>{}(world[c][r]);
         }
@@ -340,7 +367,8 @@ struct PhysicsWorld::Impl {
         if (terrains.empty() && view.empty()) return;
         for (auto it = terrains.begin(); it != terrains.end();) {
             const auto* t = reg.valid(it->first) ? reg.try_get<TerrainComponent>(it->first) : nullptr;
-            if (t == nullptr || terrainBodyKey(*t, scene.worldMatrix(it->first), projectRoot) != it->second.key) {
+            if (t == nullptr ||
+                terrainBodyKey(*t, scene.worldMatrix(it->first), projectRoot, scene.layerOf(it->first)) != it->second.key) {
                 releaseConstraintsOf(it->first);
                 removeTerrain(it->second);
                 it = terrains.erase(it);
@@ -368,11 +396,11 @@ struct PhysicsWorld::Impl {
                 continue;
             }
             JPH::BodyCreationSettings settings(shape.Get(), JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static,
-                                               Layers::kStatic);
+                                               Layers::make(false, scene.layerOf(e)));
             settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(e));
             const JPH::BodyID id = system.GetBodyInterface().CreateAndAddBody(settings, JPH::EActivation::DontActivate);
             if (id.IsInvalid()) continue;
-            terrains.emplace(e, TerrainBody{id, terrainBodyKey(terrain, world, projectRoot)});
+            terrains.emplace(e, TerrainBody{id, terrainBodyKey(terrain, world, projectRoot, scene.layerOf(e))});
             system.OptimizeBroadPhase();
         }
     }
@@ -401,7 +429,7 @@ struct PhysicsWorld::Impl {
         }
     }
 
-    explicit Impl(Scene& s) : scene(s) {}
+    explicit Impl(Scene& s) : scene(s), objectPairs(&s) {}
 
     [[nodiscard]] entt::entity findNamed(const std::string& name) const {
         for (auto e : scene.registry().view<TransformComponent>()) {
@@ -622,7 +650,7 @@ struct PhysicsWorld::Impl {
         if (!lock.Succeeded()) return;
         Vehicle v;
         v.constraint = new JPH::VehicleConstraint(lock.GetBody(), settings);
-        v.tester = new JPH::VehicleCollisionTesterCastCylinder(Layers::kMoving);
+        v.tester = new JPH::VehicleCollisionTesterCastCylinder(Layers::make(true, scene.layerOf(e)));
         v.constraint->SetVehicleCollisionTester(v.tester);
         VehicleDynamicsConfig dynCfg;
         dynCfg.powertrain.wheelRadius = radius;
@@ -739,7 +767,7 @@ struct PhysicsWorld::Impl {
             part.mPosition = JPH::RVec3(toJolt(pos));
             part.mRotation = toJolt(poses[i].rotation);
             part.mMotionType = JPH::EMotionType::Dynamic;
-            part.mObjectLayer = Layers::kMoving;
+            part.mObjectLayer = Layers::make(true, scene.layerOf(root));
             part.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
             part.mMassPropertiesOverride.mMass = massPerBone;
             part.mLinearDamping = 0.1f;
@@ -878,6 +906,7 @@ struct PhysicsWorld::Impl {
     [[nodiscard]] std::uint64_t bodyConfigKey(entt::entity e, const glm::vec3& absScale) const {
         const auto& reg = scene.registry();
         std::uint64_t h = 14695981039346656037ull;
+        h = hashMix(h, static_cast<std::uint64_t>(scene.layerOf(e)));
         h = hashFloat(h, absScale.x);
         h = hashFloat(h, absScale.y);
         h = hashFloat(h, absScale.z);
@@ -962,7 +991,7 @@ struct PhysicsWorld::Impl {
                                                                         : JPH::EMotionType::Static;
         JPH::BodyCreationSettings settings(makeShape(collider, pose.scale), JPH::RVec3(toJolt(pose.position)),
                                            toJolt(pose.rotation), type,
-                                           motion == BodyMotion::Static ? Layers::kStatic : Layers::kMoving);
+                                           Layers::make(motion != BodyMotion::Static, scene.layerOf(e)));
         settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(e));  // contacts and raycasts name the entity
         settings.mIsSensor = collider.isTrigger;  // reports contacts, blocks nothing
         // Kinematic bodies and triggers must detect contacts with static/kinematic colliders too.
@@ -1068,7 +1097,7 @@ struct PhysicsWorld::Impl {
                                       : motion == BodyMotion::Kinematic ? JPH::EMotionType::Kinematic
                                                                         : JPH::EMotionType::Static;
         JPH::BodyCreationSettings settings(shape, JPH::RVec3(toJolt(planePos)), toJolt(planeRot), type,
-                                           motion == BodyMotion::Static ? Layers::kStatic : Layers::kMoving);
+                                           Layers::make(motion != BodyMotion::Static, scene.layerOf(e)));
         settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(e));
         settings.mIsSensor = isTrigger;
         settings.mCollideKinematicVsNonDynamic = isTrigger || motion == BodyMotion::Kinematic;
@@ -1144,7 +1173,7 @@ struct PhysicsWorld::Impl {
         const glm::vec3 planePos(pose.position.x, pose.position.y, 0.0f);
         const glm::quat planeRot = zOnlyRotation(pose.rotation);
         JPH::BodyCreationSettings settings(built.Get(), JPH::RVec3(toJolt(planePos)), toJolt(planeRot),
-                                           JPH::EMotionType::Static, Layers::kStatic);
+                                           JPH::EMotionType::Static, Layers::make(false, scene.layerOf(e)));
         settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(e));
         const JPH::BodyID bid = system.GetBodyInterface().CreateAndAddBody(settings, JPH::EActivation::DontActivate);
         if (!bid.IsInvalid()) {
@@ -1479,13 +1508,14 @@ bool PhysicsWorld::addForce(entt::entity entity, const glm::vec3& force, bool im
 }
 
 std::optional<PhysicsWorld::RayHit> PhysicsWorld::raycast(const glm::vec3& origin, const glm::vec3& direction,
-                                                          float maxDistance) const {
+                                                          float maxDistance, std::uint32_t layerMask) const {
     const float length = glm::length(direction);
-    if (length < 1e-6f || maxDistance <= 0.0f) return std::nullopt;
+    if (length < 1e-6f || maxDistance <= 0.0f || layerMask == 0u) return std::nullopt;
     const glm::vec3 dir = direction / length;
     const JPH::RRayCast ray{JPH::RVec3(toJolt(origin)), toJolt(dir * maxDistance)};
     JPH::RayCastResult result;
-    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result)) return std::nullopt;
+    const LayerMaskObjectFilter layerFilter(layerMask);
+    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, layerFilter)) return std::nullopt;
     RayHit hit;
     hit.distance = result.mFraction * maxDistance;
     hit.point = origin + dir * hit.distance;
@@ -1621,9 +1651,10 @@ void PhysicsWorld::step(float dt) {
         c.character->SetLinearVelocity(JPH::Vec3(c.desired.x + ground.x, c.vertical + ground.y, c.desired.z + ground.z));
         JPH::CharacterVirtual::ExtendedUpdateSettings update;
         update.mWalkStairsStepUp = JPH::Vec3(0.0f, c.stepHeight, 0.0f);
+        const JPH::ObjectLayer charLayer = Layers::make(true, scene.layerOf(entity));
         c.character->ExtendedUpdate(dt, gravity * c.gravityFactor, update,
-                                    impl_->system.GetDefaultBroadPhaseLayerFilter(Layers::kMoving),
-                                    impl_->system.GetDefaultLayerFilter(Layers::kMoving), {}, {}, *impl_->temp);
+                                    impl_->system.GetDefaultBroadPhaseLayerFilter(charLayer),
+                                    impl_->system.GetDefaultLayerFilter(charLayer), {}, {}, *impl_->temp);
         // Landing on something stops the fall; hitting a ceiling stops the rise.
         const glm::vec3 moved = fromJolt(c.character->GetLinearVelocity()) - ground;
         if (c.vertical > 0.0f && moved.y < c.vertical * 0.5f) c.vertical = std::max(moved.y, 0.0f);

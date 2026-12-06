@@ -136,8 +136,16 @@ int lAddForce(lua_State* L) {
 int lRaycast(lua_State* L) {
     const float origin[3] = {num(L, 1), num(L, 2), num(L, 3)};
     const float dir[3] = {num(L, 4), num(L, 5), num(L, 6)};
+    const float maxDist = optNum(L, 7, 100.0f);
     script::RayHit hit;
-    if (api(L).raycast(ctx(L), origin, dir, optNum(L, 7, 100.0f), &hit) == 0) return pushBool(L, false);
+    int ok = 0;
+    if (lua_gettop(L) >= 8 && !lua_isnil(L, 8) && api(L).raycastMasked != nullptr) {
+        const auto mask = static_cast<std::uint32_t>(luaL_checkinteger(L, 8));
+        ok = api(L).raycastMasked(ctx(L), origin, dir, maxDist, mask, &hit);
+    } else {
+        ok = api(L).raycast(ctx(L), origin, dir, maxDist, &hit);
+    }
+    if (ok == 0) return pushBool(L, false);
     pushEntity(L, hit.entity);
     pushVec(L, &hit.point.x);
     pushVec(L, &hit.normal.x);
@@ -545,6 +553,57 @@ int lFindAllWithTag(lua_State* L) {
     return 1;
 }
 
+int lGetLayer(lua_State* L) {
+    if (api(L).getLayer == nullptr) {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+    lua_pushinteger(L, api(L).getLayer(ctx(L), checkEntity(L, 1)));
+    return 1;
+}
+
+int lSetLayer(lua_State* L) {
+    if (api(L).setLayer == nullptr) return pushBool(L, false);
+    const Entity e = checkEntity(L, 1);
+    const int layer = static_cast<int>(luaL_checkinteger(L, 2));
+    return pushBool(L, api(L).setLayer(ctx(L), e, layer) != 0);
+}
+
+int lFindLayer(lua_State* L) {
+    if (api(L).findLayer == nullptr) {
+        lua_pushinteger(L, -1);
+        return 1;
+    }
+    lua_pushinteger(L, api(L).findLayer(ctx(L), luaL_checkstring(L, 1)));
+    return 1;
+}
+
+int lGetLayerName(lua_State* L) {
+    if (api(L).getLayerName == nullptr) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    const char* name = api(L).getLayerName(ctx(L), static_cast<int>(luaL_checkinteger(L, 1)));
+    lua_pushstring(L, name != nullptr ? name : "");
+    return 1;
+}
+
+int lGetLayersCollide(lua_State* L) {
+    if (api(L).getLayersCollide == nullptr) return pushBool(L, true);
+    const int a = static_cast<int>(luaL_checkinteger(L, 1));
+    const int b = static_cast<int>(luaL_checkinteger(L, 2));
+    return pushBool(L, api(L).getLayersCollide(ctx(L), a, b) != 0);
+}
+
+int lSetLayersCollide(lua_State* L) {
+    if (api(L).setLayersCollide != nullptr) {
+        const int a = static_cast<int>(luaL_checkinteger(L, 1));
+        const int b = static_cast<int>(luaL_checkinteger(L, 2));
+        api(L).setLayersCollide(ctx(L), a, b, truthy(L, 3) ? 1 : 0);
+    }
+    return 0;
+}
+
 const luaL_Reg kEngine[] = {
     {"log", lLog}, {"find", lFind}, {"findAll", lFindAll}, {"name", lName},
     {"getTransform", lGetTransform}, {"setTransform", lSetTransform}, {"keyDown", lKeyDown}, {"time", lTime},
@@ -562,6 +621,8 @@ const luaL_Reg kEngine[] = {
     {"gameMenu", lGameMenu}, {"timeline", lTimeline}, {"names", lNames}, {"network", lNetwork}, {"rpc", lRpc},
     {"netEntity", lNetEntity}, {"netValue", lNetValue}, {"sprite2d", lSprite2d},
     {"getTag", lGetTag}, {"setTag", lSetTag}, {"findWithTag", lFindWithTag}, {"findAllWithTag", lFindAllWithTag},
+    {"getLayer", lGetLayer}, {"setLayer", lSetLayer}, {"findLayer", lFindLayer}, {"getLayerName", lGetLayerName},
+    {"getLayersCollide", lGetLayersCollide}, {"setLayersCollide", lSetLayersCollide},
     {nullptr, nullptr},
 };
 

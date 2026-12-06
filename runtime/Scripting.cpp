@@ -1153,6 +1153,22 @@ bool ScriptRunner::createInstance(entt::entity e, const ScriptComponent& script)
                 log::error("Script", "{} (entity '{}'): {}", script.behaviour, entityName(), error);
                 return false;
             }
+            lua_->applyExports(*instance.lua, script.parameters, script.exportedJson,
+                               [this](std::string_view ref) -> script::Entity {
+                                   if (context_.scene == nullptr || ref.empty()) return script::kNoEntity;
+                                   if (auto uuid = Uuid::parse(ref)) {
+                                       const entt::entity found = context_.scene->findByUuid(*uuid);
+                                       if (found != entt::null) {
+                                           return static_cast<script::Entity>(entt::to_integral(found));
+                                       }
+                                   }
+                                   for (auto ent : context_.scene->registry().view<NameComponent>()) {
+                                       if (context_.scene->nameOf(ent) == ref) {
+                                           return static_cast<script::Entity>(entt::to_integral(ent));
+                                       }
+                                   }
+                                   return script::kNoEntity;
+                               });
             break;
         case Kind::Graph: {
             auto g = graph(script.behaviour, error);

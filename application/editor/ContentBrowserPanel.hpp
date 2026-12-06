@@ -71,6 +71,7 @@ public:
     QString createUiDocument(QString name);
     /// Starter Lua behaviour / visual script in the open folder; their path (empty on failure).
     QString createLuaScript(QString name);
+    QString createLuaObject(QString name, const QString& scriptPath = {});
     QString createVisualScript(QString name);
     /// Moves project files into a folder (dragging them onto it).
     void moveInto(const QStringList& files, const QString& folder);
@@ -89,6 +90,7 @@ private:
     void newUiDocument();
     void newTimeline();
     void newLuaScript();
+    void newLuaObject();
     void newVisualScript();
     void newAnimatorController();
     void importFiles();

@@ -529,6 +529,7 @@ ComponentRegistry makeBuiltin() {
         d.fields = {
             R::field(&ScriptComponent::behaviour, "behaviour", "Behaviour", FieldKind::String),
             R::field(&ScriptComponent::parameters, "parameters", "Parameters", FieldKind::String),
+            R::field(&ScriptComponent::exportedJson, "exportedJson", "Exported Fields", FieldKind::String),
         };
         reg.add(std::move(d));
     }

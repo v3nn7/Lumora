@@ -507,8 +507,9 @@ struct OscillatorComponent {
 
 /// Runs a Luau script (Scripts/Player.luau / .lua) or Visual Script (Content/Logic.lgraph) while the simulation runs.
 struct ScriptComponent {
-    std::string behaviour;   // project-relative path to a .luau, .lua, or .lgraph file
-    std::string parameters;  // "speed=4, jump=6": numbers the behaviour reads with param()
+    std::string behaviour;     // project-relative path to a .lualum, .luau, .lua, or .lgraph file
+    std::string parameters;    // "speed=4, jump=6": numbers the behaviour reads with param()
+    std::string exportedJson;  // JSON object of typed --@export field overrides
 };
 
 /// Shares the entity between the players of a network game (runtime/net/NetSession.hpp): its

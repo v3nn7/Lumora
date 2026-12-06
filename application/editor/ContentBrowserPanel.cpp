@@ -378,6 +378,7 @@ void ContentBrowserPanel::populateNewMenu(QMenu& menu) {
     menu.addAction(app::theme::icon(QStringLiteral("animation")), tr("Timeline…"), this, &ContentBrowserPanel::newTimeline);
     menu.addAction(app::theme::icon(QStringLiteral("hierarchy")), tr("Visual Script…"), this, &ContentBrowserPanel::newVisualScript);
     menu.addAction(app::theme::icon(QStringLiteral("code")), tr("LuaLum Script…"), this, &ContentBrowserPanel::newLuaScript);
+    menu.addAction(app::theme::icon(QStringLiteral("code")), tr("LuaLum Object (.lobj)…"), this, &ContentBrowserPanel::newLuaObject);
     menu.addAction(app::theme::icon(QStringLiteral("animation")), tr("Animator Controller…"), this,
                    &ContentBrowserPanel::newAnimatorController);
     menu.addAction(app::theme::icon(QStringLiteral("entity")), tr("Prefab from Selection"), this,
@@ -520,6 +521,31 @@ void ContentBrowserPanel::newLuaScript() {
         return;
     }
     emit openCodeRequested(path);
+}
+
+QString ContentBrowserPanel::createLuaObject(QString name, const QString& scriptPath) {
+    if (!name.endsWith(QLatin1String(".lobj"), Qt::CaseInsensitive)) name += QStringLiteral(".lobj");
+    const QString text = QStringLiteral(
+                             "{\n"
+                             "  \"format\": \"lumora.object\",\n"
+                             "  \"version\": 1,\n"
+                             "  \"script\": \"%1\",\n"
+                             "  \"values\": {}\n"
+                             "}\n")
+                             .arg(scriptPath);
+    const QString path = QDir(current_).filePath(name);
+    return writeNewFile(path, text.toUtf8()) ? path : QString();
+}
+
+void ContentBrowserPanel::newLuaObject() {
+    const QString name = askFileName(this, tr("New LuaLum Object"), tr("Object name"), tr("ItemData"), QStringLiteral(".lobj"));
+    if (name.isEmpty()) return;
+    const QString path = createLuaObject(name);
+    if (path.isEmpty()) {
+        QMessageBox::warning(this, tr("New LuaLum Object"), tr("Could not create %1 (does it exist already?).").arg(name));
+        return;
+    }
+    emit assetSelected(path);
 }
 
 void ContentBrowserPanel::newVisualScript() {

@@ -34,6 +34,7 @@ constexpr ScriptApiEntry kApi[] = {
     {S::Behaviour, "destroy", "destroy(e?)", "Remove an entity at the end of the step"},
     {S::Behaviour, "loadScene", "loadScene(path)", "Switch to another .lscene at the end of the step"},
     {S::Behaviour, "param", "param(name, fallback?)", "Number from the Script's Parameters field"},
+    {S::Behaviour, "loadObject", "loadObject(path)", "Load a LuaLumObject (.lobj) data asset (ScriptableObject)"},
     {S::Behaviour, "exists", "exists(e?)", "Whether an entity still exists"},
     // Transform
     {S::Behaviour, "position", "position()", "This entity's position (vec3, metres)"},
@@ -292,6 +293,7 @@ constexpr ScriptApiEntry kApi[] = {
     {S::AudioBus, "Voice", "\"Voice\"", "Dialogue / voice bus"},
     // LuaLum standard gameplay framework members (LuaLum.*)
     {S::LuaLumMember, "extend", "LuaLum.extend()", "Create a new LuaLum behaviour class"},
+    {S::LuaLumMember, "loadObject", "LuaLum.loadObject(path)", "Load a LuaLumObject (.lobj) data asset (ScriptableObject)"},
     {S::LuaLumMember, "Signal", "LuaLum.Signal.new()", "Typed event emitter with connect/once/emit"},
     {S::LuaLumMember, "EventBus", "LuaLum.EventBus", "Global pub/sub event bus (on/off/emit)"},
     {S::LuaLumMember, "Tween", "LuaLum.Tween.to(target, props, duration, easing?)", "Smooth property tweening"},

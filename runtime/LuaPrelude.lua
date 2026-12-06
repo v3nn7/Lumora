@@ -171,6 +171,7 @@ function Behaviour:spawn(prefab, position) return engine.spawn(prefab, vecArgs(p
 function Behaviour:destroy(e) engine.destroy(e or self.entity) end
 function Behaviour:loadScene(path) return engine.loadScene(path) end
 function Behaviour:param(name, fallback) return engine.parameter(self.entity, name, fallback or 0) end
+function Behaviour:loadObject(path) return engine.loadObject(path) end
 function Behaviour:exists(e) return engine.getTransform(e or self.entity, 0) ~= nil end
 
 -- Transform
@@ -502,6 +503,10 @@ LuaLum = {
 
 function LuaLum.extend()
     return Behaviour:extend()
+end
+
+function LuaLum.loadObject(path)
+    return engine.loadObject(path)
 end
 
 -- LuaLum.Math

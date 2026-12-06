@@ -856,3 +856,63 @@ return L
     EXPECT_EQ(w.scene.layerName(w.scene.layerOf(probe)), "Enemy");
     EXPECT_FALSE(w.scene.canLayersCollide(*w.scene.findLayer("Player"), *w.scene.findLayer("Projectile")));
 }
+
+TEST(LuaScript, ExportedScriptFieldsAndLuaLumObjectAssets) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/WeaponData.lualum", R"(
+--@export damage number = 10 1..500
+--@export displayName string = "Rusty Sword"
+--@export tint color = (1, 1, 1)
+--@export automatic bool = false
+local WeaponData = LuaLum.extend()
+function WeaponData:totalDamage(mult)
+    return self.damage * (mult or 1)
+end
+return WeaponData
+)");
+    write(w.dir.path() / "Content/Items/LaserRifle.lobj", R"({
+  "format": "lumora.object",
+  "version": 1,
+  "script": "Scripts/WeaponData.lualum",
+  "values": {
+    "damage": 35,
+    "displayName": "Laser Rifle",
+    "tint": [0.2, 0.8, 1.0],
+    "automatic": true
+  }
+})");
+    write(w.dir.path() / "Scripts/Equip.lualum", R"(
+--@export speed number = 5 0..50
+--@export heroName string = "Alex"
+--@export offset vec3 = (1, 2, 3)
+--@export target entity
+--@export weapon object
+local Equip = LuaLum.extend()
+function Equip:start()
+    assert(self.speed == 12)
+    assert(self.heroName == "Nova")
+    assert(self.offset.x == 4 and self.offset.y == 5 and self.offset.z == 6)
+    assert(self.target ~= nil and self:name(self.target) == "TargetDummy")
+    local wpn = self:loadObject(self.weapon)
+    assert(wpn ~= nil)
+    assert(wpn.damage == 35)
+    assert(wpn.displayName == "Laser Rifle")
+    assert(wpn.automatic == true)
+    assert(wpn.tint.z == 1.0)
+    assert(wpn:totalDamage(2) == 70)
+    self:setPosition(vec3(wpn:totalDamage(2), self.speed, 0))
+end
+return Equip
+)");
+    const entt::entity dummy = w.scene.createEntity("TargetDummy");
+    const entt::entity holder = w.add("Holder", "Scripts/Equip.lualum");
+    auto& sc = w.scene.registry().get<ScriptComponent>(holder);
+    sc.exportedJson = std::string(R"({"speed":12,"heroName":"Nova","offset":[4,5,6],"target":")") +
+                      w.scene.uuidOf(dummy).toString() +
+                      R"(","weapon":"Content/Items/LaserRifle.lobj"})";
+
+    w.start();
+    w.sim->step();
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(holder).position.x, 70.0f);
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(holder).position.y, 12.0f);
+}

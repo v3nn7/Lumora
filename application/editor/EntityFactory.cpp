@@ -55,7 +55,7 @@ void populateCreateMenu(QMenu& menu, EditorContext& ctx, bool asChild) {
                 sp.size = {16.0f, 9.0f};
                 sp.sortingLayer = -10;
                 auto& px = scene.registry().emplace<Parallax2DComponent>(e);
-                px.parallaxFactor = {0.35f, 0.2f};
+                px.factor = {0.35f, 0.2f};
             }, asChild);
         });
 

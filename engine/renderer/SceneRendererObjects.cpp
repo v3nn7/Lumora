@@ -254,7 +254,7 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
             // still culling off-screen characters behind the camera.
             const glm::vec3 cullExtent = c.gpuMesh->skinned() ? (p.extent * 1.6f + glm::vec3(0.5f)) : p.extent;
             p.visible = !settings.frustumCulling || frustum.intersectsAabb(p.center, cullExtent);
-            if (!p.visible && !anyShadows) continue;
+            if (!p.visible && !anyShadows && !f.reflections) continue;
             const MeshRendererComponent& mesh = *c.mesh;
             const MaterialAsset* mat = c.material.get();
             GpuObject& obj = p.object;
@@ -574,6 +574,71 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
         waters.push_back(static_cast<std::uint32_t>(objects.size()));
         objects.push_back(obj);
     }
+    // World-space reflection proxies (appended at the tail of frame.objects without frustum
+    // culling) so SSR can ray-trace off-screen and behind-camera objects seamlessly in 360°.
+    f.reflectionProxyStart = 0u;
+    f.reflectionProxyCount = 0u;
+    if (f.reflections && objects.size() < 65535u) {
+        struct ProxyPick {
+            std::size_t idx = 0;
+            float score = 0.0f;
+        };
+        std::vector<ProxyPick> picks;
+        picks.reserve(candidates.size());
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            const Candidate& c = candidates[i];
+            const MaterialAsset* mat = c.material.get();
+            const float opacity = mat != nullptr ? mat->opacity : c.mesh->opacity;
+            const float transmission = mat != nullptr ? mat->transmission : 0.0f;
+            if (opacity < 0.999f || transmission > 0.001f) continue;
+            const Prepared& p = prepared[i];
+            const float radius = glm::length(p.extent);
+            // Distance from camera to nearest point on the proxy's bounding sphere so nearby floors/walls stay prioritised.
+            const float score = std::max(glm::length(p.center - camera.position) - radius, 0.0f);
+            picks.push_back({i, score});
+        }
+        constexpr std::size_t kMaxReflectionProxies = 128u;
+        const std::size_t maxAllowed = std::min<std::size_t>(kMaxReflectionProxies, 65535u - objects.size());
+        if (picks.size() > maxAllowed) {
+            std::ranges::nth_element(picks, picks.begin() + static_cast<std::ptrdiff_t>(maxAllowed), std::less<>{}, &ProxyPick::score);
+            picks.resize(maxAllowed);
+        }
+        const std::uint32_t proxyStart = static_cast<std::uint32_t>(objects.size());
+        for (const ProxyPick& pick : picks) {
+            const Candidate& c = candidates[pick.idx];
+            const Prepared& p = prepared[pick.idx];
+            glm::mat4 unitWorld = *c.world;
+            float shapeId = 0.0f;
+            if (c.pattern >= 2.5f || !c.mesh->meshAsset.empty()) {
+                const glm::vec3 bCenter = (c.gpuMesh->bounds.min + c.gpuMesh->bounds.max) * 0.5f;
+                const glm::vec3 bSize = glm::max(c.gpuMesh->bounds.max - c.gpuMesh->bounds.min, glm::vec3(0.02f));
+                unitWorld = (*c.world) * glm::translate(glm::mat4(1.0f), bCenter) * glm::scale(glm::mat4(1.0f), bSize);
+                shapeId = 0.0f;  // oriented bounding box
+            } else {
+                shapeId = static_cast<float>(static_cast<std::int32_t>(c.mesh->mesh));
+            }
+            if (std::abs(glm::determinant(unitWorld)) < 1e-8f) continue;
+            GpuObject proxy = p.object;
+            proxy.world = unitWorld;
+            proxy.previousWorld = glm::inverse(unitWorld);
+            proxy.normalMatrix = glm::mat4(glm::transpose(glm::inverse(glm::mat3(unitWorld))));
+            proxy.flags.x = 0.0f;  // never bake editor selection glow into reflections
+            proxy.flags.w = shapeId;
+            const float boundRadius = glm::length(p.extent) + 0.02f;
+            proxy.surface = glm::vec4(boundRadius, p.center.x, p.center.y, p.center.z);
+            if (proxy.textures.x == kNoTexture && settings.assets != nullptr) {
+                const MaterialAsset* m = c.material.get();
+                const std::string& baseMap = m != nullptr ? m->baseColorTexture : c.mesh->baseColorTexture;
+                if (!baseMap.empty()) {
+                    proxy.textures.x = ctx_.textures().index(*settings.assets, baseMap, TextureKind::Color, settings.blockOnAssets, 256.0f);
+                }
+            }
+            objects.push_back(proxy);
+        }
+        f.reflectionProxyStart = proxyStart;
+        f.reflectionProxyCount = static_cast<std::uint32_t>(objects.size()) - proxyStart;
+    }
+
     if (objects.empty()) objects.emplace_back();  // structured buffers may not be empty
     if (joints.empty()) joints.emplace_back(1.0f);
     frame.objects.write(gpu, std::as_bytes(std::span(objects)), DynamicBuffer::Kind::Structured, sizeof(GpuObject),

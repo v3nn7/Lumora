@@ -2177,6 +2177,71 @@ TEST_F(RendererTest, ScreenSpaceReflectionsPersistAtCloseRange) {
     }
 }
 
+TEST_F(RendererTest, ScreenSpaceReflectionsShowOffscreenObjectsWhenZoomedIn) {
+    auto scene = sceneWithSun();
+    scene->environment().fogDensity = 0.0f;
+
+    // Mirror-shiny sphere filling most of the zoomed-in frame.
+    const auto mirror = scene->createEntity("MirrorSphere");
+    auto& mm = scene->registry().emplace<MeshRendererComponent>(mirror);
+    mm.mesh = MeshPrimitive::Sphere;
+    mm.baseColor = {1.0f, 1.0f, 1.0f};
+    mm.metallic = 1.0f;
+    mm.roughness = 0.04f;
+    scene->registry().get<TransformComponent>(mirror).position = {0.0f, 1.7f, 0.0f};
+
+    // Bright red sphere directly below — completely off the bottom of the zoomed-in screen.
+    const auto below = scene->createEntity("BelowRed");
+    auto& bm = scene->registry().emplace<MeshRendererComponent>(below);
+    bm.mesh = MeshPrimitive::Sphere;
+    bm.baseColor = {0.0f, 0.0f, 0.0f};
+    bm.emissive = {1.0f, 0.0f, 0.0f};
+    bm.emissiveStrength = 2.0f;
+    scene->registry().get<TransformComponent>(below).position = {0.0f, 0.45f, 0.0f};
+
+    // Bright green cube directly behind the camera — impossible for pure SSR alone.
+    const auto behind = scene->createEntity("BehindGreen");
+    auto& gm = scene->registry().emplace<MeshRendererComponent>(behind);
+    gm.mesh = MeshPrimitive::Cube;
+    gm.baseColor = {0.0f, 0.0f, 0.0f};
+    gm.emissive = {0.0f, 1.0f, 0.0f};
+    gm.emissiveStrength = 2.0f;
+    auto& gt = scene->registry().get<TransformComponent>(behind);
+    gt.position = {0.0f, 1.7f, 3.0f};
+    gt.scale = {2.0f, 2.0f, 0.5f};
+
+    scene->updateWorldTransforms();
+
+    // Zoom right up to the mirror sphere so BelowRed is off-screen and BehindGreen is behind the camera.
+    FlyCameraController cam;
+    cam.setPosition({0.0f, 1.7f, 1.15f});
+    cam.lookAt({0.0f, 1.7f, 0.0f});
+    const glm::uvec2 size(256, 192);
+    const CameraView view = cam.view(static_cast<float>(size.x) / static_cast<float>(size.y));
+
+    RenderSettings settings;
+    settings.bloom = false;
+    settings.shadows = false;
+    settings.ambientOcclusion = false;
+    settings.screenSpaceReflections = true;
+
+    auto img = renderer_->capture(*scene, view, {size.x, size.y}, settings);
+    ASSERT_TRUE(img.has_value());
+
+    // Centre of mirror sphere reflects straight back toward +Z (BehindGreen behind the camera).
+    const auto centerPx = pixel(*img, static_cast<int>(size.x / 2), static_cast<int>(size.y / 2));
+    EXPECT_GT(int(centerPx.g), int(centerPx.r) + 60)
+        << "mirror sphere should reflect off-screen green cube behind the camera";
+    EXPECT_GT(int(centerPx.g), int(centerPx.b) + 60)
+        << "mirror sphere should reflect off-screen green cube behind the camera";
+
+    // Lower hemisphere of mirror sphere reflects downward toward BelowRed (off the bottom of the screen).
+    const glm::ivec2 lower = toPixel(view, {0.0f, 1.32f, 0.32f}, size);
+    const auto lowerPx = pixel(*img, lower.x, lower.y);
+    EXPECT_GT(int(lowerPx.r), int(lowerPx.g) + 60)
+        << "mirror sphere should still reflect the off-screen red sphere below it when zoomed in";
+}
+
 #include "renderer/ReflectionProbes.hpp"
 
 TEST_F(RendererTest, BakedReflectionProbesReflectTheirSurroundings) {

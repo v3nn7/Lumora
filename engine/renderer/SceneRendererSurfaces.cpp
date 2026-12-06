@@ -672,6 +672,9 @@ void SceneRenderer::addSurfacePasses(SceneFrame& f) {
         const RGImage reflected = graph.createImage("SceneColorReflections", {ctx_.hdrFormat(), extent.width, extent.height, true});
         nvrhi::IDescriptorTable* bindlessTable = ctx_.bindless().table();
         PushConstants pc;
+        const std::uint32_t packedProxies =
+            (f.reflectionProxyStart & 0xFFFFu) | ((f.reflectionProxyCount & 0xFFFFu) << 16u);
+        pc.param0 = std::bit_cast<float>(packedProxies);
         pc.param1 = std::max(settings.reflectionDistance, 0.1f);
         pc.param2 = std::clamp(settings.reflectionRoughness, 0.05f, 1.0f);
         pc.param3 = static_cast<float>(taaFrame_ % 1024u);

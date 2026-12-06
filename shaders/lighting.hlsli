@@ -366,7 +366,7 @@ float3 evaluateAmbient(Surface s, out float3 specularWeight, bool hasSdfGi, floa
     float3 R = reflect(-s.view, s.normal);
 
     float3 diffuseLight;
-#if defined(LUMORA_STAGE_FRAG)
+#if defined(LUMORA_STAGE_FRAG) || defined(LUMORA_STAGE_COMP)
     if (environmentEnabled()) {
         diffuseLight = environmentIrradiance(s.normal);  // SH9
     } else

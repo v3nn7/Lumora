@@ -58,8 +58,10 @@ public:
         float distance = 0.0f;
     };
     /// Closest body hit by a ray (direction need not be normalised), within maxDistance.
+    /// `layerMask` is a 32-bit physics-layer bitmask (default: all 32 layers).
     [[nodiscard]] std::optional<RayHit> raycast(const glm::vec3& origin, const glm::vec3& direction,
-                                                float maxDistance) const;
+                                                float maxDistance,
+                                                std::uint32_t layerMask = 0xFFFFFFFFu) const;
     // Characters (CharacterControllerComponent).
     /// Desired walking velocity (m/s, world space; the vertical part is ignored: gravity and jumps own it).
     bool moveCharacter(entt::entity entity, const glm::vec3& velocity);

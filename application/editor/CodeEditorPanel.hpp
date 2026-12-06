@@ -83,7 +83,8 @@ public:
     void paintLineNumbers(class QPaintEvent* event);
     using StringListProvider = std::function<QStringList()>;
     void setAnalyzer(LuauAnalyzer* analyzer) noexcept { analyzer_ = analyzer; }
-    void setDynamicProviders(StringListProvider tagsProvider, StringListProvider uiWidgetsProvider);
+    void setDynamicProviders(StringListProvider tagsProvider, StringListProvider uiWidgetsProvider,
+                             StringListProvider layersProvider = {});
     /// Shows a parameter-signature tooltip when the cursor is inside a LuaLum API call `func(...)`.
     void showCallTip();
     void setDiagnostics(std::vector<LuauDiagnostic> diagnostics);
@@ -103,6 +104,8 @@ public:
     void setPausedLine(int line);  // 0 = not paused
     [[nodiscard]] int pausedLine() const noexcept { return pausedLine_; }
     [[nodiscard]] int lineAtY(int y) const;
+    void adjustFontSize(double deltaPoints);
+    void resetFontSize();
 
 signals:
     void saved(const QString& path);
@@ -115,6 +118,7 @@ protected:
     bool viewportEvent(QEvent* e) override;
     void paintEvent(QPaintEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
+    void wheelEvent(QWheelEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
 
 private:
@@ -129,6 +133,7 @@ private:
     LuauAnalyzer* analyzer_ = nullptr;
     StringListProvider tagsProvider_;
     StringListProvider uiWidgetsProvider_;
+    StringListProvider layersProvider_;
     std::vector<LuauDiagnostic> diagnostics_;
     std::vector<RemoteCodeCursor> remoteCursors_;
     bool applyingRemote_ = false;
@@ -138,6 +143,7 @@ private:
     int completionStart_ = 0;  // where the word being completed starts (document position)
     std::set<int> breakpoints_;
     int pausedLine_ = 0;
+    double defaultFontPt_ = 10.0;
 };
 
 /// The editor's code panel: tabs of open files (Scripts/*.luau / *.lua and project text/JSON files),
@@ -150,8 +156,9 @@ public:
 
     /// Sets the project root so Luau `require(...)` resolves Scripts/*.luau and *.lua.
     void setProjectRoot(const QString& root);
-    /// Provides dynamic scene tags and UI widget names for string-literal autocomplete.
-    void setDynamicProviders(CodeEdit::StringListProvider tagsProvider, CodeEdit::StringListProvider uiWidgetsProvider);
+    /// Provides dynamic scene tags, UI widget names, and physics layers for string-literal autocomplete.
+    void setDynamicProviders(CodeEdit::StringListProvider tagsProvider, CodeEdit::StringListProvider uiWidgetsProvider,
+                             CodeEdit::StringListProvider layersProvider = {});
     /// Opens a file (or switches to it if it is open already).
     CodeEdit* openFile(const QString& path, int line = 0);
     /// Runs Luau syntax + type + lint analysis on `edit` (or the current tab); true if no errors.
@@ -204,6 +211,7 @@ private:
     std::unique_ptr<LuauAnalyzer> analyzer_;
     CodeEdit::StringListProvider tagsProvider_;
     CodeEdit::StringListProvider uiWidgetsProvider_;
+    CodeEdit::StringListProvider layersProvider_;
     QString projectRoot_;
     QTimer* liveCheckTimer_ = nullptr;
     QTimer* collabEditTimer_ = nullptr;

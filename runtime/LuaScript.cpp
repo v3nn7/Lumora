@@ -5,6 +5,8 @@
 
 #include "runtime/ScriptNames.hpp"
 
+#include <nlohmann/json.hpp>
+
 extern "C" {
 #include <lauxlib.h>
 #include <lua.h>
@@ -136,8 +138,16 @@ int lAddForce(lua_State* L) {
 int lRaycast(lua_State* L) {
     const float origin[3] = {num(L, 1), num(L, 2), num(L, 3)};
     const float dir[3] = {num(L, 4), num(L, 5), num(L, 6)};
+    const float maxDist = optNum(L, 7, 100.0f);
     script::RayHit hit;
-    if (api(L).raycast(ctx(L), origin, dir, optNum(L, 7, 100.0f), &hit) == 0) return pushBool(L, false);
+    int ok = 0;
+    if (lua_gettop(L) >= 8 && !lua_isnil(L, 8) && api(L).raycastMasked != nullptr) {
+        const auto mask = static_cast<std::uint32_t>(luaL_checkinteger(L, 8));
+        ok = api(L).raycastMasked(ctx(L), origin, dir, maxDist, mask, &hit);
+    } else {
+        ok = api(L).raycast(ctx(L), origin, dir, maxDist, &hit);
+    }
+    if (ok == 0) return pushBool(L, false);
     pushEntity(L, hit.entity);
     pushVec(L, &hit.point.x);
     pushVec(L, &hit.normal.x);
@@ -545,6 +555,215 @@ int lFindAllWithTag(lua_State* L) {
     return 1;
 }
 
+void pushVec3Table(lua_State* L, float x, float y, float z) {
+    lua_getglobal(L, "vec3");
+    if (lua_isfunction(L, -1)) {
+        lua_pushnumber(L, x);
+        lua_pushnumber(L, y);
+        lua_pushnumber(L, z);
+        if (lua_pcall(L, 3, 1, 0) == LUA_OK) return;
+        lua_pop(L, 1);
+    } else {
+        lua_pop(L, 1);
+    }
+    lua_createtable(L, 0, 3);
+    lua_pushnumber(L, x);
+    lua_setfield(L, -2, "x");
+    lua_pushnumber(L, y);
+    lua_setfield(L, -2, "y");
+    lua_pushnumber(L, z);
+    lua_setfield(L, -2, "z");
+}
+
+void pushJsonValueToLua(lua_State* L, const nlohmann::json& v, bool preferVec3 = false) {
+    if (v.is_boolean()) {
+        lua_pushboolean(L, v.get<bool>() ? 1 : 0);
+    } else if (v.is_number()) {
+        lua_pushnumber(L, v.get<double>());
+    } else if (v.is_string()) {
+        const std::string& s = v.get_ref<const std::string&>();
+        lua_pushlstring(L, s.data(), s.size());
+    } else if (v.is_array()) {
+        if (preferVec3 && v.size() == 3 && v[0].is_number() && v[1].is_number() && v[2].is_number()) {
+            pushVec3Table(L, v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+            return;
+        }
+        lua_createtable(L, static_cast<int>(v.size()), 0);
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            pushJsonValueToLua(L, v[i], false);
+            lua_rawseti(L, -2, static_cast<int>(i + 1));
+        }
+    } else if (v.is_object()) {
+        if (preferVec3 && v.contains("x") && v.contains("y") && v.contains("z") &&
+            v["x"].is_number() && v["y"].is_number() && v["z"].is_number()) {
+            pushVec3Table(L, v["x"].get<float>(), v["y"].get<float>(), v["z"].get<float>());
+            return;
+        }
+        lua_createtable(L, 0, static_cast<int>(v.size()));
+        for (const auto& [k, val] : v.items()) {
+            lua_pushlstring(L, k.data(), k.size());
+            pushJsonValueToLua(L, val, false);
+            lua_rawset(L, -3);
+        }
+    } else {
+        lua_pushnil(L);
+    }
+}
+
+int lLoadObject(lua_State* L) {
+    const char* rawPath = luaL_checkstring(L, 1);
+    if (rawPath == nullptr || rawPath[0] == '\0') {
+        lua_pushnil(L);
+        return 1;
+    }
+    std::string relPath(rawPath);
+    std::replace(relPath.begin(), relPath.end(), '\\', '/');
+    if (relPath.find("..") != std::string::npos || relPath.front() == '/') {
+        lua_pushnil(L);
+        return 1;
+    }
+    std::string jsonText;
+    if (auto pakBytes = PakReader::readGlobal(relPath)) {
+        jsonText.assign(reinterpret_cast<const char*>(pakBytes->data()), pakBytes->size());
+    } else {
+        std::ifstream in(hostOf(L).projectRoot() / relPath, std::ios::binary);
+        if (!in) {
+            lua_pushnil(L);
+            return 1;
+        }
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        jsonText = ss.str();
+    }
+    nlohmann::json doc = nlohmann::json::parse(jsonText, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object()) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const std::string scriptPath = doc.value("script", std::string{});
+    lua_createtable(L, 0, 8);  // result table
+    std::vector<LuaParamDecl> decls;
+    if (!scriptPath.empty()) {
+        std::string err;
+        const int classRef = hostOf(L).loadClassForObject(scriptPath, err);
+        if (classRef != LUA_NOREF) {
+            pushRef(L, classRef);
+            lua_setmetatable(L, -2);
+        }
+        std::string src;
+        if (auto pakSrc = PakReader::readGlobal(scriptPath)) {
+            src.assign(reinterpret_cast<const char*>(pakSrc->data()), pakSrc->size());
+        } else {
+            std::ifstream sin(hostOf(L).projectRoot() / scriptPath, std::ios::binary);
+            if (sin) {
+                std::ostringstream ss;
+                ss << sin.rdbuf();
+                src = ss.str();
+            }
+        }
+        if (!src.empty()) decls = parseLuaLumParams(src);
+    }
+    for (const LuaParamDecl& d : decls) {
+        switch (d.kind) {
+            case LuaParamDecl::Kind::Bool:
+                lua_pushboolean(L, d.defaultValue != 0.0f ? 1 : 0);
+                break;
+            case LuaParamDecl::Kind::Number:
+                lua_pushnumber(L, d.defaultValue);
+                break;
+            case LuaParamDecl::Kind::String:
+            case LuaParamDecl::Kind::Prefab:
+            case LuaParamDecl::Kind::Object:
+                lua_pushlstring(L, d.defaultString.data(), d.defaultString.size());
+                break;
+            case LuaParamDecl::Kind::Vec3:
+            case LuaParamDecl::Kind::Color:
+                pushVec3Table(L, d.defaultVec3[0], d.defaultVec3[1], d.defaultVec3[2]);
+                break;
+            case LuaParamDecl::Kind::Entity:
+                lua_pushnil(L);
+                break;
+        }
+        lua_setfield(L, -2, d.name.c_str());
+    }
+    if (const auto vals = doc.find("values"); vals != doc.end() && vals->is_object()) {
+        for (const auto& [k, v] : vals->items()) {
+            bool isVec = false;
+            for (const LuaParamDecl& d : decls) {
+                if (d.name == k && (d.kind == LuaParamDecl::Kind::Vec3 || d.kind == LuaParamDecl::Kind::Color)) {
+                    isVec = true;
+                    break;
+                }
+            }
+            pushJsonValueToLua(L, v, isVec);
+            lua_setfield(L, -2, k.c_str());
+        }
+    }
+    return 1;
+}
+
+int lGetLayer(lua_State* L) {
+    if (api(L).getLayer == nullptr) {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+    lua_pushinteger(L, api(L).getLayer(ctx(L), checkEntity(L, 1)));
+    return 1;
+}
+
+int lSetLayer(lua_State* L) {
+    if (api(L).setLayer == nullptr) return pushBool(L, false);
+    const Entity e = checkEntity(L, 1);
+    const int layer = static_cast<int>(luaL_checkinteger(L, 2));
+    return pushBool(L, api(L).setLayer(ctx(L), e, layer) != 0);
+}
+
+int lFindLayer(lua_State* L) {
+    if (api(L).findLayer == nullptr) {
+        lua_pushinteger(L, -1);
+        return 1;
+    }
+    lua_pushinteger(L, api(L).findLayer(ctx(L), luaL_checkstring(L, 1)));
+    return 1;
+}
+
+int lGetLayerName(lua_State* L) {
+    if (api(L).getLayerName == nullptr) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    const char* name = api(L).getLayerName(ctx(L), static_cast<int>(luaL_checkinteger(L, 1)));
+    lua_pushstring(L, name != nullptr ? name : "");
+    return 1;
+}
+
+int lGetLayersCollide(lua_State* L) {
+    if (api(L).getLayersCollide == nullptr) return pushBool(L, true);
+    const int a = static_cast<int>(luaL_checkinteger(L, 1));
+    const int b = static_cast<int>(luaL_checkinteger(L, 2));
+    return pushBool(L, api(L).getLayersCollide(ctx(L), a, b) != 0);
+}
+
+int lSetLayersCollide(lua_State* L) {
+    if (api(L).setLayersCollide != nullptr) {
+        const int a = static_cast<int>(luaL_checkinteger(L, 1));
+        const int b = static_cast<int>(luaL_checkinteger(L, 2));
+        api(L).setLayersCollide(ctx(L), a, b, truthy(L, 3) ? 1 : 0);
+    }
+    return 0;
+}
+
+int lCreateEntity(lua_State* L) {
+    if (api(L).createEntity == nullptr) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const char* kind = luaL_optstring(L, 1, "Empty");
+    const Entity parent = lua_isnumber(L, 2) ? static_cast<Entity>(lua_tointeger(L, 2)) : kNoEntity;
+    pushEntity(L, api(L).createEntity(ctx(L), kind, parent));
+    return 1;
+}
+
 const luaL_Reg kEngine[] = {
     {"log", lLog}, {"find", lFind}, {"findAll", lFindAll}, {"name", lName},
     {"getTransform", lGetTransform}, {"setTransform", lSetTransform}, {"keyDown", lKeyDown}, {"time", lTime},
@@ -562,6 +781,9 @@ const luaL_Reg kEngine[] = {
     {"gameMenu", lGameMenu}, {"timeline", lTimeline}, {"names", lNames}, {"network", lNetwork}, {"rpc", lRpc},
     {"netEntity", lNetEntity}, {"netValue", lNetValue}, {"sprite2d", lSprite2d},
     {"getTag", lGetTag}, {"setTag", lSetTag}, {"findWithTag", lFindWithTag}, {"findAllWithTag", lFindAllWithTag},
+    {"getLayer", lGetLayer}, {"setLayer", lSetLayer}, {"findLayer", lFindLayer}, {"getLayerName", lGetLayerName},
+    {"getLayersCollide", lGetLayersCollide}, {"setLayersCollide", lSetLayersCollide},
+    {"loadObject", lLoadObject}, {"createEntity", lCreateEntity},
     {nullptr, nullptr},
 };
 
@@ -585,7 +807,8 @@ bool safeRelative(std::string_view relative) {
 /// Compiles LuaLum (Lua 5.4.8) source text and pushes the chunk onto the stack (text-only sandbox).
 bool compileAndLoad(lua_State* L, std::string_view code, const std::string& chunkName, int envIdx, bool,
                     std::string& error) {
-    const int status = luaL_loadbufferx(L, code.data(), code.size(), chunkName.c_str(), "t");
+    const std::string preprocessed = preprocessLuaLumSource(code);
+    const int status = luaL_loadbufferx(L, preprocessed.data(), preprocessed.size(), chunkName.c_str(), "t");
     if (status != LUA_OK) {
         const char* msg = lua_tostring(L, -1);
         error = msg != nullptr ? msg : "failed to compile LuaLum chunk";
@@ -1123,17 +1346,35 @@ int LuaHost::loadClass(const std::string& file, std::string& error) {
             return LUA_NOREF;
         }
     }
+    int envRef = LUA_NOREF;
+    lua_getfield(L_, LUA_REGISTRYINDEX, "lumora.host");
+    lua_getfield(L_, -1, "makeScriptEnv");
+    lua_remove(L_, -2);
+    if (lua_isfunction(L_, -1) && protectedCall(0, 1, error)) {
+        lua_pushvalue(L_, -1);
+        envRef = takeRef(L_);
+        lua_setupvalue(L_, -2, 1);  // set _ENV of loaded chunk
+    } else {
+        lua_pop(L_, 1);
+    }
     if (!protectedCall(0, 1, error)) {
+        if (envRef != LUA_NOREF) releaseRef(L_, envRef);
         classes_[file] = {LUA_NOREF, modified};
         return LUA_NOREF;
     }
-    // lumora.class(result, file)
+    // lumora.class(result, file, env)
     lua_getfield(L_, LUA_REGISTRYINDEX, "lumora.host");
     lua_getfield(L_, -1, "class");
     lua_remove(L_, -2);
     lua_insert(L_, -2);
     lua_pushstring(L_, file.c_str());
-    if (!protectedCall(2, 1, error)) {
+    if (envRef != LUA_NOREF) {
+        pushRef(L_, envRef);
+        releaseRef(L_, envRef);
+    } else {
+        lua_pushnil(L_);
+    }
+    if (!protectedCall(3, 1, error)) {
         classes_[file] = {LUA_NOREF, modified};
         return LUA_NOREF;
     }
@@ -1161,6 +1402,118 @@ std::unique_ptr<LuaInstance> LuaHost::create(const std::string& file, Entity ent
     if (!protectedCall(2, 1, error)) return nullptr;
     const int ref = takeRef(L_);
     return std::unique_ptr<LuaInstance>(new LuaInstance(*this, ref, file));
+}
+
+void LuaHost::applyExports(LuaInstance& instance, std::string_view parameters, std::string_view exportedJson,
+                           const std::function<script::Entity(std::string_view)>& resolveEntity) {
+    if (L_ == nullptr || !ready_ || instance.ref_ == LUA_NOREF) return;
+
+    std::string source;
+    if (auto pakBytes = PakReader::readGlobal(instance.file_)) {
+        source.assign(reinterpret_cast<const char*>(pakBytes->data()), pakBytes->size());
+    } else {
+        std::ifstream in(root_ / instance.file_, std::ios::binary);
+        if (in) {
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            source = ss.str();
+        }
+    }
+    const std::vector<LuaParamDecl> decls = source.empty() ? std::vector<LuaParamDecl>{} : parseLuaLumParams(source);
+
+    pushRef(L_, instance.ref_);  // stack: [self]
+    for (const LuaParamDecl& d : decls) {
+        switch (d.kind) {
+            case LuaParamDecl::Kind::Bool:
+                lua_pushboolean(L_, d.defaultValue != 0.0f ? 1 : 0);
+                break;
+            case LuaParamDecl::Kind::Number:
+                lua_pushnumber(L_, d.defaultValue);
+                break;
+            case LuaParamDecl::Kind::String:
+            case LuaParamDecl::Kind::Prefab:
+            case LuaParamDecl::Kind::Object:
+                lua_pushlstring(L_, d.defaultString.data(), d.defaultString.size());
+                break;
+            case LuaParamDecl::Kind::Vec3:
+            case LuaParamDecl::Kind::Color:
+                pushVec3Table(L_, d.defaultVec3[0], d.defaultVec3[1], d.defaultVec3[2]);
+                break;
+            case LuaParamDecl::Kind::Entity:
+                if (resolveEntity && !d.defaultString.empty()) {
+                    const Entity e = resolveEntity(d.defaultString);
+                    if (e != kNoEntity) lua_pushnumber(L_, static_cast<double>(e));
+                    else lua_pushnil(L_);
+                } else {
+                    lua_pushnil(L_);
+                }
+                break;
+        }
+        lua_setfield(L_, -2, d.name.c_str());
+    }
+
+    // Apply legacy `parameters` ("speed=4, flag=1")
+    auto trim = [](std::string_view v) {
+        while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
+        while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.remove_suffix(1);
+        return v;
+    };
+    std::string_view rest = parameters;
+    while (!rest.empty()) {
+        const std::size_t end = rest.find_first_of(",;");
+        const std::string_view item = rest.substr(0, end);
+        rest = end == std::string_view::npos ? std::string_view() : rest.substr(end + 1);
+        const std::size_t eq = item.find('=');
+        if (eq == std::string_view::npos) continue;
+        const std::string key(trim(item.substr(0, eq)));
+        const std::string valStr(trim(item.substr(eq + 1)));
+        if (key.empty() || valStr.empty()) continue;
+        char* endPtr = nullptr;
+        const double numVal = std::strtod(valStr.c_str(), &endPtr);
+        if (endPtr == valStr.c_str() || *endPtr != '\0') continue;
+        bool isBool = false;
+        for (const LuaParamDecl& d : decls) {
+            if (d.name == key && d.kind == LuaParamDecl::Kind::Bool) {
+                isBool = true;
+                break;
+            }
+        }
+        if (isBool) lua_pushboolean(L_, numVal != 0.0 ? 1 : 0);
+        else lua_pushnumber(L_, numVal);
+        lua_setfield(L_, -2, key.c_str());
+    }
+
+    // Apply typed JSON overrides (`exportedJson`)
+    if (!exportedJson.empty()) {
+        const nlohmann::json ov = nlohmann::json::parse(exportedJson, nullptr, false);
+        if (ov.is_object()) {
+            for (const auto& [k, v] : ov.items()) {
+                LuaParamDecl::Kind kind = LuaParamDecl::Kind::String;
+                bool hasDecl = false;
+                for (const LuaParamDecl& d : decls) {
+                    if (d.name == k) {
+                        kind = d.kind;
+                        hasDecl = true;
+                        break;
+                    }
+                }
+                if (hasDecl && kind == LuaParamDecl::Kind::Entity) {
+                    if (v.is_string() && resolveEntity) {
+                        const Entity e = resolveEntity(v.get<std::string>());
+                        if (e != kNoEntity) lua_pushnumber(L_, static_cast<double>(e));
+                        else lua_pushnil(L_);
+                    } else {
+                        lua_pushnil(L_);
+                    }
+                } else {
+                    const bool preferVec = hasDecl && (kind == LuaParamDecl::Kind::Vec3 || kind == LuaParamDecl::Kind::Color);
+                    pushJsonValueToLua(L_, v, preferVec);
+                }
+                lua_setfield(L_, -2, k.c_str());
+            }
+        }
+    }
+    lua_pop(L_, 1);  // pop self
 }
 
 bool LuaHost::rebindInstance(LuaInstance& instance, std::string& error) {
@@ -1238,6 +1591,40 @@ LuaInstance::~LuaInstance() {
     if (host_.L_ != nullptr && ref_ != LUA_NOREF) releaseRef(host_.L_, ref_);
 }
 
+struct CurrentSelfGuard {
+    lua_State* L = nullptr;
+    int prevRef = LUA_NOREF;
+    CurrentSelfGuard(lua_State* state, int selfRef) : L(state) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "lumora.host");
+        lua_getfield(L, -1, "setCurrentSelf");
+        lua_remove(L, -2);
+        if (lua_isfunction(L, -1)) {
+            pushRef(L, selfRef);
+            if (lua_pcall(L, 1, 1, 0) == LUA_OK) {
+                prevRef = takeRef(L);
+            } else {
+                lua_pop(L, 1);
+            }
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    ~CurrentSelfGuard() {
+        if (L == nullptr) return;
+        lua_getfield(L, LUA_REGISTRYINDEX, "lumora.host");
+        lua_getfield(L, -1, "setCurrentSelf");
+        lua_remove(L, -2);
+        if (lua_isfunction(L, -1)) {
+            if (prevRef != LUA_NOREF) pushRef(L, prevRef);
+            else lua_pushnil(L);
+            if (lua_pcall(L, 1, 0, 0) != LUA_OK) lua_pop(L, 1);
+        } else {
+            lua_pop(L, 1);
+        }
+        if (prevRef != LUA_NOREF) releaseRef(L, prevRef);
+    }
+};
+
 // kind: 0 no argument, 1 number, 2 entity
 bool LuaInstance::call(const char* method, int kind, double number) {
     lua_State* L = host_.L_;
@@ -1247,6 +1634,7 @@ bool LuaInstance::call(const char* method, int kind, double number) {
         lua_pop(L, 2);
         return true;  // the behaviour does not define it
     }
+    CurrentSelfGuard selfGuard(L, ref_);
     lua_insert(L, -2);  // method, self
     int args = 1;
     if (kind == 1) {
@@ -1277,6 +1665,7 @@ bool LuaInstance::network(const net::NetScriptEvent& event) {
         lua_pop(L, 2);
         return true;  // the behaviour does not define it
     }
+    CurrentSelfGuard selfGuard(L, ref_);
     lua_insert(L, -2);  // method, self
     int args = 1;
     switch (event.kind) {
@@ -1313,7 +1702,8 @@ bool LuaHost::checkSyntax(std::string_view code, std::string_view chunkName, std
         return false;
     }
     const std::string label = chunkName.empty() ? std::string("=script.lualum") : ("=" + std::string(chunkName));
-    const int status = luaL_loadbufferx(L, code.data(), code.size(), label.c_str(), "t");
+    const std::string preprocessed = preprocessLuaLumSource(code);
+    const int status = luaL_loadbufferx(L, preprocessed.data(), preprocessed.size(), label.c_str(), "t");
     if (status != LUA_OK) {
         const char* msg = lua_tostring(L, -1);
         error = msg != nullptr ? msg : "syntax error";
@@ -1334,7 +1724,8 @@ bool LuaHost::compileBytecode(std::string_view code, std::string_view chunkName,
         return false;
     }
     const std::string label = chunkName.empty() ? std::string("=script.lualum") : ("=" + std::string(chunkName));
-    if (luaL_loadbufferx(L, code.data(), code.size(), label.c_str(), "t") != LUA_OK) {
+    const std::string preprocessed = preprocessLuaLumSource(code);
+    if (luaL_loadbufferx(L, preprocessed.data(), preprocessed.size(), label.c_str(), "t") != LUA_OK) {
         const char* msg = lua_tostring(L, -1);
         error = msg != nullptr ? msg : "syntax error";
         lua_close(L);
@@ -1403,8 +1794,13 @@ std::vector<LuaParamDecl> parseLuaLumParams(std::string_view source) {
 
         if (line.size() < 8 || line.substr(0, 2) != "--") continue;
         std::string_view rest = trim(line.substr(2));
-        if (!rest.starts_with("@param")) continue;
-        rest = trim(rest.substr(6));
+        if (rest.starts_with("@export")) {
+            rest = trim(rest.substr(7));
+        } else if (rest.starts_with("@param")) {
+            rest = trim(rest.substr(6));
+        } else {
+            continue;
+        }
         const auto toks = tokenize(rest);
         if (toks.empty()) continue;
 
@@ -1422,13 +1818,32 @@ std::vector<LuaParamDecl> parseLuaLumParams(std::string_view source) {
             } else if (t == "number" || t == "float" || t == "int" || t == "integer") {
                 decl.kind = LuaParamDecl::Kind::Number;
                 ++idx;
+            } else if (t == "string" || t == "text") {
+                decl.kind = LuaParamDecl::Kind::String;
+                ++idx;
+            } else if (t == "vec3") {
+                decl.kind = LuaParamDecl::Kind::Vec3;
+                ++idx;
+            } else if (t == "color" || t == "rgb") {
+                decl.kind = LuaParamDecl::Kind::Color;
+                decl.defaultVec3[0] = decl.defaultVec3[1] = decl.defaultVec3[2] = 1.0f;
+                ++idx;
+            } else if (t == "entity") {
+                decl.kind = LuaParamDecl::Kind::Entity;
+                ++idx;
+            } else if (t == "prefab") {
+                decl.kind = LuaParamDecl::Kind::Prefab;
+                ++idx;
+            } else if (t == "object" || t == "lobj" || t == "lualumobject") {
+                decl.kind = LuaParamDecl::Kind::Object;
+                ++idx;
             }
         }
         if (idx < toks.size() && toks[idx] == "=") ++idx;
         if (idx < toks.size()) {
-            std::string v(toks[idx]);
-            std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (decl.kind == LuaParamDecl::Kind::Bool) {
+                std::string v(toks[idx]);
+                std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                 if (v == "true" || v == "1") {
                     decl.defaultValue = 1.0f;
                     ++idx;
@@ -1436,11 +1851,31 @@ std::vector<LuaParamDecl> parseLuaLumParams(std::string_view source) {
                     decl.defaultValue = 0.0f;
                     ++idx;
                 }
-            } else {
+            } else if (decl.kind == LuaParamDecl::Kind::Number) {
                 float num = 0.0f;
                 if (tryParseFloat(toks[idx], num)) {
                     decl.defaultValue = num;
                     ++idx;
+                }
+            } else if (decl.kind == LuaParamDecl::Kind::String || decl.kind == LuaParamDecl::Kind::Prefab ||
+                       decl.kind == LuaParamDecl::Kind::Object || decl.kind == LuaParamDecl::Kind::Entity) {
+                const std::size_t eqPos = rest.find('=');
+                if (eqPos != std::string_view::npos) {
+                    std::string_view rawVal = trim(rest.substr(eqPos + 1));
+                    if (rawVal.size() >= 2 &&
+                        ((rawVal.front() == '"' && rawVal.back() == '"') || (rawVal.front() == '\'' && rawVal.back() == '\''))) {
+                        rawVal = rawVal.substr(1, rawVal.size() - 2);
+                    }
+                    decl.defaultString = std::string(rawVal);
+                }
+            } else if (decl.kind == LuaParamDecl::Kind::Vec3 || decl.kind == LuaParamDecl::Kind::Color) {
+                const std::size_t open = rest.find('(');
+                const std::size_t close = rest.find(')', open == std::string_view::npos ? 0 : open);
+                if (open != std::string_view::npos && close != std::string_view::npos && close > open + 1) {
+                    const auto comps = tokenize(rest.substr(open + 1, close - open - 1));
+                    for (std::size_t ci = 0; ci < 3 && ci < comps.size(); ++ci) {
+                        (void)tryParseFloat(comps[ci], decl.defaultVec3[ci]);
+                    }
                 }
             }
         }
@@ -1491,6 +1926,195 @@ std::vector<LuaParamDecl> parseLuaLumParams(std::string_view source) {
         out.push_back(std::move(decl));
     }
 
+    return out;
+}
+
+std::string preprocessLuaLumSource(std::string_view source) {
+    std::string out;
+    out.reserve(source.size() + 64);
+
+    bool inBlockComment = false;
+    std::size_t pos = 0;
+    while (pos < source.size()) {
+        const std::size_t nl = source.find('\n', pos);
+        const bool hasNl = nl != std::string_view::npos;
+        std::string_view line = source.substr(pos, hasNl ? nl - pos : source.size() - pos);
+        pos = hasNl ? nl + 1 : source.size();
+
+        bool hasCr = false;
+        if (!line.empty() && line.back() == '\r') {
+            hasCr = true;
+            line.remove_suffix(1);
+        }
+
+        if (inBlockComment) {
+            const std::size_t endBlock = line.find("]]");
+            if (endBlock != std::string_view::npos) inBlockComment = false;
+            out.append(line);
+            if (hasCr) out.push_back('\r');
+            if (hasNl) out.push_back('\n');
+            continue;
+        }
+
+        // Pass A: replace `!=` with `~=` outside strings and `--` comments on this line.
+        std::string lineBuf(line);
+        {
+            char q = 0;
+            for (std::size_t i = 0; i < lineBuf.size(); ++i) {
+                const char c = lineBuf[i];
+                if (q != 0) {
+                    if (c == '\\' && i + 1 < lineBuf.size()) ++i;
+                    else if (c == q) q = 0;
+                    continue;
+                }
+                if (c == '-' && i + 1 < lineBuf.size() && lineBuf[i + 1] == '-') break;
+                if (c == '"' || c == '\'' || c == '`') {
+                    q = c;
+                    continue;
+                }
+                if (c == '!' && i + 1 < lineBuf.size() && lineBuf[i + 1] == '=') {
+                    lineBuf[i] = '~';
+                }
+            }
+        }
+        line = lineBuf;
+
+        // Pass B: statement-level `x++` or `x--` (preserving optional trailing `-- comment`).
+        auto trimSv = [](std::string_view sv) {
+            while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+            while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
+            return sv;
+        };
+        std::string_view codePart = line;
+        std::string_view trailingCmt;
+        for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+            if (line[i] == '-' && line[i + 1] == '-' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) {
+                codePart = line.substr(0, i);
+                trailingCmt = line.substr(i);
+                break;
+            }
+        }
+        const std::string_view trimmedLine = trimSv(codePart);
+        if (trimmedLine.size() >= 3 && (trimmedLine.ends_with("++") || trimmedLine.ends_with("--"))) {
+            const std::string_view lhs = trimmedLine.substr(0, trimmedLine.size() - 2);
+            const bool isLvalue = !lhs.empty() &&
+                                  (std::isalpha(static_cast<unsigned char>(lhs.front())) || lhs.front() == '_') &&
+                                  (std::isalnum(static_cast<unsigned char>(lhs.back())) || lhs.back() == '_' ||
+                                   lhs.back() == ']') &&
+                                  lhs.find(' ') == std::string_view::npos &&
+                                  lhs.find('\t') == std::string_view::npos &&
+                                  !lhs.starts_with("--");
+            if (isLvalue) {
+                const std::size_t indentLen = line.find_first_not_of(" \t");
+                const std::string_view indent =
+                    indentLen == std::string_view::npos ? std::string_view{} : line.substr(0, indentLen);
+                out.append(indent);
+                out.append(lhs);
+                out.append(" = ");
+                out.append(lhs);
+                out.append(trimmedLine.ends_with("++") ? " + 1" : " - 1");
+                if (!trailingCmt.empty()) {
+                    out.push_back(' ');
+                    out.append(trailingCmt);
+                }
+                if (hasCr) out.push_back('\r');
+                if (hasNl) out.push_back('\n');
+                continue;
+            }
+        }
+
+        // Scan line outside strings & comments for top-level compound assignment (+=, -=, *=, /=, %=, ^=, ..=).
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        int braceDepth = 0;
+        char quote = 0;
+        std::size_t commentStart = std::string_view::npos;
+        std::size_t opPos = std::string_view::npos;
+        std::size_t opLen = 0;
+
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            const char c = line[i];
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < line.size()) {
+                    ++i;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '-' && i + 1 < line.size() && line[i + 1] == '-') {
+                if (i + 3 < line.size() && line[i + 2] == '[' && line[i + 3] == '[') {
+                    const std::size_t closeSameLine = line.find("]]", i + 4);
+                    if (closeSameLine == std::string_view::npos) inBlockComment = true;
+                }
+                commentStart = i;
+                break;
+            }
+            if (c == '"' || c == '\'' || c == '`') {
+                quote = c;
+                continue;
+            }
+            if (c == '(') ++parenDepth;
+            else if (c == ')' && parenDepth > 0) --parenDepth;
+            else if (c == '[') ++bracketDepth;
+            else if (c == ']' && bracketDepth > 0) --bracketDepth;
+            else if (c == '{') ++braceDepth;
+            else if (c == '}' && braceDepth > 0) --braceDepth;
+
+            if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 && opPos == std::string_view::npos) {
+                if (c == '.' && i + 2 < line.size() && line[i + 1] == '.' && line[i + 2] == '=') {
+                    opPos = i;
+                    opLen = 3;
+                } else if ((c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '^') &&
+                           i + 1 < line.size() && line[i + 1] == '=') {
+                    opPos = i;
+                    opLen = 2;
+                }
+            }
+        }
+
+        bool rewrote = false;
+        if (opPos != std::string_view::npos) {
+            auto trimSv = [](std::string_view sv) {
+                while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+                while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
+                return sv;
+            };
+            const std::string_view rawLhs = line.substr(0, opPos);
+            const std::string_view lhs = trimSv(rawLhs);
+            const std::string_view op = line.substr(opPos, opLen - 1);
+            const std::size_t rhsEnd = commentStart == std::string_view::npos ? line.size() : commentStart;
+            const std::string_view rhs = trimSv(line.substr(opPos + opLen, rhsEnd - (opPos + opLen)));
+            const std::string_view trailingComment =
+                commentStart == std::string_view::npos ? std::string_view{} : line.substr(commentStart);
+
+            // Ensure LHS is a valid lvalue (identifier/field/index) and not `local x += 1` or empty.
+            if (!lhs.empty() && !rhs.empty() && !lhs.starts_with("local ") && !lhs.starts_with("local\t") &&
+                (std::isalpha(static_cast<unsigned char>(lhs.front())) || lhs.front() == '_')) {
+                const std::size_t indentLen = rawLhs.find_first_not_of(" \t");
+                const std::string_view indent =
+                    indentLen == std::string_view::npos ? std::string_view{} : rawLhs.substr(0, indentLen);
+                out.append(indent);
+                out.append(lhs);
+                out.append(" = ");
+                out.append(lhs);
+                out.push_back(' ');
+                out.append(op);
+                out.append(" (");
+                out.append(rhs);
+                out.push_back(')');
+                if (!trailingComment.empty()) {
+                    out.push_back(' ');
+                    out.append(trailingComment);
+                }
+                rewrote = true;
+            }
+        }
+
+        if (!rewrote) out.append(line);
+        if (hasCr) out.push_back('\r');
+        if (hasNl) out.push_back('\n');
+    }
     return out;
 }
 

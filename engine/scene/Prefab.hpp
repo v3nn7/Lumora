@@ -45,6 +45,32 @@ using PrefabResolver = std::function<Result<nlohmann::json>(const std::string& p
 /// Unpacks a prefab instance so its subtree is saved inline (clears PrefabInstanceComponent link).
 void unpackPrefabInstance(Scene& scene, entt::entity root, bool recursive = false);
 
+/// One overridden field on a prefab instance root compared to its source `.lprefab` asset.
+struct PrefabOverride {
+    std::string componentId;
+    std::string fieldId;
+};
+
+/// Returns fields on `instanceRoot` whose serialized values differ from its source `.lprefab`
+/// (excluding root `Transform.position` / `Transform.rotationDeg` and `PrefabInstance`).
+[[nodiscard]] std::vector<PrefabOverride> computePrefabOverrides(const Scene& scene, entt::entity instanceRoot,
+                                                                 const std::filesystem::path& projectRoot);
+
+/// Reverts `instanceRoot` (components and subtree) back to its source `.lprefab` asset,
+/// preserving its UUID, parent, and root world/local position & rotation.
+[[nodiscard]] Result<> revertPrefabInstance(Scene& scene, entt::entity instanceRoot,
+                                            const std::filesystem::path& projectRoot);
+
+/// Saves `instanceRoot` back to its source `.lprefab` asset and live-updates all other instances
+/// in `scene` referencing the same prefab (preserving each instance's root position/rotation).
+[[nodiscard]] Result<std::size_t> applyPrefabInstanceToAsset(Scene& scene, entt::entity instanceRoot,
+                                                             const std::filesystem::path& projectRoot);
+
+/// Reloads `prefabRelPath` and updates all instances in `scene` (except `skipEntity`).
+[[nodiscard]] Result<std::size_t> syncAllPrefabInstances(Scene& scene, const std::string& prefabRelPath,
+                                                         const std::filesystem::path& projectRoot,
+                                                         entt::entity skipEntity = entt::null);
+
 [[nodiscard]] bool isPrefabFile(const std::filesystem::path& file);
 
 } // namespace lumora

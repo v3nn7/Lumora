@@ -641,10 +641,12 @@ double apiParameter(void* c, script::Entity entity, const char* key, double fall
         const std::size_t eq = item.find('=');
         if (eq == std::string_view::npos || trim(item.substr(0, eq)) != wanted) continue;
         const std::string_view number = trim(item.substr(eq + 1));
-        double value = fallback;
-        const auto [ptr, ec] = std::from_chars(number.data(), number.data() + number.size(), value);
-        if (ec == std::errc() && ptr == number.data() + number.size()) return value;
-        return fallback;
+        if (number.empty()) return fallback;
+        const std::string numStr(number);
+        char* endPtr = nullptr;
+        const double value = std::strtod(numStr.c_str(), &endPtr);
+        if (endPtr == numStr.c_str() || *endPtr != '\0') return fallback;
+        return value;
     }
     return fallback;
 }
@@ -984,6 +986,108 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
         }
         return total;
     };
+    api_.getLayer = [](void* raw, script::Entity entity) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        const entt::entity e = toEntity(entity);
+        if (c == nullptr || c->scene == nullptr || entity == script::kNoEntity || !c->scene->registry().valid(e)) {
+            return 0;
+        }
+        return static_cast<int>(c->scene->layerOf(e));
+    };
+    api_.setLayer = [](void* raw, script::Entity entity, int layer) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        const entt::entity e = toEntity(entity);
+        if (c == nullptr || c->scene == nullptr || entity == script::kNoEntity || !c->scene->registry().valid(e)) {
+            return 0;
+        }
+        if (layer < 0 || layer >= static_cast<int>(kMaxPhysicsLayers)) return 0;
+        c->scene->setLayer(e, static_cast<std::uint8_t>(layer));
+        return 1;
+    };
+    api_.findLayer = [](void* raw, const char* name) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || name == nullptr) return -1;
+        const auto idx = c->scene->findLayer(name);
+        return idx ? static_cast<int>(*idx) : -1;
+    };
+    api_.getLayerName = [](void* raw, int layer) -> const char* {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || layer < 0 || layer >= static_cast<int>(kMaxPhysicsLayers)) {
+            return "";
+        }
+        c->nameScratch = std::string(c->scene->layerName(static_cast<std::uint8_t>(layer)));
+        return c->nameScratch.c_str();
+    };
+    api_.getLayersCollide = [](void* raw, int a, int b) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || a < 0 || b < 0 ||
+            a >= static_cast<int>(kMaxPhysicsLayers) || b >= static_cast<int>(kMaxPhysicsLayers)) {
+            return 0;
+        }
+        return c->scene->canLayersCollide(static_cast<std::uint8_t>(a), static_cast<std::uint8_t>(b)) ? 1 : 0;
+    };
+    api_.setLayersCollide = [](void* raw, int a, int b, int collide) {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || a < 0 || b < 0 ||
+            a >= static_cast<int>(kMaxPhysicsLayers) || b >= static_cast<int>(kMaxPhysicsLayers)) {
+            return;
+        }
+        c->scene->setLayersCollide(static_cast<std::uint8_t>(a), static_cast<std::uint8_t>(b), collide != 0);
+    };
+    api_.raycastMasked = [](void* raw, const float origin[3], const float direction[3], float maxDistance,
+                            std::uint32_t layerMask, script::RayHit* out) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->physics == nullptr || out == nullptr) return 0;
+        const auto hit = c->physics->raycast(glm::vec3(origin[0], origin[1], origin[2]),
+                                             glm::vec3(direction[0], direction[1], direction[2]),
+                                             maxDistance, layerMask);
+        if (!hit) return 0;
+        out->entity = static_cast<script::Entity>(entt::to_integral(hit->entity));
+        out->point = {hit->point.x, hit->point.y, hit->point.z};
+        out->normal = {hit->normal.x, hit->normal.y, hit->normal.z};
+        out->distance = hit->distance;
+        return 1;
+    };
+    api_.createEntity = [](void* raw, const char* kind, script::Entity parent) -> script::Entity {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return script::kNoEntity;
+        const std::string name = (kind != nullptr && kind[0] != '\0') ? std::string(kind) : std::string("Entity");
+        std::string lower = name;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        const entt::entity parentEnt = (parent != script::kNoEntity && c->scene->registry().valid(toEntity(parent)))
+                                           ? toEntity(parent)
+                                           : entt::entity{entt::null};
+        const entt::entity e = c->scene->createEntity(name, Uuid::generate(), parentEnt);
+        auto& reg = c->scene->registry();
+        if (lower == "cube" || lower == "box") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cube;
+            reg.emplace<ColliderComponent>(e).shape = ColliderShape::Box;
+        } else if (lower == "sphere") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Sphere;
+            reg.emplace<ColliderComponent>(e).shape = ColliderShape::Sphere;
+        } else if (lower == "plane" || lower == "ground") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Plane;
+            auto& col = reg.emplace<ColliderComponent>(e);
+            col.shape = ColliderShape::Box;
+            col.size = {10.0f, 0.1f, 10.0f};
+        } else if (lower == "cylinder") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cylinder;
+        } else if (lower == "capsule") {
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cylinder;
+            reg.emplace<ColliderComponent>(e).shape = ColliderShape::Capsule;
+        } else if (lower == "light" || lower == "pointlight" || lower == "directionallight" || lower == "spotlight") {
+            auto& l = reg.emplace<LightComponent>(e);
+            if (lower == "directionallight") l.type = LightType::Directional;
+            else if (lower == "spotlight") l.type = LightType::Spot;
+            else l.type = LightType::Point;
+        } else if (lower == "camera") {
+            reg.emplace<CameraComponent>(e);
+        } else if (lower == "sprite") {
+            reg.emplace<SpriteRendererComponent>(e);
+        }
+        c->scene->updateWorldTransforms();
+        return static_cast<script::Entity>(entt::to_integral(e));
+    };
 }
 
 
@@ -1091,6 +1195,22 @@ bool ScriptRunner::createInstance(entt::entity e, const ScriptComponent& script)
                 log::error("Script", "{} (entity '{}'): {}", script.behaviour, entityName(), error);
                 return false;
             }
+            lua_->applyExports(*instance.lua, script.parameters, script.exportedJson,
+                               [this](std::string_view ref) -> script::Entity {
+                                   if (context_.scene == nullptr || ref.empty()) return script::kNoEntity;
+                                   if (auto uuid = Uuid::parse(ref)) {
+                                       const entt::entity found = context_.scene->findByUuid(*uuid);
+                                       if (found != entt::null) {
+                                           return static_cast<script::Entity>(entt::to_integral(found));
+                                       }
+                                   }
+                                   for (auto ent : context_.scene->registry().view<NameComponent>()) {
+                                       if (context_.scene->nameOf(ent) == ref) {
+                                           return static_cast<script::Entity>(entt::to_integral(ent));
+                                       }
+                                   }
+                                   return script::kNoEntity;
+                               });
             break;
         case Kind::Graph: {
             auto g = graph(script.behaviour, error);

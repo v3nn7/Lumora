@@ -43,20 +43,25 @@ struct NetScriptEvent;
 
 namespace lumora {
 
-/// One Inspector-exposed script parameter parsed from `--@param` or `self:param(...)`.
+/// One Inspector-exposed script parameter parsed from `--@export`, `--@param`, or `self:param(...)`.
 struct LuaParamDecl {
-    enum class Kind { Number, Bool };
+    enum class Kind { Number, Bool, String, Vec3, Color, Entity, Prefab, Object };
     std::string name;
     Kind kind = Kind::Number;
     float defaultValue = 0.0f;
+    std::string defaultString;
+    float defaultVec3[3]{0.0f, 0.0f, 0.0f};
     bool hasRange = false;
     float minValue = 0.0f;
     float maxValue = 100.0f;
 };
 
-/// Parses `--@param <name> [number|bool] [=] [default] [min..max]` comments and
-/// `self:param("name", default)` calls from a LuaLum script for Inspector auto-fields.
+/// Parses `--@export <name> [type] [= default] [min..max]`, `--@param ...`, and `self:param(...)`.
 [[nodiscard]] std::vector<LuaParamDecl> parseLuaLumParams(std::string_view source);
+
+/// Expands LuaLum compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`, `^=`, `..=`) to standard Lua 5.4
+/// while preserving exact line numbers for diagnostics and debugger breakpoints.
+[[nodiscard]] std::string preprocessLuaLumSource(std::string_view source);
 
 namespace lua_debug {
 
@@ -139,6 +144,10 @@ public:
     /// attached to `entity`; nullptr with `error` set if the script does not load.
     [[nodiscard]] std::unique_ptr<LuaInstance> create(const std::string& file, script::Entity entity, std::string& error);
 
+    /// Injects `--@export` defaults, `parameters`, and `exportedJson` fields onto `instance` (`self.<name>`).
+    void applyExports(LuaInstance& instance, std::string_view parameters, std::string_view exportedJson,
+                      const std::function<script::Entity(std::string_view)>& resolveEntity = {});
+
     /// Rebinds an existing live instance to the freshly compiled class of its script file,
     /// preserving every field on `self` (state-preserving hot-reload in Play mode).
     bool rebindInstance(LuaInstance& instance, std::string& error);
@@ -193,6 +202,7 @@ public:
     [[nodiscard]] const std::filesystem::path& projectRoot() const noexcept { return root_; }
     [[nodiscard]] bool overDeadline() const noexcept { return std::chrono::steady_clock::now() > deadline_; }
     void extendDeadline(std::chrono::steady_clock::duration pauseDuration) noexcept { deadline_ += pauseDuration; }
+    int loadClassForObject(const std::string& file, std::string& error) { return loadClass(file, error); }
 
 private:
     friend class LuaInstance;

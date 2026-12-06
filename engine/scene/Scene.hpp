@@ -6,6 +6,7 @@
 #include <entt/entity/registry.hpp>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -54,6 +55,19 @@ public:
     [[nodiscard]] const std::vector<std::string>& tags() const noexcept { return tags_; }
     bool addTag(std::string tag);
     [[nodiscard]] static const std::vector<std::string>& defaultTags();
+
+    // Unity-style Physics Layers & Collision Matrix (0..31)
+    [[nodiscard]] std::uint8_t layerOf(entt::entity entity) const;
+    void setLayer(entt::entity entity, std::uint8_t layer);
+    bool setLayerByName(entt::entity entity, std::string_view layerName);
+    [[nodiscard]] std::string_view layerName(std::uint8_t layer) const;
+    [[nodiscard]] std::optional<std::uint8_t> findLayer(std::string_view name) const;
+    bool setLayerName(std::uint8_t layer, std::string name);
+    [[nodiscard]] bool canLayersCollide(std::uint8_t a, std::uint8_t b) const noexcept;
+    void setLayersCollide(std::uint8_t a, std::uint8_t b, bool collide) noexcept;
+    [[nodiscard]] std::uint32_t layerMaskOf(std::string_view name) const;
+    [[nodiscard]] PhysicsLayerSettings& physicsLayers() noexcept { return physicsLayers_; }
+    [[nodiscard]] const PhysicsLayerSettings& physicsLayers() const noexcept { return physicsLayers_; }
     [[nodiscard]] std::size_t entityCount() const noexcept { return uuidMap_.size(); }
 
     void updateWorldTransforms();
@@ -88,6 +102,7 @@ public:
         out.roots_ = roots_;
         out.name_ = name_;
         out.tags_ = tags_;
+        out.physicsLayers_ = physicsLayers_;
         out.environment_ = environment_;
     }
 
@@ -131,6 +146,7 @@ private:
 
     std::string name_;
     std::vector<std::string> tags_ = defaultTags();
+    PhysicsLayerSettings physicsLayers_ = PhysicsLayerSettings::defaults();
     entt::registry registry_;
     std::unordered_map<Uuid, entt::entity> uuidMap_;
     std::vector<entt::entity> roots_;

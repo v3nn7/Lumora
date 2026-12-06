@@ -41,6 +41,8 @@ TEST(WebExportTest, ExportsWebWasmPackageWithHtmlAndServer) {
     EXPECT_EQ(entry->filename(), "index.html");
     EXPECT_TRUE(std::filesystem::exists(req.output / "index.html"));
     EXPECT_TRUE(std::filesystem::exists(req.output / "serve.py"));
+    EXPECT_TRUE(std::filesystem::exists(req.output / "lumora-web.json"));
+    EXPECT_TRUE(std::filesystem::exists(req.output / "run-web.bat"));
     EXPECT_TRUE(std::filesystem::exists(req.output / "lumora-player.js"));
     EXPECT_TRUE(std::filesystem::exists(req.output / "lumora-player.wasm"));
     EXPECT_TRUE(std::filesystem::exists(req.output / "Game/MyWebGame.lumora"));

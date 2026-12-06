@@ -1016,6 +1016,16 @@ void EditorWindow::buildDocks() {
                 }
             }
             return out;
+        },
+        [this]() -> QStringList {
+            QStringList out;
+            if (const Scene* s = ctx_.scene()) {
+                for (std::uint32_t i = 0; i < kMaxPhysicsLayers; ++i) {
+                    const std::string_view n = s->layerName(static_cast<std::uint8_t>(i));
+                    if (!n.empty()) out << QString::fromUtf8(n.data(), static_cast<int>(n.size()));
+                }
+            }
+            return out;
         });
     codeDock_ = makeDock(this, overlay, tr("Code"), QStringLiteral("dock.code"), QStringLiteral("code"), code_);
     connect(code_, &CodeEditorPanel::placementToggled, this, [this] { setCodeInMainArea(!codeInMainArea()); });
@@ -1238,6 +1248,8 @@ void EditorWindow::buildMenus() {
     cmdPalette->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
     edit->addSeparator();
     edit->addAction(savePrefab_);
+    edit->addAction(app::theme::icon(QStringLiteral("settings")), tr("Physics Layers && Collision Matrix…"), this,
+                    [this] { openPhysicsLayersDialog(ctx_, this); });
     edit->addSeparator();
     QAction* quickOpen = edit->addAction(app::theme::icon(QStringLiteral("open")), tr("Go to File or Entity…"));
     quickOpen->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_P));

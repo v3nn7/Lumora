@@ -247,6 +247,58 @@ void EditorContext::addSceneTag(const QString& tag) {
     emit structureChanged();
 }
 
+void EditorContext::setEntityLayer(Uuid id, std::uint8_t layer) {
+    if (scene_ == nullptr || layer >= kMaxPhysicsLayers) return;
+    std::vector<Uuid> targets;
+    if (selection_.size() > 1 && isSelected(id)) {
+        targets = selection_;
+    } else {
+        targets.push_back(id);
+    }
+    bool anyChange = false;
+    for (Uuid tid : targets) {
+        const entt::entity e = scene_->findByUuid(tid);
+        if (e != entt::null && scene_->layerOf(e) != layer) {
+            anyChange = true;
+            break;
+        }
+    }
+    if (!anyChange) return;
+    const std::string_view nameView = scene_->layerName(layer);
+    const QString label = nameView.empty() ? QStringLiteral("Layer %1").arg(layer)
+                                           : QString::fromUtf8(nameView.data(), static_cast<int>(nameView.size()));
+    structuralEdit(tr("Set Layer to %1").arg(label), [&] {
+        for (Uuid tid : targets) {
+            const entt::entity e = scene_->findByUuid(tid);
+            if (e != entt::null) scene_->setLayer(e, layer);
+        }
+    });
+    emit structureChanged();
+    emit valuesChanged(nullptr);
+}
+
+void EditorContext::setPhysicsLayerName(std::uint8_t layer, const QString& name) {
+    if (scene_ == nullptr || layer >= kMaxPhysicsLayers) return;
+    const std::string clean = name.trimmed().toStdString();
+    if (layer == 0 && clean.empty()) return;
+    if (scene_->layerName(layer) == clean) return;
+    structuralEdit(tr("Rename Physics Layer %1").arg(layer), [&] { scene_->setLayerName(layer, clean); });
+    emit structureChanged();
+}
+
+void EditorContext::setPhysicsLayersCollide(std::uint8_t a, std::uint8_t b, bool collide) {
+    if (scene_ == nullptr || a >= kMaxPhysicsLayers || b >= kMaxPhysicsLayers) return;
+    if (scene_->canLayersCollide(a, b) == collide) return;
+    structuralEdit(tr("Update Collision Matrix"), [&] { scene_->setLayersCollide(a, b, collide); });
+    emit valuesChanged(nullptr);
+}
+
+void EditorContext::resetPhysicsCollisionMatrix() {
+    if (scene_ == nullptr) return;
+    structuralEdit(tr("Reset Collision Matrix"), [&] { scene_->physicsLayers().collisionMask.fill(kAllPhysicsLayersMask); });
+    emit valuesChanged(nullptr);
+}
+
 bool EditorContext::reparent(Uuid child, Uuid parent, int index) {
     if (scene_ == nullptr) return false;
     const entt::entity c = scene_->findByUuid(child);

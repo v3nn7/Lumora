@@ -9,6 +9,7 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -27,6 +28,54 @@ struct NameComponent {
 /// Unity-style classification tag ("Untagged", "Player", "Enemy", custom tags, ...).
 struct TagComponent {
     std::string tag{"Untagged"};
+};
+
+/// Unity-style physics collision layer (0..31) used by Jolt ObjectLayerPairFilter & raycasts.
+inline constexpr std::uint32_t kMaxPhysicsLayers = 32;
+inline constexpr std::uint32_t kAllPhysicsLayersMask = 0xFFFFFFFFu;
+
+struct LayerComponent {
+    std::uint8_t layer = 0;
+};
+
+/// Scene-wide Unity-style Physics Layers and symmetric 32x32 Collision Matrix.
+struct PhysicsLayerSettings {
+    std::array<std::string, kMaxPhysicsLayers> names{};
+    std::array<std::uint32_t, kMaxPhysicsLayers> collisionMask{};
+
+    [[nodiscard]] static PhysicsLayerSettings defaults() {
+        PhysicsLayerSettings s;
+        s.names[0] = "Default";
+        s.names[1] = "Player";
+        s.names[2] = "Enemy";
+        s.names[3] = "Projectile";
+        s.names[4] = "Ground";
+        s.names[5] = "Wall";
+        s.names[6] = "Trigger";
+        s.names[7] = "UI";
+        s.collisionMask.fill(kAllPhysicsLayersMask);
+        return s;
+    }
+
+    [[nodiscard]] bool canCollide(std::uint8_t a, std::uint8_t b) const noexcept {
+        if (a >= kMaxPhysicsLayers || b >= kMaxPhysicsLayers) return true;
+        return (collisionMask[a] & (1u << b)) != 0u;
+    }
+
+    void setCollide(std::uint8_t a, std::uint8_t b, bool collide) noexcept {
+        if (a >= kMaxPhysicsLayers || b >= kMaxPhysicsLayers) return;
+        const std::uint32_t bitB = 1u << b;
+        const std::uint32_t bitA = 1u << a;
+        if (collide) {
+            collisionMask[a] |= bitB;
+            collisionMask[b] |= bitA;
+        } else {
+            collisionMask[a] &= ~bitB;
+            collisionMask[b] &= ~bitA;
+        }
+    }
+
+    bool operator==(const PhysicsLayerSettings&) const = default;
 };
 
 /// Local transform relative to the parent. Rotation is stored as Euler angles in degrees
@@ -458,8 +507,9 @@ struct OscillatorComponent {
 
 /// Runs a Luau script (Scripts/Player.luau / .lua) or Visual Script (Content/Logic.lgraph) while the simulation runs.
 struct ScriptComponent {
-    std::string behaviour;   // project-relative path to a .luau, .lua, or .lgraph file
-    std::string parameters;  // "speed=4, jump=6": numbers the behaviour reads with param()
+    std::string behaviour;     // project-relative path to a .lualum, .luau, .lua, or .lgraph file
+    std::string parameters;    // "speed=4, jump=6": numbers the behaviour reads with param()
+    std::string exportedJson;  // JSON object of typed --@export field overrides
 };
 
 /// Shares the entity between the players of a network game (runtime/net/NetSession.hpp): its

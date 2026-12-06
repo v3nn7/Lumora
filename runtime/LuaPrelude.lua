@@ -61,6 +61,17 @@ vec3.right = function() return newVec3(1, 0, 0) end
 function math.clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
 function math.lerp(a, b, t) return a + (b - a) * t end
 function math.sign(v) return v > 0 and 1 or (v < 0 and -1 or 0) end
+v3 = vec3
+clamp = math.clamp
+lerp = math.lerp
+sign = math.sign
+
+instance = {
+    new = function(kind, parent)
+        return engine.createEntity(tostring(kind or "Empty"), parent)
+    end,
+}
+Instance = instance
 
 ---------------------------------------------------------------------------------------------
 -- Names (keys and buttons are written as strings: "Space", "W", "Left", ...)
@@ -110,11 +121,68 @@ function Behaviour:findWithTag(tag) return engine.findWithTag(tag) end
 function Behaviour:findByTag(tag) return engine.findWithTag(tag) end
 function Behaviour:findAllWithTag(tag) return engine.findAllWithTag(tag) end
 function Behaviour:findAllByTag(tag) return engine.findAllWithTag(tag) end
+local function resolveLayerIndex(layer)
+    if type(layer) == "number" then return math.floor(layer) end
+    if type(layer) == "string" then return engine.findLayer(layer) end
+    return -1
+end
+local function normalizeLayerMask(self, mask)
+    if mask == nil then return 0xFFFFFFFF end
+    if type(mask) == "number" then return math.floor(mask) & 0xFFFFFFFF end
+    if type(mask) == "string" or type(mask) == "table" then return self:layerMask(mask) end
+    return 0xFFFFFFFF
+end
+function Behaviour:layerIndex(e) return engine.getLayer(e or self.entity) end
+function Behaviour:layer(e) return engine.getLayerName(engine.getLayer(e or self.entity)) end
+function Behaviour:setLayer(a, b)
+    local ent, layer = self.entity, a
+    if type(a) == "number" and b ~= nil then
+        if type(b) == "string" then
+            ent, layer = a, b
+        else
+            ent, layer = b, a
+        end
+    elseif b ~= nil then
+        ent, layer = b, a
+    end
+    local idx = resolveLayerIndex(layer)
+    if idx < 0 or idx >= 32 then return false end
+    return engine.setLayer(ent, idx)
+end
+function Behaviour:layerMask(...)
+    local mask = 0
+    local n = select("#", ...)
+    for i = 1, n do
+        local v = select(i, ...)
+        if type(v) == "table" then
+            for _, item in ipairs(v) do
+                local idx = resolveLayerIndex(item)
+                if idx >= 0 and idx < 32 then mask = mask | (1 << idx) end
+            end
+        else
+            local idx = resolveLayerIndex(v)
+            if idx >= 0 and idx < 32 then mask = mask | (1 << idx) end
+        end
+    end
+    return mask
+end
+function Behaviour:layersCollide(a, b)
+    local la, lb = resolveLayerIndex(a), resolveLayerIndex(b)
+    if la < 0 or lb < 0 then return false end
+    return engine.getLayersCollide(la, lb)
+end
+function Behaviour:setLayersCollide(a, b, collide)
+    local la, lb = resolveLayerIndex(a), resolveLayerIndex(b)
+    if la < 0 or lb < 0 then return false end
+    engine.setLayersCollide(la, lb, collide and true or false)
+    return true
+end
 function Behaviour:clone(e) return engine.clone(e or self.entity) end
 function Behaviour:spawn(prefab, position) return engine.spawn(prefab, vecArgs(position or vec3())) end
 function Behaviour:destroy(e) engine.destroy(e or self.entity) end
 function Behaviour:loadScene(path) return engine.loadScene(path) end
 function Behaviour:param(name, fallback) return engine.parameter(self.entity, name, fallback or 0) end
+function Behaviour:loadObject(path) return engine.loadObject(path) end
 function Behaviour:exists(e) return engine.getTransform(e or self.entity, 0) ~= nil end
 
 -- Transform
@@ -139,8 +207,9 @@ function Behaviour:addForce(v, e) engine.addForce(e or self.entity, v.x, v.y, v.
 function Behaviour:setVelocity2D(vx, vy, e) engine.setVelocity(e or self.entity, vx, vy, 0) end
 function Behaviour:addForce2D(fx, fy, e) engine.addForce(e or self.entity, fx, fy, 0, false) end
 function Behaviour:addImpulse2D(ix, iy, e) engine.addForce(e or self.entity, ix, iy, 0, true) end
-function Behaviour:raycast2D(ox, oy, dx, dy, maxDistance)
-    local e, px, py, pz, nx, ny, nz, d = engine.raycast(ox, oy, 0, dx, dy, 0, maxDistance or 1000)
+function Behaviour:raycast2D(ox, oy, dx, dy, maxDistance, layerMask)
+    local mask = normalizeLayerMask(self, layerMask)
+    local e, px, py, pz, nx, ny, nz, d = engine.raycast(ox, oy, 0, dx, dy, 0, maxDistance or 1000, mask)
     if not e then return nil end
     return { entity = e, point = vec3(px, py, pz), normal = vec3(nx, ny, nz), distance = d }
 end
@@ -184,9 +253,10 @@ function Behaviour:breakJoint(e)
 end
 function Behaviour:addImpulse(v, e) engine.addForce(e or self.entity, v.x, v.y, v.z, true) end
 --- Returns nil, or { entity, point, normal, distance }.
-function Behaviour:raycast(origin, direction, maxDistance)
+function Behaviour:raycast(origin, direction, maxDistance, layerMask)
     local d = direction:normalized()
-    local e, px, py, pz, nx, ny, nz, dist = engine.raycast(origin.x, origin.y, origin.z, d.x, d.y, d.z, maxDistance or 100)
+    local mask = normalizeLayerMask(self, layerMask)
+    local e, px, py, pz, nx, ny, nz, dist = engine.raycast(origin.x, origin.y, origin.z, d.x, d.y, d.z, maxDistance or 100, mask)
     if e == false then return nil end
     return { entity = e, point = vec3(px, py, pz), normal = vec3(nx, ny, nz), distance = dist }
 end
@@ -444,6 +514,10 @@ LuaLum = {
 
 function LuaLum.extend()
     return Behaviour:extend()
+end
+
+function LuaLum.loadObject(path)
+    return engine.loadObject(path)
 end
 
 -- LuaLum.Math
@@ -838,11 +912,61 @@ end
 -- Called by the engine
 ---------------------------------------------------------------------------------------------
 local lumora = {}
+local _currentSelf = nil
 
---- Turns whatever a script file returned into a class.
-function lumora.class(value, file)
+function lumora.setCurrentSelf(inst)
+    local prev = _currentSelf
+    _currentSelf = inst
+    return prev
+end
+
+-- Expose all Behaviour methods as globals so scripts can call moveBy(...), keyDown(...),
+-- setUiText(...), findWithTag(...), etc. without needing to prefix `self:` every time.
+for k, fn in pairs(Behaviour) do
+    if type(fn) == "function" and k ~= "extend" and k ~= "_tick" and _G[k] == nil then
+        _G[k] = function(...)
+            if _currentSelf == nil then
+                error(k .. "() requires an active Behaviour instance", 2)
+            end
+            return fn(_currentSelf, ...)
+        end
+    end
+end
+
+function lumora.makeScriptEnv()
+    local env = {}
+    return setmetatable(env, {
+        __index = function(_, k)
+            if k == "self" then return _currentSelf end
+            if _currentSelf ~= nil then
+                local v = rawget(_currentSelf, k)
+                if v ~= nil then return v end
+            end
+            return _G[k]
+        end,
+    })
+end
+
+--- Turns whatever a script file returned (or flat globals in `env`) into a class.
+function lumora.class(value, file, env)
+    if value == nil and type(env) == "table" then
+        local cls = Behaviour:extend()
+        local lifecycle = {
+            "start", "update", "onCollision", "onReload",
+            "onRpc", "onPlayerJoined", "onPlayerLeft", "onConnected", "onDisconnected",
+        }
+        for _, name in ipairs(lifecycle) do
+            local fn = rawget(env, name)
+            if type(fn) == "function" then
+                cls[name] = function(_, ...)
+                    return fn(...)
+                end
+            end
+        end
+        return cls
+    end
     if type(value) ~= "table" then
-        error(file .. " must return a behaviour table (local B = Behaviour:extend() ... return B)", 0)
+        error(file .. " must return a behaviour table or define lifecycle functions (start/update)", 0)
     end
     if getmetatable(value) == nil then
         value.__index = value.__index or value

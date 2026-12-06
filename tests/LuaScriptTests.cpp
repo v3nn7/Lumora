@@ -806,3 +806,145 @@ return T
     EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(player).position.y, 7.0f);
     EXPECT_EQ(w.scene.tagOf(boss), "Defeated");
 }
+
+TEST(LuaScript, PhysicsLayersCollisionMatrixAndMaskedRaycastFromLuaLum) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/LayerProbe.lualum", R"(
+local L = LuaLum.extend()
+function L:start()
+    assert(self:layer() == "Player")
+    assert(self:layerIndex() == 1)
+    assert(self:layersCollide("Player", "Projectile"))
+    self:setLayersCollide("Player", "Projectile", false)
+    assert(not self:layersCollide("Player", "Projectile"))
+
+    local hitAny = self:raycast(vec3(0, 0, 0), vec3(1, 0, 0), 30)
+    assert(hitAny ~= nil and self:name(hitAny.entity) == "Enemy")
+
+    local wallMask = self:layerMask("Wall")
+    local hitWall = self:raycast(vec3(0, 0, 0), vec3(1, 0, 0), 30, wallMask)
+    assert(hitWall ~= nil and self:name(hitWall.entity) == "Wall")
+
+    local hitWall2D = self:raycast2D(0, 0, 1, 0, 30, {"Wall"})
+    assert(hitWall2D ~= nil and self:name(hitWall2D.entity) == "Wall")
+
+    local hitNone = self:raycast(vec3(0, 0, 0), vec3(1, 0, 0), 30, "Ground")
+    assert(hitNone == nil)
+
+    self:setLayer("Enemy")
+    assert(self:layer() == "Enemy")
+    self:setPosition(vec3(42, 0, 0))
+end
+return L
+)");
+    const entt::entity probe = w.add("Probe", "Scripts/LayerProbe.lualum");
+    ASSERT_TRUE(w.scene.setLayerByName(probe, "Player"));
+
+    const entt::entity enemy = w.scene.createEntity("Enemy");
+    ASSERT_TRUE(w.scene.setLayerByName(enemy, "Enemy"));
+    w.scene.registry().get<TransformComponent>(enemy).position = {3.0f, 0.0f, 0.0f};
+    w.scene.registry().emplace<ColliderComponent>(enemy).size = {1.0f, 2.0f, 2.0f};
+
+    const entt::entity wall = w.scene.createEntity("Wall");
+    ASSERT_TRUE(w.scene.setLayerByName(wall, "Wall"));
+    w.scene.registry().get<TransformComponent>(wall).position = {7.0f, 0.0f, 0.0f};
+    w.scene.registry().emplace<ColliderComponent>(wall).size = {1.0f, 2.0f, 2.0f};
+
+    w.start();
+    w.sim->step();
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(probe).position.x, 42.0f);
+    EXPECT_EQ(w.scene.layerName(w.scene.layerOf(probe)), "Enemy");
+    EXPECT_FALSE(w.scene.canLayersCollide(*w.scene.findLayer("Player"), *w.scene.findLayer("Projectile")));
+}
+
+TEST(LuaScript, ExportedScriptFieldsAndLuaLumObjectAssets) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/WeaponData.lualum", R"(
+--@export damage number = 10 1..500
+--@export displayName string = "Rusty Sword"
+--@export tint color = (1, 1, 1)
+--@export automatic bool = false
+local WeaponData = LuaLum.extend()
+function WeaponData:totalDamage(mult)
+    return self.damage * (mult or 1)
+end
+return WeaponData
+)");
+    write(w.dir.path() / "Content/Items/LaserRifle.lobj", R"({
+  "format": "lumora.object",
+  "version": 1,
+  "script": "Scripts/WeaponData.lualum",
+  "values": {
+    "damage": 35,
+    "displayName": "Laser Rifle",
+    "tint": [0.2, 0.8, 1.0],
+    "automatic": true
+  }
+})");
+    write(w.dir.path() / "Scripts/Equip.lualum", R"(
+--@export speed number = 5 0..50
+--@export heroName string = "Alex"
+--@export offset vec3 = (1, 2, 3)
+--@export target entity
+--@export weapon object
+local Equip = LuaLum.extend()
+function Equip:start()
+    assert(self.speed == 12)
+    assert(self.heroName == "Nova")
+    assert(self.offset.x == 4 and self.offset.y == 5 and self.offset.z == 6)
+    assert(self.target ~= nil and self:name(self.target) == "TargetDummy")
+    local wpn = self:loadObject(self.weapon)
+    assert(wpn ~= nil)
+    assert(wpn.damage == 35)
+    assert(wpn.displayName == "Laser Rifle")
+    assert(wpn.automatic == true)
+    assert(wpn.tint.z == 1.0)
+    assert(wpn:totalDamage(2) == 70)
+    self:setPosition(vec3(wpn:totalDamage(2), self.speed, 0))
+end
+return Equip
+)");
+    const entt::entity dummy = w.scene.createEntity("TargetDummy");
+    const entt::entity holder = w.add("Holder", "Scripts/Equip.lualum");
+    auto& sc = w.scene.registry().get<ScriptComponent>(holder);
+    sc.exportedJson = std::string(R"({"speed":12,"heroName":"Nova","offset":[4,5,6],"target":")") +
+                      w.scene.uuidOf(dummy).toString() +
+                      R"(","weapon":"Content/Items/LaserRifle.lobj"})";
+
+    w.start();
+    w.sim->step();
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(holder).position.x, 70.0f);
+    EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(holder).position.y, 12.0f);
+}
+
+TEST(LuaScript, OptionalSelfAndFlatLifecycleFunctionsWorkWithoutBoilerplate) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/FlatMover.lualum", R"(
+--@export speed number = 6
+function start()
+    setTag("Player")
+    local x = 1
+    x += 2   -- 3
+    x *= 2   -- 6
+    x -= 5   -- 1
+    x++      -- 2
+    x++      -- 3
+    x--      -- 2
+    assert(x != 99)
+    local Cube = instance.new("Cube")
+    assert(Cube ~= nil)
+    setPositionOf(Cube, v3(9, 8, 7))
+    setPosition(v3(x, clamp(10, 0, 2), 0))
+end
+
+function update(dt)
+    moveBy(vec3(speed * dt, 0, 0))
+end
+)");
+    const entt::entity e = w.add("Mover", "Scripts/FlatMover.lualum");
+    w.start();
+    for (int i = 0; i < 30; ++i) w.sim->step();
+    EXPECT_EQ(w.scene.tagOf(e), "Player");
+    EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.x, 5.0f, 1e-4f);
+    EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.y, 2.0f, 1e-4f);
+}

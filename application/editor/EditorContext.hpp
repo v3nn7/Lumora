@@ -58,6 +58,10 @@ public:
     void renameEntity(Uuid id, const QString& name);
     void setEntityTag(Uuid id, const QString& tag);
     void addSceneTag(const QString& tag);
+    void setEntityLayer(Uuid id, std::uint8_t layer);
+    void setPhysicsLayerName(std::uint8_t layer, const QString& name);
+    void setPhysicsLayersCollide(std::uint8_t a, std::uint8_t b, bool collide);
+    void resetPhysicsCollisionMatrix();
     /// Moves `child` under `parent` (null = root) at sibling position `index`.
     bool reparent(Uuid child, Uuid parent, int index);
     void addComponent(Uuid id, const ComponentDesc& component);

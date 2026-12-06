@@ -29,6 +29,9 @@ namespace lumora::editor {
 
 class EditorContext;
 
+/// Opens the Unity-style Physics Layers & Collision Matrix dialog for the active scene.
+LUMORA_EDITOR_API void openPhysicsLayersDialog(EditorContext& ctx, QWidget* parent = nullptr);
+
 /// Reflection-driven property editor. Shows the selected entity's components, or the scene
 /// environment when nothing is selected, or an asset chosen in the Content Browser (materials).
 /// Values refresh live (e.g. while the simulation runs).

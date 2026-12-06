@@ -747,17 +747,23 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     QCoreApplication::sendEvent(edit, &ctrlSpace);
     EXPECT_TRUE(completer->popup()->isVisible());
 
-    // Dynamic Tags, UI widgets, AudioBus, and LuaLum.* framework completions
+    // Dynamic Tags, UI widgets, Physics Layers, AudioBus, and LuaLum.* framework completions
     panel.setDynamicProviders(
         [] { return QStringList{QStringLiteral("Player"), QStringLiteral("BossEnemy")}; },
-        [] { return QStringList{QStringLiteral("StartButton"), QStringLiteral("ScoreLabel")}; });
+        [] { return QStringList{QStringLiteral("StartButton"), QStringLiteral("ScoreLabel")}; },
+        [] { return QStringList{QStringLiteral("Default"), QStringLiteral("Player"), QStringLiteral("Water")}; });
 
     type(QStringLiteral("\nself:findWithTag(\""));
     ASSERT_TRUE(completer->popup()->isVisible());
     EXPECT_TRUE(offered().contains(QStringLiteral("Player")));
     EXPECT_TRUE(offered().contains(QStringLiteral("BossEnemy")));
 
-    type(QStringLiteral("Player\")\nself:uiClicked(\""));
+    type(QStringLiteral("Player\")\nself:setLayer(\""));
+    ASSERT_TRUE(completer->popup()->isVisible());
+    EXPECT_TRUE(offered().contains(QStringLiteral("Player")));
+    EXPECT_TRUE(offered().contains(QStringLiteral("Water")));
+
+    type(QStringLiteral("Water\")\nself:uiClicked(\""));
     ASSERT_TRUE(completer->popup()->isVisible());
     EXPECT_TRUE(offered().contains(QStringLiteral("StartButton")));
     EXPECT_TRUE(offered().contains(QStringLiteral("ScoreLabel")));
@@ -772,6 +778,33 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     EXPECT_TRUE(offered().contains(QStringLiteral("Signal")));
     EXPECT_TRUE(offered().contains(QStringLiteral("Tween")));
     EXPECT_TRUE(offered().contains(QStringLiteral("extend")));
+
+    // Ctrl++ / Ctrl+- / Ctrl+Scroll zooms code editor font size
+    const double initialPt = edit->font().pointSizeF();
+    QKeyEvent zoomInKey(QEvent::KeyPress, Qt::Key_Plus, Qt::ControlModifier);
+    QCoreApplication::sendEvent(edit, &zoomInKey);
+    EXPECT_GT(edit->font().pointSizeF(), initialPt);
+    QKeyEvent zoomOutKey(QEvent::KeyPress, Qt::Key_Minus, Qt::ControlModifier);
+    QCoreApplication::sendEvent(edit, &zoomOutKey);
+    EXPECT_DOUBLE_EQ(edit->font().pointSizeF(), initialPt);
+
+    // Auto-close brackets/quotes, auto-end, Ctrl+/, Ctrl+D, and Tab snippets
+    edit->setPlainText(QString());
+    edit->moveCursor(QTextCursor::End);
+    type(QStringLiteral("upd"));
+    QKeyEvent tabKey(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+    QCoreApplication::sendEvent(edit, &tabKey);
+    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("function update(dt)")));
+    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("end")));
+
+    type(QStringLiteral("print("));
+    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("print()")));
+
+    QKeyEvent toggleComment(QEvent::KeyPress, Qt::Key_Slash, Qt::ControlModifier);
+    QCoreApplication::sendEvent(edit, &toggleComment);
+    EXPECT_TRUE(edit->toPlainText().contains(QStringLiteral("-- print()")));
+    QCoreApplication::sendEvent(edit, &toggleComment);
+    EXPECT_FALSE(edit->toPlainText().contains(QStringLiteral("-- print()")));
 }
 
 #include "assets/Material.hpp"

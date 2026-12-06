@@ -10,16 +10,21 @@
 #include "common/ProjectUi.hpp"
 #include "runtime/LuaScript.hpp"
 #include "scene/ComponentRegistry.hpp"
+#include "scene/Prefab.hpp"
 #include "scene/Scene.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -27,11 +32,15 @@
 #include <QMenu>
 #include <QPointer>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSlider>
+#include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#include <nlohmann/json.hpp>
 
 #include <cmath>
 #include <cstdio>
@@ -277,8 +286,9 @@ void InspectorPanel::setProject(AssetLibrary* assets, QString projectRoot) {
 
 void InspectorPanel::showAsset(const QString& absolutePath) {
     const bool material = absolutePath.endsWith(QString::fromLatin1(kMaterialExtension));
-    if (!material && assetPath_.isEmpty()) return;  // nothing to show for this file
-    assetPath_ = material ? absolutePath : QString();
+    const bool luaObj = absolutePath.endsWith(QLatin1String(".lobj"), Qt::CaseInsensitive);
+    if (!material && !luaObj && assetPath_.isEmpty()) return;  // nothing to show for this file
+    assetPath_ = (material || luaObj) ? absolutePath : QString();
     connect(&ctx_, &EditorContext::mode2DChanged, this, [this](bool) { rebuild(); });
     rebuild();
 }
@@ -330,6 +340,213 @@ void InspectorPanel::buildMaterialAsset() {
     contentLayout_->addWidget(hint);
 }
 
+namespace {
+
+void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<LuaParamDecl>& decls,
+                         const nlohmann::json& valuesObj, const std::vector<std::pair<std::string, float>>& legacyParams,
+                         const Scene* scene, const QString& projectRoot,
+                         std::function<void(const std::string&, const nlohmann::json&)> onWrite) {
+    auto readNumber = [&](const LuaParamDecl& d) -> float {
+        if (valuesObj.is_object() && valuesObj.contains(d.name) && valuesObj[d.name].is_number()) {
+            return valuesObj[d.name].get<float>();
+        }
+        if (valuesObj.is_object() && valuesObj.contains(d.name) && valuesObj[d.name].is_boolean()) {
+            return valuesObj[d.name].get<bool>() ? 1.0f : 0.0f;
+        }
+        for (const auto& [k, v] : legacyParams) {
+            if (k == d.name) return v;
+        }
+        return d.defaultValue;
+    };
+    auto readString = [&](const LuaParamDecl& d) -> std::string {
+        if (valuesObj.is_object() && valuesObj.contains(d.name) && valuesObj[d.name].is_string()) {
+            return valuesObj[d.name].get<std::string>();
+        }
+        return d.defaultString;
+    };
+    auto readVec3 = [&](const LuaParamDecl& d) -> glm::vec3 {
+        if (valuesObj.is_object() && valuesObj.contains(d.name) && valuesObj[d.name].is_array() &&
+            valuesObj[d.name].size() == 3) {
+            const auto& a = valuesObj[d.name];
+            if (a[0].is_number() && a[1].is_number() && a[2].is_number()) {
+                return {a[0].get<float>(), a[1].get<float>(), a[2].get<float>()};
+            }
+        }
+        return {d.defaultVec3[0], d.defaultVec3[1], d.defaultVec3[2]};
+    };
+
+    for (const LuaParamDecl& decl : decls) {
+        const std::string key = decl.name;
+        const QString label = QString::fromStdString(decl.name);
+        switch (decl.kind) {
+            case LuaParamDecl::Kind::Bool: {
+                auto* cb = new QCheckBox;
+                cb->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                cb->setChecked(readNumber(decl) != 0.0f);
+                QObject::connect(cb, &QCheckBox::toggled, owner, [onWrite, key](bool checked) {
+                    onWrite(key, nlohmann::json(checked));
+                });
+                form->addRow(label, cb);
+                break;
+            }
+            case LuaParamDecl::Kind::Number: {
+                const float initial = readNumber(decl);
+                auto* spin = new QDoubleSpinBox;
+                spin->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                spin->setDecimals(3);
+                spin->setRange(decl.hasRange ? decl.minValue : -1e6, decl.hasRange ? decl.maxValue : 1e6);
+                spin->setSingleStep(decl.hasRange ? (decl.maxValue - decl.minValue) * 0.02 : 0.25);
+                spin->setValue(initial);
+                if (decl.hasRange) {
+                    auto* row = new QHBoxLayout;
+                    row->setContentsMargins(0, 0, 0, 0);
+                    row->setSpacing(6);
+                    auto* slider = new QSlider(Qt::Horizontal);
+                    slider->setRange(0, 1000);
+                    const double t = std::clamp((static_cast<double>(initial) - decl.minValue) /
+                                                    std::max(1e-6, static_cast<double>(decl.maxValue - decl.minValue)),
+                                                0.0, 1.0);
+                    slider->setValue(static_cast<int>(std::lround(t * 1000.0)));
+                    const float lo = decl.minValue;
+                    const float hi = decl.maxValue;
+                    QObject::connect(slider, &QSlider::valueChanged, spin,
+                                     [safeSpin = QPointer<QDoubleSpinBox>(spin), lo, hi, onWrite, key](int v) {
+                                         if (!safeSpin) return;
+                                         const double mapped = lo + (static_cast<double>(v) / 1000.0) * (hi - lo);
+                                         if (std::abs(safeSpin->value() - mapped) > 1e-4) {
+                                             QSignalBlocker guard(safeSpin.data());
+                                             safeSpin->setValue(mapped);
+                                         }
+                                         onWrite(key, nlohmann::json(mapped));
+                                     });
+                    QObject::connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), slider,
+                                     [safeSlider = QPointer<QSlider>(slider), lo, hi, onWrite, key](double v) {
+                                         if (!safeSlider) return;
+                                         const double frac = std::clamp((v - lo) / std::max(1e-6, static_cast<double>(hi - lo)), 0.0, 1.0);
+                                         QSignalBlocker guard(safeSlider.data());
+                                         safeSlider->setValue(static_cast<int>(std::lround(frac * 1000.0)));
+                                         onWrite(key, nlohmann::json(v));
+                                     });
+                    row->addWidget(slider, 1);
+                    row->addWidget(spin);
+                    form->addRow(label, row);
+                } else {
+                    QObject::connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), owner,
+                                     [onWrite, key](double v) { onWrite(key, nlohmann::json(v)); });
+                    form->addRow(label, spin);
+                }
+                break;
+            }
+            case LuaParamDecl::Kind::String: {
+                auto* edit = new QLineEdit(QString::fromStdString(readString(decl)));
+                edit->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                QObject::connect(edit, &QLineEdit::editingFinished, owner, [edit, onWrite, key] {
+                    onWrite(key, nlohmann::json(edit->text().toStdString()));
+                });
+                form->addRow(label, edit);
+                break;
+            }
+            case LuaParamDecl::Kind::Vec3: {
+                const glm::vec3 v = readVec3(decl);
+                auto* row = new QHBoxLayout;
+                row->setContentsMargins(0, 0, 0, 0);
+                row->setSpacing(4);
+                std::array<QDoubleSpinBox*, 3> spins{};
+                for (int axis = 0; axis < 3; ++axis) {
+                    auto* sp = new QDoubleSpinBox;
+                    sp->setRange(-1e6, 1e6);
+                    sp->setDecimals(3);
+                    sp->setSingleStep(0.1);
+                    sp->setValue(v[axis]);
+                    spins[static_cast<std::size_t>(axis)] = sp;
+                    row->addWidget(sp, 1);
+                }
+                auto commitVec = [spins, onWrite, key]() {
+                    onWrite(key, nlohmann::json::array({spins[0]->value(), spins[1]->value(), spins[2]->value()}));
+                };
+                for (auto* sp : spins) {
+                    QObject::connect(sp, qOverload<double>(&QDoubleSpinBox::valueChanged), owner, [commitVec](double) { commitVec(); });
+                }
+                form->addRow(label, row);
+                break;
+            }
+            case LuaParamDecl::Kind::Color: {
+                glm::vec3 c = glm::clamp(readVec3(decl), glm::vec3(0.0f), glm::vec3(1.0f));
+                auto* btn = new QPushButton;
+                btn->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                auto updateBtn = [btn](const glm::vec3& col) {
+                    const QColor qc = QColor::fromRgbF(col.x, col.y, col.z);
+                    btn->setText(qc.name(QColor::HexRgb));
+                    btn->setStyleSheet(QStringLiteral("background:%1; color:%2; border-radius:4px; padding:3px 8px;")
+                                           .arg(qc.name(), qc.lightnessF() > 0.55 ? QStringLiteral("#111") : QStringLiteral("#fff")));
+                };
+                updateBtn(c);
+                QObject::connect(btn, &QPushButton::clicked, owner, [owner, btn, updateBtn, onWrite, key, c]() mutable {
+                    const QColor initial = QColor::fromRgbF(c.x, c.y, c.z);
+                    const QColor picked = QColorDialog::getColor(initial, owner, QObject::tr("Pick Color"));
+                    if (!picked.isValid()) return;
+                    c = {static_cast<float>(picked.redF()), static_cast<float>(picked.greenF()), static_cast<float>(picked.blueF())};
+                    updateBtn(c);
+                    onWrite(key, nlohmann::json::array({c.x, c.y, c.z}));
+                });
+                form->addRow(label, btn);
+                break;
+            }
+            case LuaParamDecl::Kind::Entity: {
+                auto* combo = new QComboBox;
+                combo->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                combo->addItem(QObject::tr("(None)"), QString());
+                const std::string curRef = readString(decl);
+                if (scene != nullptr) {
+                    scene->forEachDepthFirst([&](entt::entity ent, int) {
+                        const QString u = QString::fromStdString(scene->uuidOf(ent).toString());
+                        const QString n = QString::fromStdString(scene->nameOf(ent));
+                        combo->addItem(n, u);
+                        if (curRef == u.toStdString() || curRef == n.toStdString()) {
+                            combo->setCurrentIndex(combo->count() - 1);
+                        }
+                    });
+                }
+                QObject::connect(combo, qOverload<int>(&QComboBox::activated), owner, [combo, onWrite, key](int idx) {
+                    onWrite(key, nlohmann::json(combo->itemData(idx).toString().toStdString()));
+                });
+                form->addRow(label, combo);
+                break;
+            }
+            case LuaParamDecl::Kind::Prefab:
+            case LuaParamDecl::Kind::Object: {
+                const bool isObj = decl.kind == LuaParamDecl::Kind::Object;
+                auto* row = new QHBoxLayout;
+                row->setContentsMargins(0, 0, 0, 0);
+                row->setSpacing(4);
+                auto* edit = new QLineEdit(QString::fromStdString(readString(decl)));
+                edit->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                auto* browse = new QPushButton(QObject::tr("…"));
+                browse->setFixedWidth(28);
+                QObject::connect(edit, &QLineEdit::editingFinished, owner, [edit, onWrite, key] {
+                    onWrite(key, nlohmann::json(edit->text().toStdString()));
+                });
+                QObject::connect(browse, &QPushButton::clicked, owner, [owner, edit, projectRoot, isObj, onWrite, key] {
+                    const QString start = projectRoot.isEmpty() ? QDir::currentPath() : projectRoot;
+                    const QString filter = isObj ? QObject::tr("LuaLum Objects (*.lobj)") : QObject::tr("Prefabs (*.lprefab)");
+                    const QString picked = QFileDialog::getOpenFileName(owner, QObject::tr("Choose Asset"), start, filter);
+                    if (picked.isEmpty()) return;
+                    QString rel = projectRoot.isEmpty() ? picked : QDir(projectRoot).relativeFilePath(picked);
+                    rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                    edit->setText(rel);
+                    onWrite(key, nlohmann::json(rel.toStdString()));
+                });
+                row->addWidget(edit, 1);
+                row->addWidget(browse);
+                form->addRow(label, row);
+                break;
+            }
+        }
+    }
+}
+
+} // namespace
+
 void InspectorPanel::rebuild() {
     const int savedScroll = scroll_ && scroll_->verticalScrollBar() ? scroll_->verticalScrollBar()->value() : 0;
     const LayoutSignature nextSig = computeSignature();
@@ -340,7 +557,107 @@ void InspectorPanel::rebuild() {
     ++rebuildCount_;
     clearContent();
     if (!assetPath_.isEmpty()) {
-        buildMaterialAsset();
+        if (assetPath_.endsWith(QLatin1String(".lobj"), Qt::CaseInsensitive)) {
+            const QString relative = QDir(projectRoot_).relativeFilePath(assetPath_);
+            auto* title = new QLabel(QFileInfo(assetPath_).completeBaseName() + QStringLiteral("  (LuaLumObject)"));
+            title->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 11pt; padding: 2px;"));
+            contentLayout_->addWidget(title);
+            auto* pathLbl = new QLabel(relative);
+            pathLbl->setProperty("muted", true);
+            pathLbl->setStyleSheet(QStringLiteral("font-family: monospace; font-size: 8pt; padding-left: 2px;"));
+            contentLayout_->addWidget(pathLbl);
+
+            nlohmann::json doc = nlohmann::json::object();
+            {
+                QFile f(assetPath_);
+                if (f.open(QIODevice::ReadOnly)) {
+                    const auto parsed = nlohmann::json::parse(f.readAll().toStdString(), nullptr, false);
+                    if (parsed.is_object()) doc = parsed;
+                }
+            }
+            const std::string scriptRel = doc.value("script", std::string{});
+            auto* section = new Section(tr("LuaLum Object Data"), app::theme::icon(QStringLiteral("code")), false);
+            auto* form = makeForm(section->body());
+
+            auto* scriptRow = new QHBoxLayout;
+            scriptRow->setContentsMargins(0, 0, 0, 0);
+            scriptRow->setSpacing(4);
+            auto* scriptEdit = new QLineEdit(QString::fromStdString(scriptRel));
+            scriptEdit->setObjectName(QStringLiteral("lobjScriptEdit"));
+            auto* browseScript = new QPushButton(tr("…"));
+            browseScript->setFixedWidth(28);
+            auto saveDoc = [assetPath = assetPath_](const nlohmann::json& updated) {
+                QSaveFile out(assetPath);
+                if (out.open(QIODevice::WriteOnly)) {
+                    const std::string dumped = updated.dump(2) + "\n";
+                    out.write(dumped.data(), static_cast<qint64>(dumped.size()));
+                    out.commit();
+                }
+            };
+            connect(scriptEdit, &QLineEdit::editingFinished, this, [this, doc, scriptEdit, saveDoc]() mutable {
+                doc["format"] = "lumora.object";
+                doc["version"] = 1;
+                doc["script"] = scriptEdit->text().trimmed().toStdString();
+                if (!doc.contains("values") || !doc["values"].is_object()) doc["values"] = nlohmann::json::object();
+                saveDoc(doc);
+                QTimer::singleShot(0, this, &InspectorPanel::rebuild);
+            });
+            connect(browseScript, &QPushButton::clicked, this, [this, doc, scriptEdit, saveDoc]() mutable {
+                const QString start = projectRoot_.isEmpty() ? QDir::currentPath() : projectRoot_;
+                const QString picked =
+                    QFileDialog::getOpenFileName(this, tr("Choose LuaLum Script"), start, tr("Scripts (*.lualum *.luau *.lua)"));
+                if (picked.isEmpty()) return;
+                QString rel = projectRoot_.isEmpty() ? picked : QDir(projectRoot_).relativeFilePath(picked);
+                rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                scriptEdit->setText(rel);
+                doc["format"] = "lumora.object";
+                doc["version"] = 1;
+                doc["script"] = rel.toStdString();
+                if (!doc.contains("values") || !doc["values"].is_object()) doc["values"] = nlohmann::json::object();
+                saveDoc(doc);
+                QTimer::singleShot(0, this, &InspectorPanel::rebuild);
+            });
+            scriptRow->addWidget(scriptEdit, 1);
+            scriptRow->addWidget(browseScript);
+            form->addRow(tr("Script"), scriptRow);
+
+            if (!scriptRel.empty() && !projectRoot_.isEmpty()) {
+                QFile sf(QDir(projectRoot_).filePath(QString::fromStdString(scriptRel)));
+                if (sf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    const QByteArray bytes = sf.readAll();
+                    const auto decls =
+                        parseLuaLumParams(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+                    const nlohmann::json vals =
+                        (doc.contains("values") && doc["values"].is_object()) ? doc["values"] : nlohmann::json::object();
+                    buildLuaExportsForm(this, form, decls, vals, {}, ctx_.scene(), projectRoot_,
+                                        [assetPath = assetPath_](const std::string& key, const nlohmann::json& val) {
+                                            nlohmann::json cur = nlohmann::json::object();
+                                            {
+                                                QFile rf(assetPath);
+                                                if (rf.open(QIODevice::ReadOnly)) {
+                                                    const auto parsed = nlohmann::json::parse(rf.readAll().toStdString(), nullptr, false);
+                                                    if (parsed.is_object()) cur = parsed;
+                                                }
+                                            }
+                                            cur["format"] = "lumora.object";
+                                            cur["version"] = 1;
+                                            if (!cur.contains("values") || !cur["values"].is_object()) {
+                                                cur["values"] = nlohmann::json::object();
+                                            }
+                                            cur["values"][key] = val;
+                                            QSaveFile wf(assetPath);
+                                            if (wf.open(QIODevice::WriteOnly)) {
+                                                const std::string dumped = cur.dump(2) + "\n";
+                                                wf.write(dumped.data(), static_cast<qint64>(dumped.size()));
+                                                wf.commit();
+                                            }
+                                        });
+                }
+            }
+            contentLayout_->addWidget(section);
+        } else {
+            buildMaterialAsset();
+        }
     } else if (ctx_.scene() == nullptr) {
         auto* label = new QLabel(tr("No scene loaded"));
         label->setProperty("muted", true);
@@ -376,11 +693,11 @@ void InspectorPanel::buildEntity() {
     headerLayout->addWidget(nameEdit_, 1);
     contentLayout_->addWidget(header);
 
-    // Unity-style Tag row: pick built-in or custom tags, or create a new tag inline.
+    // Unity-style Tag + Layer row: pick built-in or custom tags & physics layers inline.
     auto* tagRow = new QWidget;
     auto* tagLayout = new QHBoxLayout(tagRow);
     tagLayout->setContentsMargins(4, 0, 4, 4);
-    tagLayout->setSpacing(8);
+    tagLayout->setSpacing(6);
     auto* tagLabel = new QLabel(tr("Tag"));
     tagLabel->setProperty("muted", true);
     auto* tagCombo = new QComboBox;
@@ -413,8 +730,44 @@ void InspectorPanel::buildEntity() {
                 }
                 ctx_.setEntityTag(id, combo->itemText(idx));
             });
+
+    auto* layerLabel = new QLabel(tr("Layer"));
+    layerLabel->setProperty("muted", true);
+    auto* layerCombo = new QComboBox;
+    layerCombo->setObjectName(QStringLiteral("inspectorLayerCombo"));
+    const std::uint8_t currentLayer = scene.layerOf(e);
+    int currentLayerComboIdx = 0;
+    for (std::uint32_t i = 0; i < kMaxPhysicsLayers; ++i) {
+        const std::string_view n = scene.layerName(static_cast<std::uint8_t>(i));
+        if (n.empty() && i != currentLayer) continue;
+        const QString display = n.empty()
+                                    ? QStringLiteral("%1: Layer %1").arg(i)
+                                    : QStringLiteral("%1: %2").arg(i).arg(QString::fromUtf8(n.data(), static_cast<int>(n.size())));
+        if (i == currentLayer) currentLayerComboIdx = layerCombo->count();
+        layerCombo->addItem(display, static_cast<int>(i));
+    }
+    layerCombo->insertSeparator(layerCombo->count());
+    const int editLayersIdx = layerCombo->count();
+    layerCombo->addItem(tr("Edit Layers & Collision Matrix…"), -1);
+    layerCombo->setCurrentIndex(currentLayerComboIdx);
+    connect(layerCombo, qOverload<int>(&QComboBox::activated), this,
+            [this, id, editLayersIdx, combo = QPointer<QComboBox>(layerCombo)](int idx) {
+                if (!combo || idx < 0) return;
+                if (idx == editLayersIdx) {
+                    openPhysicsLayersDialog(ctx_, this);
+                    rebuild();
+                    return;
+                }
+                const int layerIdx = combo->itemData(idx).toInt();
+                if (layerIdx >= 0 && layerIdx < static_cast<int>(kMaxPhysicsLayers)) {
+                    ctx_.setEntityLayer(id, static_cast<std::uint8_t>(layerIdx));
+                }
+            });
+
     tagLayout->addWidget(tagLabel);
     tagLayout->addWidget(tagCombo, 1);
+    tagLayout->addWidget(layerLabel);
+    tagLayout->addWidget(layerCombo, 1);
     contentLayout_->addWidget(tagRow);
 
     auto* uuid = new QLabel(QStringLiteral("UUID  %1").arg(QString::fromStdString(id.toString())));
@@ -429,6 +782,66 @@ void InspectorPanel::buildEntity() {
         "background: #1d2c44; color: #9bc1ff; border: 1px solid #2d4c7a; border-radius: 5px; padding: 4px 8px;"));
     contentLayout_->addWidget(collabBanner_);
     updateCollabBanner();
+
+    std::vector<PrefabOverride> prefabOverrides;
+    if (const auto* pi = scene.registry().try_get<PrefabInstanceComponent>(e);
+        pi != nullptr && !pi->sourcePath.empty() && !pi->unpack) {
+        prefabOverrides = computePrefabOverrides(scene, e, projectRoot_.toStdString());
+        auto* pfBox = new QWidget;
+        pfBox->setObjectName(QStringLiteral("inspectorPrefabBar"));
+        pfBox->setStyleSheet(QStringLiteral(
+            "background: #1d2738; border: 1px solid #2d466b; border-radius: 5px; padding: 4px 6px;"));
+        auto* pfLayout = new QVBoxLayout(pfBox);
+        pfLayout->setContentsMargins(6, 4, 6, 4);
+        pfLayout->setSpacing(4);
+        const QString statusText = prefabOverrides.empty()
+                                       ? tr("Prefab: %1 (In sync)").arg(QString::fromStdString(pi->sourcePath))
+                                       : tr("Prefab: %1 (%n override(s))", nullptr, static_cast<int>(prefabOverrides.size()))
+                                             .arg(QString::fromStdString(pi->sourcePath));
+        auto* pfLabel = new QLabel(statusText);
+        pfLabel->setStyleSheet(QStringLiteral("font-weight: 600; color: #9bc1ff; border: none; background: transparent;"));
+        pfLabel->setWordWrap(true);
+        pfLayout->addWidget(pfLabel);
+        auto* btnRow = new QHBoxLayout;
+        btnRow->setContentsMargins(0, 0, 0, 0);
+        btnRow->setSpacing(4);
+        auto* applyBtn = new QPushButton(tr("Apply to Prefab"));
+        applyBtn->setObjectName(QStringLiteral("prefabApplyBtn"));
+        auto* revertBtn = new QPushButton(tr("Revert"));
+        revertBtn->setObjectName(QStringLiteral("prefabRevertBtn"));
+        revertBtn->setEnabled(!prefabOverrides.empty());
+        auto* unpackBtn = new QPushButton(tr("Unpack"));
+        unpackBtn->setObjectName(QStringLiteral("prefabUnpackBtn"));
+        connect(applyBtn, &QPushButton::clicked, this, [this, id] {
+            if (ctx_.scene() == nullptr || projectRoot_.isEmpty()) return;
+            ctx_.edit(tr("Apply Prefab Overrides"), [id, root = projectRoot_.toStdString()](Scene& s) {
+                const entt::entity ent = s.findByUuid(id);
+                if (ent != entt::null) (void)applyPrefabInstanceToAsset(s, ent, root);
+            });
+            QTimer::singleShot(0, this, &InspectorPanel::rebuild);
+        });
+        connect(revertBtn, &QPushButton::clicked, this, [this, id] {
+            if (ctx_.scene() == nullptr || projectRoot_.isEmpty()) return;
+            ctx_.edit(tr("Revert Prefab Instance"), [id, root = projectRoot_.toStdString()](Scene& s) {
+                const entt::entity ent = s.findByUuid(id);
+                if (ent != entt::null) (void)revertPrefabInstance(s, ent, root);
+            });
+            QTimer::singleShot(0, this, &InspectorPanel::rebuild);
+        });
+        connect(unpackBtn, &QPushButton::clicked, this, [this, id] {
+            if (ctx_.scene() == nullptr) return;
+            ctx_.edit(tr("Unpack Prefab"), [id](Scene& s) {
+                const entt::entity ent = s.findByUuid(id);
+                if (ent != entt::null) unpackPrefabInstance(s, ent, true);
+            });
+            QTimer::singleShot(0, this, &InspectorPanel::rebuild);
+        });
+        btnRow->addWidget(applyBtn);
+        btnRow->addWidget(revertBtn);
+        btnRow->addWidget(unpackBtn);
+        pfLayout->addLayout(btnRow);
+        contentLayout_->addWidget(pfBox);
+    }
     if (ctx_.selection().size() > 1) {
         auto* multi = new QLabel(tr("%n entities selected: changes apply to all of them that have the component.",
                                     nullptr, static_cast<int>(ctx_.selection().size())));
@@ -447,6 +860,7 @@ void InspectorPanel::buildEntity() {
         registerSection(QStringLiteral("comp:%1").arg(QString::fromStdString(desc.id)), section);
         auto* form = makeForm(section->body());
         for (const FieldDesc& field : desc.fields) {
+            if (desc.id == "Script" && field.id == "exportedJson") continue;
             // Getter/setter resolve the entity by UUID each time: the panel may outlive the handle.
             FieldGetter get = [this, id, &desc, &field] {
                 Scene* s = ctx_.scene();
@@ -476,7 +890,15 @@ void InspectorPanel::buildEntity() {
                 if (field.id == "material") QTimer::singleShot(0, this, &InspectorPanel::rebuild);
             };
             QWidget* editor = createFieldEditor(field, std::move(get), std::move(set), refreshers_, pickAsset_);
-            form->addRow(fieldLabel(QString::fromStdString(field.label)), editor);
+            QWidget* lbl = fieldLabel(QString::fromStdString(field.label));
+            for (const PrefabOverride& ov : prefabOverrides) {
+                if (ov.componentId == desc.id && ov.fieldId == field.id) {
+                    lbl->setStyleSheet(QStringLiteral("font-weight: 700; color: #7db4ff;"));
+                    lbl->setToolTip(tr("Overridden from prefab asset"));
+                    break;
+                }
+            }
+            form->addRow(lbl, editor);
             if (desc.id == "MeshRenderer" && usesMaterial(scene, e) && overriddenByMaterial(field.id)) {
                 editor->setEnabled(false);
                 editor->setToolTip(tr("Set by the material"));
@@ -526,7 +948,7 @@ void InspectorPanel::buildEntity() {
             actions->addWidget(open);
             form->addRow(QString(), actions);
 
-            // Auto-generated Inspector controls for LuaLum `--@param` / `self:param(...)` declarations.
+            // Auto-generated Inspector controls for LuaLum `--@export` / `--@param` / `self:param(...)` declarations.
             if (const auto* sc = scene.registry().try_get<ScriptComponent>(e);
                 sc != nullptr && !sc->behaviour.empty() && !projectRoot_.isEmpty() &&
                 (sc->behaviour.ends_with(".lualum") || sc->behaviour.ends_with(".luau") || sc->behaviour.ends_with(".lua"))) {
@@ -534,89 +956,48 @@ void InspectorPanel::buildEntity() {
                 if (scriptFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
                     const QByteArray bytes = scriptFile.readAll();
                     const auto decls = parseLuaLumParams(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
-                    const FieldDesc* paramsField = nullptr;
-                    for (const FieldDesc& f : desc.fields) {
-                        if (f.id == "parameters") {
-                            paramsField = &f;
-                            break;
-                        }
-                    }
-                    if (!decls.empty() && paramsField != nullptr) {
+                    const FieldDesc* paramsField = desc.findField("parameters");
+                    const FieldDesc* exportsField = desc.findField("exportedJson");
+                    if (!decls.empty() && (paramsField != nullptr || exportsField != nullptr)) {
                         const auto existing = parseScriptParams(sc->parameters);
-                        auto valueOf = [&](const LuaParamDecl& d) -> float {
-                            for (const auto& [k, v] : existing) {
-                                if (k == d.name) return v;
-                            }
-                            return d.defaultValue;
-                        };
-                        auto* header = new QLabel(tr("LuaLum Parameters (@param)"));
+                        nlohmann::json existingJson = nlohmann::json::object();
+                        if (!sc->exportedJson.empty()) {
+                            const auto parsed = nlohmann::json::parse(sc->exportedJson, nullptr, false);
+                            if (parsed.is_object()) existingJson = parsed;
+                        }
+                        auto* header = new QLabel(tr("LuaLum Fields (@export / @param)"));
                         header->setProperty("muted", true);
                         form->addRow(header);
-                        for (const LuaParamDecl& decl : decls) {
-                            const float initial = valueOf(decl);
-                            const std::string paramName = decl.name;
-                            auto writeParam = [this, id, &desc, paramsField, paramName](float val) {
+                        buildLuaExportsForm(
+                            this, form, decls, existingJson, existing, &scene, projectRoot_,
+                            [this, id, &desc, paramsField, exportsField, decls](const std::string& key, const nlohmann::json& val) {
                                 Scene* s = ctx_.scene();
                                 const entt::entity ent = s ? s->findByUuid(id) : entt::entity{entt::null};
                                 const auto* cur = ent != entt::null ? s->registry().try_get<ScriptComponent>(ent) : nullptr;
                                 if (cur == nullptr) return;
-                                ctx_.setField(id, desc, *paramsField, FieldValue(upsertScriptParam(cur->parameters, paramName, val)));
-                            };
-                            if (decl.kind == LuaParamDecl::Kind::Bool) {
-                                auto* cb = new QCheckBox;
-                                cb->setObjectName(QStringLiteral("luaParam_%1").arg(QString::fromStdString(decl.name)));
-                                cb->setChecked(initial != 0.0f);
-                                connect(cb, &QCheckBox::toggled, this, [writeParam](bool checked) {
-                                    writeParam(checked ? 1.0f : 0.0f);
-                                });
-                                form->addRow(QString::fromStdString(decl.name), cb);
-                            } else {
-                                auto* spin = new QDoubleSpinBox;
-                                spin->setObjectName(QStringLiteral("luaParam_%1").arg(QString::fromStdString(decl.name)));
-                                spin->setDecimals(3);
-                                spin->setRange(decl.hasRange ? decl.minValue : -1e6, decl.hasRange ? decl.maxValue : 1e6);
-                                spin->setSingleStep(decl.hasRange ? (decl.maxValue - decl.minValue) * 0.02 : 0.25);
-                                spin->setValue(initial);
-                                if (decl.hasRange) {
-                                    auto* row = new QHBoxLayout;
-                                    row->setContentsMargins(0, 0, 0, 0);
-                                    row->setSpacing(6);
-                                    auto* slider = new QSlider(Qt::Horizontal);
-                                    slider->setRange(0, 1000);
-                                    const double t = std::clamp((static_cast<double>(initial) - decl.minValue) /
-                                                                    std::max(1e-6, static_cast<double>(decl.maxValue - decl.minValue)),
-                                                                0.0, 1.0);
-                                    slider->setValue(static_cast<int>(std::lround(t * 1000.0)));
-                                    const float lo = decl.minValue;
-                                    const float hi = decl.maxValue;
-                                    connect(slider, &QSlider::valueChanged, spin,
-                                            [safeSpin = QPointer<QDoubleSpinBox>(spin), lo, hi, writeParam](int v) {
-                                                if (!safeSpin) return;
-                                                const double mapped = lo + (static_cast<double>(v) / 1000.0) * (hi - lo);
-                                                if (std::abs(safeSpin->value() - mapped) > 1e-4) {
-                                                    QSignalBlocker guard(safeSpin.data());
-                                                    safeSpin->setValue(mapped);
-                                                }
-                                                writeParam(static_cast<float>(mapped));
-                                            });
-                                    connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), slider,
-                                            [safeSlider = QPointer<QSlider>(slider), lo, hi, writeParam](double v) {
-                                                if (!safeSlider) return;
-                                                const double frac = std::clamp((v - lo) / std::max(1e-6, static_cast<double>(hi - lo)), 0.0, 1.0);
-                                                QSignalBlocker guard(safeSlider.data());
-                                                safeSlider->setValue(static_cast<int>(std::lround(frac * 1000.0)));
-                                                writeParam(static_cast<float>(v));
-                                            });
-                                    row->addWidget(slider, 1);
-                                    row->addWidget(spin);
-                                    form->addRow(QString::fromStdString(decl.name), row);
-                                } else {
-                                    connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
-                                            [writeParam](double v) { writeParam(static_cast<float>(v)); });
-                                    form->addRow(QString::fromStdString(decl.name), spin);
+                                bool isNumericOrBool = false;
+                                for (const LuaParamDecl& d : decls) {
+                                    if (d.name == key &&
+                                        (d.kind == LuaParamDecl::Kind::Number || d.kind == LuaParamDecl::Kind::Bool)) {
+                                        isNumericOrBool = true;
+                                        break;
+                                    }
                                 }
-                            }
-                        }
+                                if (isNumericOrBool && paramsField != nullptr) {
+                                    const float num = val.is_boolean() ? (val.get<bool>() ? 1.0f : 0.0f)
+                                                                       : (val.is_number() ? val.get<float>() : 0.0f);
+                                    ctx_.setField(id, desc, *paramsField, FieldValue(upsertScriptParam(cur->parameters, key, num)));
+                                }
+                                if (exportsField != nullptr) {
+                                    nlohmann::json obj = nlohmann::json::object();
+                                    if (!cur->exportedJson.empty()) {
+                                        const auto parsed = nlohmann::json::parse(cur->exportedJson, nullptr, false);
+                                        if (parsed.is_object()) obj = parsed;
+                                    }
+                                    obj[key] = val;
+                                    ctx_.setField(id, desc, *exportsField, FieldValue(obj.dump()));
+                                }
+                            });
                     }
                 }
             }
@@ -837,6 +1218,137 @@ void InspectorPanel::refreshValues() {
         }
     }
     for (const Refresher& r : refreshers_) r();
+}
+
+void openPhysicsLayersDialog(EditorContext& ctx, QWidget* parent) {
+    Scene* scene = ctx.scene();
+    if (scene == nullptr) return;
+
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("physicsLayersDialog"));
+    dialog.setWindowTitle(QObject::tr("Physics Layers & Collision Matrix"));
+    dialog.resize(680, 520);
+
+    auto* root = new QVBoxLayout(&dialog);
+    auto* tabs = new QTabWidget(&dialog);
+    root->addWidget(tabs, 1);
+
+    // Tab 1: Unity-style Collision Matrix (triangular checkbox grid for all named layers)
+    auto* matrixScroll = new QScrollArea;
+    matrixScroll->setWidgetResizable(true);
+    matrixScroll->setFrameShape(QFrame::NoFrame);
+    auto* matrixHost = new QWidget;
+    matrixScroll->setWidget(matrixHost);
+
+    auto rebuildMatrix = [&ctx, matrixHost]() {
+        Scene* s = ctx.scene();
+        if (s == nullptr) return;
+        if (QLayout* old = matrixHost->layout()) {
+            QLayoutItem* item = nullptr;
+            while ((item = old->takeAt(0)) != nullptr) {
+                if (QWidget* w = item->widget()) w->deleteLater();
+                delete item;
+            }
+            delete old;
+        }
+        auto* grid = new QGridLayout(matrixHost);
+        grid->setSpacing(4);
+        grid->setContentsMargins(10, 10, 10, 10);
+
+        std::vector<std::uint8_t> active;
+        for (std::uint32_t i = 0; i < kMaxPhysicsLayers; ++i) {
+            if (!s->layerName(static_cast<std::uint8_t>(i)).empty()) {
+                active.push_back(static_cast<std::uint8_t>(i));
+            }
+        }
+        const int n = static_cast<int>(active.size());
+        auto layerLabelOf = [s](std::uint8_t idx) {
+            const std::string_view sv = s->layerName(idx);
+            return QString::fromUtf8(sv.data(), static_cast<int>(sv.size()));
+        };
+
+        auto* corner = new QLabel(QObject::tr("Layer \\ Layer"));
+        corner->setProperty("muted", true);
+        grid->addWidget(corner, 0, 0);
+
+        for (int col = 0; col < n; ++col) {
+            const std::uint8_t layerB = active[static_cast<std::size_t>(col)];
+            auto* hdr = new QLabel(layerLabelOf(layerB));
+            hdr->setAlignment(Qt::AlignCenter);
+            hdr->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 8.5pt; padding: 2px 4px;"));
+            grid->addWidget(hdr, 0, col + 1);
+        }
+
+        for (int row = 0; row < n; ++row) {
+            const std::uint8_t layerA = active[static_cast<std::size_t>(row)];
+            const QString nameA = layerLabelOf(layerA);
+            auto* rowHdr = new QLabel(QStringLiteral("%1: %2").arg(layerA).arg(nameA));
+            rowHdr->setStyleSheet(QStringLiteral("font-weight: 600; padding-right: 8px;"));
+            grid->addWidget(rowHdr, row + 1, 0);
+
+            for (int col = 0; col <= row; ++col) {
+                const std::uint8_t layerB = active[static_cast<std::size_t>(col)];
+                const QString nameB = layerLabelOf(layerB);
+                auto* cb = new QCheckBox;
+                cb->setObjectName(QStringLiteral("collisionCell_%1_%2").arg(layerA).arg(layerB));
+                cb->setChecked(s->canLayersCollide(layerA, layerB));
+                cb->setToolTip(QStringLiteral("%1 ↔ %2").arg(nameA, nameB));
+                QObject::connect(cb, &QCheckBox::toggled, &ctx, [&ctx, layerA, layerB](bool checked) {
+                    ctx.setPhysicsLayersCollide(layerA, layerB, checked);
+                });
+                grid->addWidget(cb, row + 1, col + 1, Qt::AlignCenter);
+            }
+        }
+        grid->setRowStretch(n + 1, 1);
+        grid->setColumnStretch(n + 1, 1);
+    };
+
+    // Tab 2: 32 Physics Layer Name slots
+    auto* namesScroll = new QScrollArea;
+    namesScroll->setWidgetResizable(true);
+    namesScroll->setFrameShape(QFrame::NoFrame);
+    auto* namesHost = new QWidget;
+    auto* namesForm = new QFormLayout(namesHost);
+    namesForm->setContentsMargins(10, 10, 10, 10);
+    namesForm->setSpacing(6);
+    for (std::uint32_t i = 0; i < kMaxPhysicsLayers; ++i) {
+        const auto layerIdx = static_cast<std::uint8_t>(i);
+        const std::string_view n = scene->layerName(layerIdx);
+        auto* edit = new QLineEdit(QString::fromUtf8(n.data(), static_cast<int>(n.size())));
+        edit->setObjectName(QStringLiteral("physicsLayerName_%1").arg(i));
+        edit->setPlaceholderText(i < 8 ? QObject::tr("Built-in layer") : QObject::tr("Custom layer name…"));
+        if (i == 0) {
+            edit->setReadOnly(true);
+            edit->setToolTip(QObject::tr("Layer 0 is always Default"));
+        } else {
+            QObject::connect(edit, &QLineEdit::editingFinished, &ctx, [&ctx, layerIdx, edit, rebuildMatrix]() {
+                ctx.setPhysicsLayerName(layerIdx, edit->text());
+                rebuildMatrix();
+            });
+        }
+        namesForm->addRow(QStringLiteral("Layer %1").arg(i), edit);
+    }
+    namesScroll->setWidget(namesHost);
+
+    rebuildMatrix();
+    tabs->addTab(matrixScroll, QObject::tr("Collision Matrix"));
+    tabs->addTab(namesScroll, QObject::tr("Layers (0–31)"));
+
+    auto* buttons = new QHBoxLayout;
+    auto* resetBtn = new QPushButton(QObject::tr("Reset All Collisions"));
+    QObject::connect(resetBtn, &QPushButton::clicked, &dialog, [&ctx, rebuildMatrix]() {
+        ctx.resetPhysicsCollisionMatrix();
+        rebuildMatrix();
+    });
+    auto* closeBtn = new QPushButton(QObject::tr("Close"));
+    closeBtn->setDefault(true);
+    QObject::connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+    buttons->addWidget(resetBtn);
+    buttons->addStretch(1);
+    buttons->addWidget(closeBtn);
+    root->addLayout(buttons);
+
+    dialog.exec();
 }
 
 } // namespace lumora::editor

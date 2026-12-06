@@ -206,6 +206,17 @@ struct EngineApi {
     const char* (*getTag)(void* context, Entity entity);
     int (*setTag)(void* context, Entity entity, const char* tag);
     int (*findByTag)(void* context, const char* tag, Entity* out, int capacity);  // returns total matching count
+    // ABI 9: Unity-style Physics Layers (0..31), Collision Matrix, and masked raycasts.
+    int (*getLayer)(void* context, Entity entity);
+    int (*setLayer)(void* context, Entity entity, int layer);
+    int (*findLayer)(void* context, const char* name);
+    const char* (*getLayerName)(void* context, int layer);
+    int (*getLayersCollide)(void* context, int a, int b);
+    void (*setLayersCollide)(void* context, int a, int b, int collide);
+    int (*raycastMasked)(void* context, const float origin[3], const float direction[3], float maxDistance,
+                         std::uint32_t layerMask, RayHit* out);
+    // ABI 10: Dynamic runtime entity creation (`instance.new("Cube" | "Sphere" | "Light" | "Camera" | "Sprite" | "Empty", parent?)`).
+    Entity (*createEntity)(void* context, const char* kind, Entity parent);
 };
 
 class Behaviour;

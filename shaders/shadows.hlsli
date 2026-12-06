@@ -187,75 +187,143 @@ uint vsmFirstLevel(float3 worldPosition) {
     return (uint)clamp(ceil(log2(max(ratio, 1.0))), 0.0, gFrame.vsmParams.x - 1.0);
 }
 
-float vsmShadow(float3 worldPosition, float3 normal, float3 toLight) {
-    uint levels = (uint)gFrame.vsmParams.x;
+/// Physical page of the absolute page `page` of `level`; false when it is not resident.
+bool vsmPage(uint level, float2 page, out float2 physical) {
+    float pages = gFrame.vsmParams.w;
+    float pool = gFrame.vsmDepth.w;
+    int2 slot = int2(page - floor(page / pages) * pages);  // positive modulo
+    float4 entry = gTextures[asuint(gPush.param1)].Load(int3(slot.x, slot.y + (int)(level * (uint)pages), 0));
+    physical = float2(fmod(entry.x, pool), floor(entry.x / pool));
+    return entry.w >= 0.5 && entry.y == page.x && entry.z == page.y;
+}
+
+/// Pool uv of a filter tap at page-texel coordinates `t` of the page `physical` holds. A tap that
+/// leaves the page resolves through the page table to the neighbouring page, so a kernel crosses
+/// page borders without a seam; where that neighbour is not resident the tap stays inside the page.
+/// Half a texel is kept from every border so bilinear taps never read an unrelated page.
+float2 vsmTap(float2 t, uint level, float2 page, float2 physical) {
+    float texels = gFrame.vsmDepth.z;
+    float pool = gFrame.vsmDepth.w;
+    int2 dir = int2(t.x < 0.0 ? -1 : (t.x > texels ? 1 : 0), t.y < 0.0 ? -1 : (t.y > texels ? 1 : 0));
+    float2 origin = physical;
+    float2 local = t;
+    if (dir.x != 0 || dir.y != 0) {
+        float2 other;
+        if (vsmPage(level, page + float2(dir), other)) {
+            origin = other;
+            local = t - float2(dir) * texels;
+        }
+    }
+    return (origin + clamp(local, 0.5, texels - 0.5) / texels) / pool;
+}
+
+/// Visibility from level `level` of the virtual shadow map; false when its page is not resident
+/// (the caller falls back to a coarser level). 16-tap blocker search and 64-tap rotated Vogel-disk
+/// PCF with a receiver-plane depth bias, so penumbrae widen with the blocker distance and sloped
+/// receivers neither shadow themselves nor show the texel grid.
+bool vsmLevel(uint level, float3 worldPosition, float3 normal, float ndotl, float2 slope, float pixelWorld,
+              out float visibility) {
     float pages = gFrame.vsmParams.w;
     float texels = gFrame.vsmDepth.z;
     float pool = gFrame.vsmDepth.w;
-    uint pageTable = asuint(gPush.param1);
+    float poolTexels = pool * texels;
     uint smp = (uint)gFrame.shadowParams.y;
-    float inv = gFrame.shadowParams.z;
+    float pageWorld = 2.0 * gFrame.vsmParams.y * exp2((float)level) / pages;
+    float texelWorld = pageWorld / texels;
+    float3 p = worldPosition + normal * texelWorld * (0.45 + 1.05 * (1.0 - ndotl));
+    float3 ls = mul(gFrame.vsmLightView, float4(p, 1.0)).xyz;
+    float2 pageCoords = ls.xy / pageWorld;
+    float2 page = floor(pageCoords);
+    float2 physical;
+    if (!vsmPage(level, page, physical)) {
+        return false;
+    }
+    float2 inPage = (pageCoords - page) * texels;  // texels inside the page
+    float depth = (ls.z - gFrame.vsmDepth.x) * gFrame.vsmDepth.y - texelWorld * 0.85 * gFrame.vsmDepth.y;
+    float phi = shadowDiskAngle(worldPosition);
+    const float kSearch = 8.0;  // texels: at least the widest kernel, so the lit early-out has no edge
+    float blockerSum = 0.0;
+    float blockerCount = 0.0;
+    [unroll] for (int b = 0; b < 16; ++b) {
+        float2 uv = vsmTap(inPage + shadowVogelDisk(b, 16, phi) * kSearch, level, page, physical);
+        int2 coord = clamp(int2(uv * poolTexels), int2(0, 0), int2(poolTexels - 1, poolTexels - 1));
+        float occDepth = gTextures[gPush.index1].Load(int3(coord, 0)).r;
+        if (occDepth < depth) {
+            blockerSum += occDepth;
+            blockerCount += 1.0;
+        }
+    }
+    if (blockerCount < 0.5) {
+        visibility = 1.0;  // fully lit interior: skip PCF entirely
+        return true;
+    }
+    // Penumbra from the blocker distance, in world units (a soft sun), so it keeps its width in the
+    // world instead of shrinking with the level's texel size; never narrower than what one screen
+    // pixel covers, which is what keeps distant shadows free of the texel grid.
+    float blockerWorld = max(depth - blockerSum / blockerCount, 0.0) / gFrame.vsmDepth.y;
+    float minTexels = clamp(1.5 * pixelWorld / texelWorld, 1.5, 6.0);
+    float radius = clamp(0.015 * blockerWorld / texelWorld, minTexels, 8.0);
+    float2 biasScale = slope * texelWorld * gFrame.vsmDepth.y;
+    float biasLimit = texelWorld * 12.0 * gFrame.vsmDepth.y;
+    float sum = 0.0;
+    [unroll] for (int i = 0; i < 8; ++i) {
+        float2 t = shadowVogelDisk(i * 8, 64, phi) * radius;
+        float bias = clamp(dot(t, biasScale), -biasLimit, biasLimit);
+        sum += gTextures[gPush.index1].SampleCmpLevelZero(gShadowSamplers[smp], vsmTap(inPage + t, level, page, physical), depth + bias);
+    }
+    if (sum <= 0.001 || sum >= 7.999) {
+        visibility = sum * 0.125;  // fully shadowed interior: skip the remaining 56 taps
+        return true;
+    }
+    [unroll] for (int i = 0; i < 64; ++i) {
+        if ((i & 7) == 0) continue;
+        float2 t = shadowVogelDisk(i, 64, phi) * radius;
+        float bias = clamp(dot(t, biasScale), -biasLimit, biasLimit);
+        sum += gTextures[gPush.index1].SampleCmpLevelZero(gShadowSamplers[smp], vsmTap(inPage + t, level, page, physical), depth + bias);
+    }
+    visibility = sum * (1.0 / 64.0);
+    return true;
+}
+
+float vsmShadow(float3 worldPosition, float3 normal, float3 toLight, float3 dpdx, float3 dpdy) {
+    uint levels = (uint)gFrame.vsmParams.x;
     float ndotl = saturate(dot(normal, toLight));
-    [loop] for (uint l = vsmFirstLevel(worldPosition); l < levels; ++l) {
-        float pageWorld = 2.0 * gFrame.vsmParams.y * exp2((float)l) / pages;
-        float texelWorld = pageWorld / texels;
-        float3 p = worldPosition + normal * texelWorld * (0.45 + 1.05 * (1.0 - ndotl));
-        float3 ls = mul(gFrame.vsmLightView, float4(p, 1.0)).xyz;
-        float2 pageCoords = ls.xy / pageWorld;
-        float2 page = floor(pageCoords);
-        int2 slot = int2(page - floor(page / pages) * pages);  // positive modulo
-        float4 entry = gTextures[pageTable].Load(int3(slot.x, slot.y + (int)(l * (uint)pages), 0));
-        if (entry.w < 0.5 || entry.y != page.x || entry.z != page.y) {
+    // The receiver plane in light space (d(ls.z) / d(ls.xy)) and the light-space size of a pixel,
+    // both from the screen-space derivatives taken in uniform control flow.
+    float3 ldx = mul((float3x3)gFrame.vsmLightView, dpdx);
+    float3 ldy = mul((float3x3)gFrame.vsmLightView, dpdy);
+    float det = ldx.x * ldy.y - ldx.y * ldy.x;
+    float2 slope = abs(det) > 1e-12 ? float2(ldy.y * ldx.z - ldx.y * ldy.z, ldx.x * ldy.z - ldy.x * ldx.z) / det : float2(0.0, 0.0);
+    float pixelWorld = max(length(ldx.xy), length(ldy.xy));
+    uint first = vsmFirstLevel(worldPosition);
+    // Towards the end of a level's reach its texels are twice the size of the next level's: blend
+    // the two so the resolution change has no visible line.
+    float reach = gFrame.vsmParams.y * gFrame.vsmParams.z * exp2((float)first);
+    float viewDepth = -mul(gFrame.view, float4(worldPosition, 1.0)).z;
+    float blend = first + 1 < levels ? smoothstep(0.82, 1.0, saturate(viewDepth / reach)) : 0.0;
+    float fine = 1.0;
+    float coarse = 1.0;
+    bool haveFine = false;
+    bool haveCoarse = false;
+    [loop] for (uint l = first; l < levels; ++l) {
+        float visibility;
+        if (!vsmLevel(l, worldPosition, normal, ndotl, slope, pixelWorld, visibility)) {
             continue;  // not resident (yet): a coarser level
         }
-        // Stay inside the physical page so the rotated Vogel disk never bleeds into an adjacent page.
-        float2 inPage = clamp(pageCoords - page, 3.0 / texels, 1.0 - 3.0 / texels);
-        float2 physical = float2(fmod(entry.x, pool), floor(entry.x / pool));
-        float2 pageMin = (physical + 1.5 / texels) / pool;
-        float2 pageMax = (physical + 1.0 - 1.5 / texels) / pool;
-        float2 uv = (physical + inPage) / pool;
-        float depth = (ls.z - gFrame.vsmDepth.x) * gFrame.vsmDepth.y - texelWorld * 0.85 * gFrame.vsmDepth.y;
-        // PCSS-style 8-tap blocker search for physically realistic distance-based penumbra softening:
-        // razor-sharp contact shadows near occluders, smoothly widening penumbra further away.
-        float phi = shadowDiskAngle(worldPosition);
-        float searchRadius = inv * 5.0;
-        float poolTexels = pool * texels;
-        int maxPoolCoord = (int)poolTexels - 1;
-        float blockerSum = 0.0;
-        float blockerCount = 0.0;
-        [unroll] for (int b = 0; b < 8; ++b) {
-            float2 bUv = clamp(uv + shadowVogelDisk(b, 8, phi) * searchRadius, pageMin, pageMax);
-            int2 bCoord = clamp(int2(bUv * poolTexels), int2(0, 0), int2(maxPoolCoord, maxPoolCoord));
-            float occDepth = gTextures[gPush.index1].Load(int3(bCoord, 0)).r;
-            if (occDepth < depth) {
-                blockerSum += occDepth;
-                blockerCount += 1.0;
-            }
+        if (!haveFine) {
+            fine = visibility;
+            haveFine = true;
+            if (blend <= 0.0) break;
+        } else {
+            coarse = visibility;
+            haveCoarse = true;
+            break;
         }
-        if (blockerCount < 0.5) {
-            return 1.0;  // fully lit interior: skip PCF entirely
-        }
-        float avgBlocker = blockerSum / blockerCount;
-        float blockerDist = max(depth - avgBlocker, 0.0);
-        float radius = clamp(0.85 + blockerDist * 110.0, 0.85, 5.5) * inv;
-        // Adaptive 32-tap rotated Vogel-disk soft PCF: 4-tap pre-check skips 28 taps in fully shadowed
-        // interiors while delivering cinema-grade 32-tap ultra-smooth PCSS penumbra on every shadow edge.
-        float sum = 0.0;
-        [unroll] for (int i = 0; i < 4; ++i) {
-            float2 sampleUv = clamp(uv + shadowVogelDisk(i * 8, 32, phi) * radius, pageMin, pageMax);
-            sum += gTextures[gPush.index1].SampleCmpLevelZero(gShadowSamplers[smp], sampleUv, depth);
-        }
-        if (sum <= 0.001 || sum >= 3.999) {
-            return sum * 0.25;
-        }
-        [unroll] for (int i = 0; i < 32; ++i) {
-            if ((i & 7) == 0) continue;
-            float2 sampleUv = clamp(uv + shadowVogelDisk(i, 32, phi) * radius, pageMin, pageMax);
-            sum += gTextures[gPush.index1].SampleCmpLevelZero(gShadowSamplers[smp], sampleUv, depth);
-        }
-        return sum * (1.0 / 32.0);
     }
-    return 1.0;
+    if (!haveFine) {
+        return 1.0;
+    }
+    return haveCoarse ? lerp(fine, coarse, blend) : fine;
 }
 
 float sunShadow(float3 worldPosition, float3 normal, float3 toLight, float3 dpdx, float3 dpdy) {
@@ -268,7 +336,7 @@ float sunShadow(float3 worldPosition, float3 normal, float3 toLight, float3 dpdx
         return 1.0;
     }
     if (gFrame.shadowParams.x > 1.5) {
-        return lerp(vsmShadow(worldPosition, normal, toLight), 1.0, fade);
+        return lerp(vsmShadow(worldPosition, normal, toLight, dpdx, dpdy), 1.0, fade);
     }
     float edge;
     uint first = selectCascade(worldPosition, edge);

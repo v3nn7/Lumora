@@ -5,6 +5,10 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
+#if defined(__ANDROID__)
+#include <locale>
+#include <sstream>
+#endif
 
 namespace lumora {
 
@@ -466,10 +470,20 @@ ComponentRegistry makeBuiltin() {
                 while (p < end && (*p == ' ' || *p == ',' || *p == '\t')) ++p;
                 if (p >= end) break;
                 float w = 0.0f;
+#if defined(__ANDROID__)
+                std::istringstream iss(std::string(p, end));
+                iss.imbue(std::locale::classic());
+                if (!(iss >> w)) break;
+                parsed.push_back(w);
+                const auto pos = iss.tellg();
+                if (pos < 0) break;
+                p += static_cast<std::ptrdiff_t>(pos);
+#else
                 const auto [next, ec] = std::from_chars(p, end, w);
                 if (ec != std::errc{}) break;
                 parsed.push_back(w);
                 p = next;
+#endif
             }
             r.get<MorphWeightsComponent>(e).weights = std::move(parsed);
         };

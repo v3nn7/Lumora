@@ -2,6 +2,10 @@
 #include <charconv>
 #include <cstdlib>
 #include <cstring>
+#if defined(__ANDROID__)
+#include <locale>
+#include <sstream>
+#endif
 
 namespace {
 // cgltf parses JSON numbers with atof/atoi by default, which honour the process locale. Qt (and
@@ -9,7 +13,15 @@ namespace {
 // comma). JSON numbers are always '.'-separated, so parse them locale-independently.
 double lumoraCgltfAtof(const char* text) {
     double value = 0.0;
+#if defined(__ANDROID__)
+    if (text != nullptr) {
+        std::istringstream iss(text);
+        iss.imbue(std::locale::classic());
+        iss >> value;
+    }
+#else
     std::from_chars(text, text + std::strlen(text), value);
+#endif
     return value;
 }
 int lumoraCgltfAtoi(const char* text) {

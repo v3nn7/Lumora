@@ -10,6 +10,7 @@
 #include "common/ProjectUi.hpp"
 #include "runtime/LuaScript.hpp"
 #include "scene/ComponentRegistry.hpp"
+#include "scene/Prefab.hpp"
 #include "scene/Scene.hpp"
 
 #include <QApplication>
@@ -781,6 +782,66 @@ void InspectorPanel::buildEntity() {
         "background: #1d2c44; color: #9bc1ff; border: 1px solid #2d4c7a; border-radius: 5px; padding: 4px 8px;"));
     contentLayout_->addWidget(collabBanner_);
     updateCollabBanner();
+
+    std::vector<PrefabOverride> prefabOverrides;
+    if (const auto* pi = scene.registry().try_get<PrefabInstanceComponent>(e);
+        pi != nullptr && !pi->sourcePath.empty() && !pi->unpack) {
+        prefabOverrides = computePrefabOverrides(scene, e, projectRoot_.toStdString());
+        auto* pfBox = new QWidget;
+        pfBox->setObjectName(QStringLiteral("inspectorPrefabBar"));
+        pfBox->setStyleSheet(QStringLiteral(
+            "background: #1d2738; border: 1px solid #2d466b; border-radius: 5px; padding: 4px 6px;"));
+        auto* pfLayout = new QVBoxLayout(pfBox);
+        pfLayout->setContentsMargins(6, 4, 6, 4);
+        pfLayout->setSpacing(4);
+        const QString statusText = prefabOverrides.empty()
+                                       ? tr("Prefab: %1 (In sync)").arg(QString::fromStdString(pi->sourcePath))
+                                       : tr("Prefab: %1 (%n override(s))", nullptr, static_cast<int>(prefabOverrides.size()))
+                                             .arg(QString::fromStdString(pi->sourcePath));
+        auto* pfLabel = new QLabel(statusText);
+        pfLabel->setStyleSheet(QStringLiteral("font-weight: 600; color: #9bc1ff; border: none; background: transparent;"));
+        pfLabel->setWordWrap(true);
+        pfLayout->addWidget(pfLabel);
+        auto* btnRow = new QHBoxLayout;
+        btnRow->setContentsMargins(0, 0, 0, 0);
+        btnRow->setSpacing(4);
+        auto* applyBtn = new QPushButton(tr("Apply to Prefab"));
+        applyBtn->setObjectName(QStringLiteral("prefabApplyBtn"));
+        auto* revertBtn = new QPushButton(tr("Revert"));
+        revertBtn->setObjectName(QStringLiteral("prefabRevertBtn"));
+        revertBtn->setEnabled(!prefabOverrides.empty());
+        auto* unpackBtn = new QPushButton(tr("Unpack"));
+        unpackBtn->setObjectName(QStringLiteral("prefabUnpackBtn"));
+        connect(applyBtn, &QPushButton::clicked, this, [this, id] {
+            if (ctx_.scene() == nullptr || projectRoot_.isEmpty()) return;
+            ctx_.edit(tr("Apply Prefab Overrides"), [id, root = projectRoot_.toStdString()](Scene& s) {
+                const entt::entity ent = s.findByUuid(id);
+                if (ent != entt::null) (void)applyPrefabInstanceToAsset(s, ent, root);
+            });
+            QTimer::singleShot(0, this, &InspectorPanel::rebuild);
+        });
+        connect(revertBtn, &QPushButton::clicked, this, [this, id] {
+            if (ctx_.scene() == nullptr || projectRoot_.isEmpty()) return;
+            ctx_.edit(tr("Revert Prefab Instance"), [id, root = projectRoot_.toStdString()](Scene& s) {
+                const entt::entity ent = s.findByUuid(id);
+                if (ent != entt::null) (void)revertPrefabInstance(s, ent, root);
+            });
+            QTimer::singleShot(0, this, &InspectorPanel::rebuild);
+        });
+        connect(unpackBtn, &QPushButton::clicked, this, [this, id] {
+            if (ctx_.scene() == nullptr) return;
+            ctx_.edit(tr("Unpack Prefab"), [id](Scene& s) {
+                const entt::entity ent = s.findByUuid(id);
+                if (ent != entt::null) unpackPrefabInstance(s, ent, true);
+            });
+            QTimer::singleShot(0, this, &InspectorPanel::rebuild);
+        });
+        btnRow->addWidget(applyBtn);
+        btnRow->addWidget(revertBtn);
+        btnRow->addWidget(unpackBtn);
+        pfLayout->addLayout(btnRow);
+        contentLayout_->addWidget(pfBox);
+    }
     if (ctx_.selection().size() > 1) {
         auto* multi = new QLabel(tr("%n entities selected: changes apply to all of them that have the component.",
                                     nullptr, static_cast<int>(ctx_.selection().size())));
@@ -829,7 +890,15 @@ void InspectorPanel::buildEntity() {
                 if (field.id == "material") QTimer::singleShot(0, this, &InspectorPanel::rebuild);
             };
             QWidget* editor = createFieldEditor(field, std::move(get), std::move(set), refreshers_, pickAsset_);
-            form->addRow(fieldLabel(QString::fromStdString(field.label)), editor);
+            QWidget* lbl = fieldLabel(QString::fromStdString(field.label));
+            for (const PrefabOverride& ov : prefabOverrides) {
+                if (ov.componentId == desc.id && ov.fieldId == field.id) {
+                    lbl->setStyleSheet(QStringLiteral("font-weight: 700; color: #7db4ff;"));
+                    lbl->setToolTip(tr("Overridden from prefab asset"));
+                    break;
+                }
+            }
+            form->addRow(lbl, editor);
             if (desc.id == "MeshRenderer" && usesMaterial(scene, e) && overriddenByMaterial(field.id)) {
                 editor->setEnabled(false);
                 editor->setToolTip(tr("Set by the material"));

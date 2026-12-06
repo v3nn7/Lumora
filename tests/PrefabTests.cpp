@@ -107,4 +107,51 @@ TEST(PrefabTest, UnpackRemovesPrefabLink) {
     EXPECT_FALSE(s.registry().all_of<PrefabInstanceComponent>(e));
 }
 
+TEST(PrefabTest, LiveOverrideDetectionApplyPropagatesAndRevert) {
+    namespace fs = std::filesystem;
+    const fs::path tempRoot = fs::temp_directory_path() / "lumora_prefab_live_test";
+    fs::remove_all(tempRoot);
+    fs::create_directories(tempRoot / "Content/Prefabs");
+
+    Scene src("Source");
+    const entt::entity proto = src.createEntity("Crate");
+    src.registry().emplace<MeshRendererComponent>(proto).baseColor = {0.2f, 0.4f, 0.8f};
+    src.registry().emplace<ColliderComponent>(proto).size = {1.0f, 1.0f, 1.0f};
+    ASSERT_TRUE(savePrefab(src, proto, tempRoot / "Content/Prefabs/Crate.lprefab").has_value());
+
+    Scene world("World");
+    auto i1 = instantiatePrefabFile(world, tempRoot / "Content/Prefabs/Crate.lprefab", tempRoot);
+    auto i2 = instantiatePrefabFile(world, tempRoot / "Content/Prefabs/Crate.lprefab", tempRoot);
+    ASSERT_TRUE(i1.has_value());
+    ASSERT_TRUE(i2.has_value());
+    world.registry().get<TransformComponent>(*i1).position = {1.0f, 0.0f, 0.0f};
+    world.registry().get<TransformComponent>(*i2).position = {10.0f, 0.0f, 0.0f};
+
+    EXPECT_TRUE(computePrefabOverrides(world, *i1, tempRoot).empty());
+
+    // Override mesh color & collider size on instance 1
+    world.registry().get<MeshRendererComponent>(*i1).baseColor = {0.9f, 0.1f, 0.1f};
+    world.registry().get<ColliderComponent>(*i1).size = {3.0f, 3.0f, 3.0f};
+    const auto ov = computePrefabOverrides(world, *i1, tempRoot);
+    EXPECT_EQ(ov.size(), 2u);
+
+    // Apply instance 1 back to prefab -> instance 2 must update live while keeping its position (10, 0, 0)
+    auto updated = applyPrefabInstanceToAsset(world, *i1, tempRoot);
+    ASSERT_TRUE(updated.has_value());
+    EXPECT_EQ(*updated, 1u);
+    EXPECT_TRUE(computePrefabOverrides(world, *i1, tempRoot).empty());
+    EXPECT_FLOAT_EQ(world.registry().get<MeshRendererComponent>(*i2).baseColor.x, 0.9f);
+    EXPECT_FLOAT_EQ(world.registry().get<ColliderComponent>(*i2).size.x, 3.0f);
+    EXPECT_FLOAT_EQ(world.registry().get<TransformComponent>(*i2).position.x, 10.0f);
+
+    // Override instance 2 and revert it back to asset
+    world.registry().get<MeshRendererComponent>(*i2).baseColor = {0.0f, 0.0f, 0.0f};
+    EXPECT_FALSE(computePrefabOverrides(world, *i2, tempRoot).empty());
+    ASSERT_TRUE(revertPrefabInstance(world, *i2, tempRoot).has_value());
+    EXPECT_FLOAT_EQ(world.registry().get<MeshRendererComponent>(*i2).baseColor.x, 0.9f);
+    EXPECT_FLOAT_EQ(world.registry().get<TransformComponent>(*i2).position.x, 10.0f);
+
+    fs::remove_all(tempRoot);
+}
+
 } // namespace

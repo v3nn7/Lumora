@@ -222,4 +222,125 @@ bool isPrefabFile(const std::filesystem::path& file) {
     return ext == ".lprefab";
 }
 
+namespace {
+
+std::filesystem::path resolvePrefabPath(const std::string& relOrAbs, const std::filesystem::path& projectRoot) {
+    std::filesystem::path p(relOrAbs);
+    if (p.is_relative() && !projectRoot.empty()) p = projectRoot / p;
+    return p;
+}
+
+std::string normalizePrefabKey(std::string s) {
+    std::replace(s.begin(), s.end(), '\\', '/');
+    return s;
+}
+
+Result<> replaceInstanceSubtree(Scene& scene, entt::entity instanceRoot, const json& prefabJson,
+                                const std::string& sourcePath, const std::filesystem::path& projectRoot) {
+    const entt::entity parent = scene.parentOf(instanceRoot);
+    std::size_t siblingIdx = SIZE_MAX;
+    const auto& siblings = parent == entt::null ? scene.roots() : scene.childrenOf(parent);
+    if (const auto it = std::ranges::find(siblings, instanceRoot); it != siblings.end()) {
+        siblingIdx = static_cast<std::size_t>(it - siblings.begin());
+    }
+    const Uuid keepUuid = scene.uuidOf(instanceRoot);
+    const TransformComponent keepTransform = scene.registry().get<TransformComponent>(instanceRoot);
+    const std::string keepTag = scene.tagOf(instanceRoot);
+    const std::uint8_t keepLayer = scene.layerOf(instanceRoot);
+
+    PrefabResolver resolver = [projectRoot](const std::string& path) -> Result<json> {
+        return loadPrefab(resolvePrefabPath(path, projectRoot));
+    };
+    auto fresh = instantiatePrefab(scene, prefabJson, parent, resolver, sourcePath);
+    if (!fresh) return std::unexpected(fresh.error());
+
+    // Preserve instance placement, sibling order, tag, layer, and UUID.
+    auto& freshT = scene.registry().get<TransformComponent>(*fresh);
+    freshT.position = keepTransform.position;
+    freshT.rotationDeg = keepTransform.rotationDeg;
+    scene.setTag(*fresh, keepTag);
+    scene.setLayer(*fresh, keepLayer);
+    if (siblingIdx != SIZE_MAX) scene.setParent(*fresh, parent, siblingIdx);
+    scene.destroyEntity(instanceRoot);
+    scene.changeUuid(*fresh, keepUuid);
+    scene.updateWorldTransforms();
+    return {};
+}
+
+} // namespace
+
+std::vector<PrefabOverride> computePrefabOverrides(const Scene& scene, entt::entity instanceRoot,
+                                                   const std::filesystem::path& projectRoot) {
+    std::vector<PrefabOverride> overrides;
+    if (!scene.registry().valid(instanceRoot)) return overrides;
+    const auto* inst = scene.registry().try_get<PrefabInstanceComponent>(instanceRoot);
+    if (inst == nullptr || inst->sourcePath.empty()) return overrides;
+
+    auto loaded = loadPrefab(resolvePrefabPath(inst->sourcePath, projectRoot));
+    if (!loaded || !loaded->contains("entities") || (*loaded)["entities"].empty()) return overrides;
+
+    const json& assetRoot = (*loaded)["entities"][0];
+    const json instJson = SceneSerializer::entityToJson(scene, instanceRoot);
+    const json assetComps = assetRoot.value("components", json::object());
+    const json instComps = instJson.value("components", json::object());
+
+    for (const auto& [compId, fields] : instComps.items()) {
+        if (compId == "PrefabInstance" || !fields.is_object()) continue;
+        const json assetFields = assetComps.contains(compId) && assetComps[compId].is_object() ? assetComps[compId] : json::object();
+        for (const auto& [fieldId, val] : fields.items()) {
+            if (compId == "Transform" && (fieldId == "position" || fieldId == "rotationDeg")) continue;
+            if (!assetFields.contains(fieldId) || assetFields[fieldId] != val) {
+                overrides.push_back({compId, fieldId});
+            }
+        }
+    }
+    return overrides;
+}
+
+Result<> revertPrefabInstance(Scene& scene, entt::entity instanceRoot, const std::filesystem::path& projectRoot) {
+    if (!scene.registry().valid(instanceRoot)) return makeError("invalid prefab instance");
+    const auto* inst = scene.registry().try_get<PrefabInstanceComponent>(instanceRoot);
+    if (inst == nullptr || inst->sourcePath.empty()) return makeError("entity is not a linked prefab instance");
+    auto loaded = loadPrefab(resolvePrefabPath(inst->sourcePath, projectRoot));
+    if (!loaded) return std::unexpected(loaded.error());
+    return replaceInstanceSubtree(scene, instanceRoot, *loaded, inst->sourcePath, projectRoot);
+}
+
+Result<std::size_t> syncAllPrefabInstances(Scene& scene, const std::string& prefabRelPath,
+                                           const std::filesystem::path& projectRoot, entt::entity skipEntity) {
+    const std::string targetKey = normalizePrefabKey(prefabRelPath);
+    if (targetKey.empty()) return 0;
+    auto loaded = loadPrefab(resolvePrefabPath(targetKey, projectRoot));
+    if (!loaded) return std::unexpected(loaded.error());
+
+    std::vector<Uuid> targets;
+    for (auto e : scene.registry().view<PrefabInstanceComponent>()) {
+        if (e == skipEntity) continue;
+        const auto& pi = scene.registry().get<PrefabInstanceComponent>(e);
+        if (!pi.unpack && normalizePrefabKey(pi.sourcePath) == targetKey) {
+            targets.push_back(scene.uuidOf(e));
+        }
+    }
+    std::size_t updated = 0;
+    for (const Uuid id : targets) {
+        const entt::entity e = scene.findByUuid(id);
+        if (e == entt::null) continue;
+        auto res = replaceInstanceSubtree(scene, e, *loaded, prefabRelPath, projectRoot);
+        if (!res) return std::unexpected(res.error());
+        ++updated;
+    }
+    return updated;
+}
+
+Result<std::size_t> applyPrefabInstanceToAsset(Scene& scene, entt::entity instanceRoot,
+                                               const std::filesystem::path& projectRoot) {
+    if (!scene.registry().valid(instanceRoot)) return makeError("invalid prefab instance");
+    const auto* inst = scene.registry().try_get<PrefabInstanceComponent>(instanceRoot);
+    if (inst == nullptr || inst->sourcePath.empty()) return makeError("entity is not a linked prefab instance");
+    const std::string sourcePath = inst->sourcePath;
+    auto saved = savePrefab(scene, instanceRoot, resolvePrefabPath(sourcePath, projectRoot), false);
+    if (!saved) return std::unexpected(saved.error());
+    return syncAllPrefabInstances(scene, sourcePath, projectRoot, instanceRoot);
+}
+
 } // namespace lumora

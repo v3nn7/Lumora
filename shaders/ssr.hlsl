@@ -208,6 +208,47 @@ float2 proxyAnalyticUv(float3 localP, float3 localN, int shape) {
     return localP.xy + 0.5;
 }
 
+/// Fast analytic shadow check along a directional light ray so 360° world-space reflections
+/// match screen-space shadowed lighting without a bright/dark seam.
+bool isShadowedByProxies(float3 origin, float3 dir, uint proxyStart, uint proxyCount) {
+    const float tMin = 0.03;
+    const float tMax = 40.0;
+    [loop] for (uint i = 0u; i < proxyCount; ++i) {
+        GpuObject obj = gObjects[proxyStart + i];
+        int shape = int(obj.flags.w + 0.5);
+        if (shape == 2) {
+            continue;  // skip ground/flat planes for shadow occlusion
+        }
+        float3 oc = obj.surface.yzw - origin;
+        float b = dot(oc, dir);
+        float r = obj.surface.x;
+        float c = dot(oc, oc) - r * r;
+        if (c > 0.0 && b < 0.0) {
+            continue;
+        }
+        float disc = b * b - c;
+        if (disc < 0.0 || b - sqrt(disc) > tMax) {
+            continue;
+        }
+        float3 ro = mul(obj.previousWorld, float4(origin, 1.0)).xyz;
+        float3 rd = mul((float3x3)obj.previousWorld, dir);
+        float tHit = tMax;
+        float3 localN;
+        bool hit = false;
+        if (shape == 1) {
+            hit = intersectUnitSphere(ro, rd, tMin, tMax, tHit, localN);
+        } else if (shape == 3) {
+            hit = intersectUnitCylinder(ro, rd, tMin, tMax, tHit, localN);
+        } else {
+            hit = intersectUnitBox(ro, rd, tMin, tMax, tHit, localN);
+        }
+        if (hit) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// 360-degree world-space analytic ray-traced reflection fallback against non-frustum-culled
 /// scene proxies. Ensures off-screen and behind-camera objects stay reflected when zooming in,
 /// and arbitrates against false SSR floor/foreground hits via exact world hit distance `outT`.
@@ -297,8 +338,14 @@ bool traceWorldFallback(float3 origin, float3 R, float maxDist, uint proxyStart,
     uint lightCount = min(gFrame.counts.x, (uint)MAX_LIGHTS);
     for (uint li = 0u; li < lightCount; ++li) {
         GpuLight light = gFrame.lights[li];
+        float3 L = -light.directionType.xyz;
         float3 radiance = light.colorIntensity.rgb * light.colorIntensity.w;
-        lit += evaluateLight(hs, -light.directionType.xyz, radiance);
+        if (li == gFrame.counts.y && dot(hitN, L) > 0.0 && proxyCount <= 64u) {
+            if (isShadowedByProxies(hitPos + hitN * 0.025, L, proxyStart, proxyCount)) {
+                radiance = 0.0;
+            }
+        }
+        lit += evaluateLight(hs, L, radiance);
     }
     lit += obj.emissiveRoughness.rgb;
     // Match editor ground grid lines subtly on y=0 ground planes.
@@ -376,11 +423,9 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
             R = sampled;
         }
         startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
-    } else if (jitter) {
-        // Keep mirror-smooth surfaces (roughness <= 0.08) deterministic and noise-free; small march
-        // jitter still hides step banding without blurring the reflected image.
-        startOffset = interleavedGradientNoise(float2(p) * 1.37 + frame * 3.1);
     }
+    // Keep smooth mirrors (roughness <= 0.08) deterministic (startOffset = 0.5) so silhouette
+    // edges never show 1-pixel sawtooth combs in 1-tap mirror resolve.
 
     // The ray in clip space, from just off the surface to `maxDistance` (clipped at the near plane).
     // Scale bias with camera distance so close-ups do not jump dozens of pixels off contact seams.
@@ -502,20 +547,19 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     }
     // Hybrid 360-degree world-space arbitration & fallback:
     //  1. When SSR missed or faded near edges/camera, fill seamlessly with the analytic world hit.
-    //  2. When SSR stepped past a closer object onto the floor behind it (worldT < ssrHitDist) or
-    //     snapped onto a closer foreground silhouette (ssrHitDist < worldT), prefer the exact world hit
-    //     so false screen-space wedges never punch holes through reflected objects.
+    //  2. Smoothly suppress SSR when it stepped behind a closer real object onto the floor/sky
+    //     behind it (ssrHitDist > worldT) or snapped onto a foreground silhouette (ssrHitDist < worldT),
+    //     without any hard binary seam or sawtooth edge.
     if (proxyCount > 0u) {
         float worldT = gPush.param1;
         float3 fallbackColor = 0.0;
         if (traceWorldFallback(origin, R, gPush.param1, proxyStart, proxyCount, worldT, fallbackColor)) {
-            const float depthTol = 0.10 + 0.03 * worldT;
-            const bool ssrDepthMatches = result.a > 0.0 && abs(ssrHitDist - worldT) <= depthTol;
-            if (ssrDepthMatches) {
-                result = float4(lerp(fallbackColor, result.rgb, result.a), 1.0);
-            } else {
-                result = float4(fallbackColor, 1.0);
-            }
+            const float behindTol = 0.14 + 0.04 * worldT;
+            const float fgTol = 0.18 + 0.04 * worldT;
+            const float behindKeep = 1.0 - smoothstep(behindTol, behindTol * 2.2, ssrHitDist - worldT);
+            const float fgKeep = 1.0 - smoothstep(fgTol, fgTol * 2.2, worldT - ssrHitDist);
+            const float ssrKeep = result.a * behindKeep * fgKeep;
+            result = float4(lerp(fallbackColor, result.rgb, ssrKeep), 1.0);
         }
     }
     gOut[p] = result;

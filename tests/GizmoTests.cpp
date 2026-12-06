@@ -204,6 +204,7 @@ TEST(MultiSelection, GizmoMovesTheGroupAndEditsApplyToAll) {
 }
 
 #include "editor/ColliderGizmo.hpp"
+#include <glm/gtc/matrix_transform.hpp>
 
 TEST(Gizmo, ColliderGizmoDragsBox3DAndBox2DBounds) {
     Scene scene;

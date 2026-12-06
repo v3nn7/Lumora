@@ -783,11 +783,11 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     const double initialPt = edit->font().pointSizeF();
     QWheelEvent zoomIn(QPointF(20, 20), QPointF(20, 20), QPoint(0, 0), QPoint(0, 120), Qt::NoButton,
                        Qt::ControlModifier, Qt::NoScrollPhase, false);
-    QCoreApplication::sendEvent(edit, &zoomIn);
+    QCoreApplication::sendEvent(edit->viewport(), &zoomIn);
     EXPECT_GT(edit->font().pointSizeF(), initialPt);
     QWheelEvent zoomOut(QPointF(20, 20), QPointF(20, 20), QPoint(0, 0), QPoint(0, -120), Qt::NoButton,
                         Qt::ControlModifier, Qt::NoScrollPhase, false);
-    QCoreApplication::sendEvent(edit, &zoomOut);
+    QCoreApplication::sendEvent(edit->viewport(), &zoomOut);
     EXPECT_DOUBLE_EQ(edit->font().pointSizeF(), initialPt);
 
     // Auto-close brackets/quotes, auto-end, Ctrl+/, Ctrl+D, and Tab snippets

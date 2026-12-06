@@ -135,21 +135,27 @@ TEST(PrefabTest, LiveOverrideDetectionApplyPropagatesAndRevert) {
     const auto ov = computePrefabOverrides(world, *i1, tempRoot);
     EXPECT_EQ(ov.size(), 2u);
 
+    const Uuid id2 = world.uuidOf(*i2);
+
     // Apply instance 1 back to prefab -> instance 2 must update live while keeping its position (10, 0, 0)
     auto updated = applyPrefabInstanceToAsset(world, *i1, tempRoot);
     ASSERT_TRUE(updated.has_value());
     EXPECT_EQ(*updated, 1u);
+    const entt::entity i2Updated = world.findByUuid(id2);
+    ASSERT_TRUE(i2Updated != entt::null);
     EXPECT_TRUE(computePrefabOverrides(world, *i1, tempRoot).empty());
-    EXPECT_FLOAT_EQ(world.registry().get<MeshRendererComponent>(*i2).baseColor.x, 0.9f);
-    EXPECT_FLOAT_EQ(world.registry().get<ColliderComponent>(*i2).size.x, 3.0f);
-    EXPECT_FLOAT_EQ(world.registry().get<TransformComponent>(*i2).position.x, 10.0f);
+    EXPECT_FLOAT_EQ(world.registry().get<MeshRendererComponent>(i2Updated).baseColor.x, 0.9f);
+    EXPECT_FLOAT_EQ(world.registry().get<ColliderComponent>(i2Updated).size.x, 3.0f);
+    EXPECT_FLOAT_EQ(world.registry().get<TransformComponent>(i2Updated).position.x, 10.0f);
 
     // Override instance 2 and revert it back to asset
-    world.registry().get<MeshRendererComponent>(*i2).baseColor = {0.0f, 0.0f, 0.0f};
-    EXPECT_FALSE(computePrefabOverrides(world, *i2, tempRoot).empty());
-    ASSERT_TRUE(revertPrefabInstance(world, *i2, tempRoot).has_value());
-    EXPECT_FLOAT_EQ(world.registry().get<MeshRendererComponent>(*i2).baseColor.x, 0.9f);
-    EXPECT_FLOAT_EQ(world.registry().get<TransformComponent>(*i2).position.x, 10.0f);
+    world.registry().get<MeshRendererComponent>(i2Updated).baseColor = {0.0f, 0.0f, 0.0f};
+    EXPECT_FALSE(computePrefabOverrides(world, i2Updated, tempRoot).empty());
+    ASSERT_TRUE(revertPrefabInstance(world, i2Updated, tempRoot).has_value());
+    const entt::entity i2Reverted = world.findByUuid(id2);
+    ASSERT_TRUE(i2Reverted != entt::null);
+    EXPECT_FLOAT_EQ(world.registry().get<MeshRendererComponent>(i2Reverted).baseColor.x, 0.9f);
+    EXPECT_FLOAT_EQ(world.registry().get<TransformComponent>(i2Reverted).position.x, 10.0f);
 
     fs::remove_all(tempRoot);
 }

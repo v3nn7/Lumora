@@ -56,11 +56,17 @@ double Value::asNumber() const {
         const char* end = p + text.size();
         while (p < end && (*p == ' ' || *p == '\t')) ++p;
         if (p < end && *p == '+') ++p;
+#if defined(__ANDROID__)
         if (p >= end) return 0.0;
         const std::string numStr(p, end);
         char* next = nullptr;
         const double n = std::strtod(numStr.c_str(), &next);
         return next != numStr.c_str() ? n : 0.0;
+#else
+        double n = 0.0;
+        const auto [next, ec] = std::from_chars(p, end, n);
+        return ec == std::errc{} ? n : 0.0;
+#endif
     }
     case PinType::Entity: return entity == kNoEntity ? -1.0 : static_cast<double>(entity);
     default: return number;
@@ -86,12 +92,18 @@ Vec3 Value::asVec3() const {
         const char* end = p + text.size();
         for (int i = 0; i < 3; ++i) {
             while (p < end && (*p == ' ' || *p == '\t')) ++p;
+#if defined(__ANDROID__)
             if (p >= end) return {};
             char* next = nullptr;
             const std::string slice(p, end);
             parts[i] = std::strtof(slice.c_str(), &next);
             if (next == slice.c_str()) return {};
             p += next - slice.c_str();
+#else
+            const auto [next, ec] = std::from_chars(p, end, parts[i]);
+            if (ec != std::errc{}) return {};
+            p = next;
+#endif
             while (p < end && (*p == ' ' || *p == '\t')) ++p;
             if (i < 2) {
                 if (p >= end || *p != ',') return {};

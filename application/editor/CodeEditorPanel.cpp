@@ -926,6 +926,41 @@ void CodeEdit::insertCompletion(const QModelIndex& index) {
 }
 
 void CodeEdit::keyPressEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_Tab && e->modifiers() == Qt::NoModifier && isLuauScript(path_) && !textCursor().hasSelection()) {
+        QTextCursor c = textCursor();
+        const QString before = c.block().text().left(c.positionInBlock());
+        static const QRegularExpression wordTail(QStringLiteral("(?:^|\\s)([A-Za-z_]\\w*)$"));
+        if (const auto m = wordTail.match(before); m.hasMatch()) {
+            const QString key = m.captured(1);
+            QString indent;
+            for (QChar ch : c.block().text()) {
+                if (ch != QLatin1Char(' ') && ch != QLatin1Char('\t')) break;
+                indent += ch;
+            }
+            struct Snippet { const char* trigger; QString body; int cursorBack; };
+            const std::vector<Snippet> snippets = {
+                {"upd", QStringLiteral("function update(dt)\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                {"str", QStringLiteral("function start()\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                {"col", QStringLiteral("function onCollision(other)\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                {"fori", QStringLiteral("for i = 1, 10 do\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                {"forp", QStringLiteral("for k, v in pairs(t) do\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 4},
+                {"iff", QStringLiteral("if  then\n%1    \n%1end").arg(indent), static_cast<int>(indent.size()) + 14},
+                {"exp", QStringLiteral("--@export name number = 1"), 0},
+            };
+            for (const Snippet& sn : snippets) {
+                if (key == QLatin1String(sn.trigger)) {
+                    completer_->popup()->hide();
+                    c.beginEditBlock();
+                    c.setPosition(c.position() - static_cast<int>(key.size()), QTextCursor::KeepAnchor);
+                    c.insertText(sn.body);
+                    if (sn.cursorBack > 0) c.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, sn.cursorBack);
+                    c.endEditBlock();
+                    setTextCursor(c);
+                    return;
+                }
+            }
+        }
+    }
     if (completer_->popup()->isVisible()) {
         switch (e->key()) {
             case Qt::Key_Enter:

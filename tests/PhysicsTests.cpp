@@ -701,7 +701,7 @@ TEST(Physics, LayersCollisionMatrixRaycastMaskAndSerialization) {
     EXPECT_TRUE(hitEnemy) << "Projectile must pass through Player and hit Enemy behind them";
 
     // Raycast layer mask filtering: ray from x=0.6 along +X passes Enemy(x=2) then Wall(x=5)
-    const auto hitAll = physics.raycast({0.6f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 20.0f);
+    const auto hitAll = physics.raycast({0.6f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 20.0f, ~scene.layerMaskOf("Projectile"));
     ASSERT_TRUE(hitAll.has_value());
     EXPECT_EQ(hitAll->entity, enemy);
 

@@ -778,6 +778,17 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     EXPECT_TRUE(offered().contains(QStringLiteral("Signal")));
     EXPECT_TRUE(offered().contains(QStringLiteral("Tween")));
     EXPECT_TRUE(offered().contains(QStringLiteral("extend")));
+
+    // Ctrl+Scroll zooms code editor font size
+    const double initialPt = edit->font().pointSizeF();
+    QWheelEvent zoomIn(QPointF(20, 20), QPointF(20, 20), QPoint(0, 0), QPoint(0, 120), Qt::NoButton,
+                       Qt::ControlModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(edit, &zoomIn);
+    EXPECT_GT(edit->font().pointSizeF(), initialPt);
+    QWheelEvent zoomOut(QPointF(20, 20), QPointF(20, 20), QPoint(0, 0), QPoint(0, -120), Qt::NoButton,
+                        Qt::ControlModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(edit, &zoomOut);
+    EXPECT_DOUBLE_EQ(edit->font().pointSizeF(), initialPt);
 }
 
 #include "assets/Material.hpp"

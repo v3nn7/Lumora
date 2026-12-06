@@ -104,6 +104,8 @@ public:
     void setPausedLine(int line);  // 0 = not paused
     [[nodiscard]] int pausedLine() const noexcept { return pausedLine_; }
     [[nodiscard]] int lineAtY(int y) const;
+    void adjustFontSize(double deltaPoints);
+    void resetFontSize();
 
 signals:
     void saved(const QString& path);
@@ -116,6 +118,7 @@ protected:
     bool viewportEvent(QEvent* e) override;
     void paintEvent(QPaintEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
+    void wheelEvent(QWheelEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
 
 private:
@@ -140,6 +143,7 @@ private:
     int completionStart_ = 0;  // where the word being completed starts (document position)
     std::set<int> breakpoints_;
     int pausedLine_ = 0;
+    double defaultFontPt_ = 10.0;
 };
 
 /// The editor's code panel: tabs of open files (Scripts/*.luau / *.lua and project text/JSON files),

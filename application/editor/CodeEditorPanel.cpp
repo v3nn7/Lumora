@@ -33,6 +33,7 @@
 #include <QToolTip>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
 
@@ -156,7 +157,8 @@ void LuaHighlighter::highlightBlock(const QString& text) {
 
 CodeEdit::CodeEdit(QString path, QWidget* parent) : QPlainTextEdit(parent), path_(std::move(path)) {
     QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    mono.setPointSizeF(std::max(mono.pointSizeF(), 10.0));
+    defaultFontPt_ = std::max(mono.pointSizeF(), 10.0);
+    mono.setPointSizeF(defaultFontPt_);
     setFont(mono);
     setTabStopDistance(QFontMetricsF(mono).horizontalAdvance(QLatin1Char(' ')) * 4);
     setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -882,6 +884,20 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
         showCompletions(true);
         return;
     }
+    if ((e->modifiers() & Qt::ControlModifier) && !(e->modifiers() & Qt::AltModifier)) {
+        if (e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal) {
+            adjustFontSize(1.0);
+            return;
+        }
+        if (e->key() == Qt::Key_Minus) {
+            adjustFontSize(-1.0);
+            return;
+        }
+        if (e->key() == Qt::Key_0) {
+            resetFontSize();
+            return;
+        }
+    }
     if (e->matches(QKeySequence::Save)) {
         if (!save()) QMessageBox::warning(this, tr("Save"), tr("Could not save %1.").arg(QFileInfo(path_).fileName()));
         return;
@@ -930,6 +946,39 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
     } else if (typed == QLatin1String(")") || e->key() == Qt::Key_Escape) {
         QToolTip::hideText();
     }
+}
+
+void CodeEdit::adjustFontSize(double deltaPoints) {
+    QFont f = font();
+    const double cur = f.pointSizeF() > 0.0 ? f.pointSizeF() : defaultFontPt_;
+    const double next = std::clamp(cur + deltaPoints, 6.0, 36.0);
+    if (std::abs(next - cur) < 1e-3) return;
+    f.setPointSizeF(next);
+    setFont(f);
+    setTabStopDistance(QFontMetricsF(f).horizontalAdvance(QLatin1Char(' ')) * 4);
+    setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
+    lineNumbers_->update();
+}
+
+void CodeEdit::resetFontSize() {
+    QFont f = font();
+    f.setPointSizeF(defaultFontPt_);
+    setFont(f);
+    setTabStopDistance(QFontMetricsF(f).horizontalAdvance(QLatin1Char(' ')) * 4);
+    setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
+    lineNumbers_->update();
+}
+
+void CodeEdit::wheelEvent(QWheelEvent* e) {
+    if ((e->modifiers() & Qt::ControlModifier) != 0) {
+        const int dy = e->angleDelta().y();
+        if (dy != 0) {
+            adjustFontSize(dy > 0 ? 1.0 : -1.0);
+        }
+        e->accept();
+        return;
+    }
+    QPlainTextEdit::wheelEvent(e);
 }
 
 // ---- CodeEditorPanel -------------------------------------------------------------------------

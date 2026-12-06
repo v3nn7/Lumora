@@ -932,7 +932,7 @@ end
 )");
     const entt::entity e = w.add("Mover", "Scripts/FlatMover.lualum");
     w.start();
-    w.sim->step(0.5f);
+    w.sim->advance(0.5f);
     EXPECT_EQ(w.scene.tagOf(e), "Player");
     EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.x, 4.0f, 1e-4f);
     EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.y, 2.0f, 1e-4f);

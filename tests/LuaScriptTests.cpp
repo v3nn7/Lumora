@@ -923,7 +923,11 @@ TEST(LuaScript, OptionalSelfAndFlatLifecycleFunctionsWorkWithoutBoilerplate) {
 --@export speed number = 6
 function start()
     setTag("Player")
-    setPosition(vec3(1, 2, 0))
+    local x = 1
+    x += 2   -- 3
+    x *= 2   -- 6
+    x -= 5   -- 1
+    setPosition(vec3(x, 2, 0))
 end
 
 function update(dt)

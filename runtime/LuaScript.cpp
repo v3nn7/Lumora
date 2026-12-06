@@ -796,7 +796,8 @@ bool safeRelative(std::string_view relative) {
 /// Compiles LuaLum (Lua 5.4.8) source text and pushes the chunk onto the stack (text-only sandbox).
 bool compileAndLoad(lua_State* L, std::string_view code, const std::string& chunkName, int envIdx, bool,
                     std::string& error) {
-    const int status = luaL_loadbufferx(L, code.data(), code.size(), chunkName.c_str(), "t");
+    const std::string preprocessed = preprocessLuaLumSource(code);
+    const int status = luaL_loadbufferx(L, preprocessed.data(), preprocessed.size(), chunkName.c_str(), "t");
     if (status != LUA_OK) {
         const char* msg = lua_tostring(L, -1);
         error = msg != nullptr ? msg : "failed to compile LuaLum chunk";
@@ -1690,7 +1691,8 @@ bool LuaHost::checkSyntax(std::string_view code, std::string_view chunkName, std
         return false;
     }
     const std::string label = chunkName.empty() ? std::string("=script.lualum") : ("=" + std::string(chunkName));
-    const int status = luaL_loadbufferx(L, code.data(), code.size(), label.c_str(), "t");
+    const std::string preprocessed = preprocessLuaLumSource(code);
+    const int status = luaL_loadbufferx(L, preprocessed.data(), preprocessed.size(), label.c_str(), "t");
     if (status != LUA_OK) {
         const char* msg = lua_tostring(L, -1);
         error = msg != nullptr ? msg : "syntax error";
@@ -1711,7 +1713,8 @@ bool LuaHost::compileBytecode(std::string_view code, std::string_view chunkName,
         return false;
     }
     const std::string label = chunkName.empty() ? std::string("=script.lualum") : ("=" + std::string(chunkName));
-    if (luaL_loadbufferx(L, code.data(), code.size(), label.c_str(), "t") != LUA_OK) {
+    const std::string preprocessed = preprocessLuaLumSource(code);
+    if (luaL_loadbufferx(L, preprocessed.data(), preprocessed.size(), label.c_str(), "t") != LUA_OK) {
         const char* msg = lua_tostring(L, -1);
         error = msg != nullptr ? msg : "syntax error";
         lua_close(L);
@@ -1912,6 +1915,128 @@ std::vector<LuaParamDecl> parseLuaLumParams(std::string_view source) {
         out.push_back(std::move(decl));
     }
 
+    return out;
+}
+
+std::string preprocessLuaLumSource(std::string_view source) {
+    std::string out;
+    out.reserve(source.size() + 64);
+
+    bool inBlockComment = false;
+    std::size_t pos = 0;
+    while (pos < source.size()) {
+        const std::size_t nl = source.find('\n', pos);
+        const bool hasNl = nl != std::string_view::npos;
+        std::string_view line = source.substr(pos, hasNl ? nl - pos : source.size() - pos);
+        pos = hasNl ? nl + 1 : source.size();
+
+        bool hasCr = false;
+        if (!line.empty() && line.back() == '\r') {
+            hasCr = true;
+            line.remove_suffix(1);
+        }
+
+        if (inBlockComment) {
+            const std::size_t endBlock = line.find("]]");
+            if (endBlock != std::string_view::npos) inBlockComment = false;
+            out.append(line);
+            if (hasCr) out.push_back('\r');
+            if (hasNl) out.push_back('\n');
+            continue;
+        }
+
+        // Scan line outside strings & comments for top-level compound assignment (+=, -=, *=, /=, %=, ^=, ..=).
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        int braceDepth = 0;
+        char quote = 0;
+        std::size_t commentStart = std::string_view::npos;
+        std::size_t opPos = std::string_view::npos;
+        std::size_t opLen = 0;
+
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            const char c = line[i];
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < line.size()) {
+                    ++i;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '-' && i + 1 < line.size() && line[i + 1] == '-') {
+                if (i + 3 < line.size() && line[i + 2] == '[' && line[i + 3] == '[') {
+                    const std::size_t closeSameLine = line.find("]]", i + 4);
+                    if (closeSameLine == std::string_view::npos) inBlockComment = true;
+                }
+                commentStart = i;
+                break;
+            }
+            if (c == '"' || c == '\'' || c == '`') {
+                quote = c;
+                continue;
+            }
+            if (c == '(') ++parenDepth;
+            else if (c == ')' && parenDepth > 0) --parenDepth;
+            else if (c == '[') ++bracketDepth;
+            else if (c == ']' && bracketDepth > 0) --bracketDepth;
+            else if (c == '{') ++braceDepth;
+            else if (c == '}' && braceDepth > 0) --braceDepth;
+
+            if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 && opPos == std::string_view::npos) {
+                if (c == '.' && i + 2 < line.size() && line[i + 1] == '.' && line[i + 2] == '=') {
+                    opPos = i;
+                    opLen = 3;
+                } else if ((c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '^') &&
+                           i + 1 < line.size() && line[i + 1] == '=') {
+                    opPos = i;
+                    opLen = 2;
+                }
+            }
+        }
+
+        bool rewrote = false;
+        if (opPos != std::string_view::npos) {
+            auto trimSv = [](std::string_view sv) {
+                while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+                while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
+                return sv;
+            };
+            const std::string_view rawLhs = line.substr(0, opPos);
+            const std::string_view lhs = trimSv(rawLhs);
+            const std::string_view op = line.substr(opPos, opLen - 1);
+            const std::size_t rhsEnd = commentStart == std::string_view::npos ? line.size() : commentStart;
+            const std::string_view rhs = trimSv(line.substr(opPos + opLen, rhsEnd - (opPos + opLen)));
+            const std::string_view trailingComment =
+                commentStart == std::string_view::npos ? std::string_view{} : line.substr(commentStart);
+
+            // Ensure LHS is a valid lvalue (identifier/field/index) and not `local x += 1` or empty.
+            if (!lhs.empty() && !rhs.empty() && !lhs.starts_with("local ") && !lhs.starts_with("local\t") &&
+                (std::isalpha(static_cast<unsigned char>(lhs.front())) || lhs.front() == '_')) {
+                const std::size_t indentLen = rawLhs.find_first_not_of(" \t");
+                const std::string_view indent =
+                    indentLen == std::string_view::npos ? std::string_view{} : rawLhs.substr(0, indentLen);
+                out.append(indent);
+                out.append(lhs);
+                out.append(" = ");
+                out.append(lhs);
+                out.push_back(' ');
+                out.append(op);
+                out.append(" (");
+                out.append(rhs);
+                out.push_back(')');
+                if (!trailingComment.empty()) {
+                    out.push_back(' ');
+                    out.append(trailingComment);
+                }
+                rewrote = true;
+            }
+        }
+
+        if (!rewrote) out.append(line);
+        if (hasCr) out.push_back('\r');
+        if (hasNl) out.push_back('\n');
+    }
     return out;
 }
 

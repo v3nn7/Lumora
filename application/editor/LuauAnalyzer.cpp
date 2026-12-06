@@ -1,4 +1,5 @@
 #include "editor/LuauAnalyzer.hpp"
+#include "runtime/LuaScript.hpp"
 
 extern "C" {
 #include <lauxlib.h>
@@ -145,7 +146,8 @@ std::vector<LuauDiagnostic> LuauAnalyzer::analyze(const std::string& modulePath,
     if (L == nullptr) return out;
 
     const std::string chunkName = modulePath.empty() ? "=script.lualum" : ("=" + modulePath);
-    const int status = luaL_loadbufferx(L, source.data(), source.size(), chunkName.c_str(), "t");
+    const std::string preprocessed = preprocessLuaLumSource(source);
+    const int status = luaL_loadbufferx(L, preprocessed.data(), preprocessed.size(), chunkName.c_str(), "t");
     if (status != LUA_OK) {
         const char* raw = lua_tostring(L, -1);
         std::string msg = raw != nullptr ? raw : "syntax error";

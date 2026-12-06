@@ -59,6 +59,10 @@ struct LuaParamDecl {
 /// Parses `--@export <name> [type] [= default] [min..max]`, `--@param ...`, and `self:param(...)`.
 [[nodiscard]] std::vector<LuaParamDecl> parseLuaLumParams(std::string_view source);
 
+/// Expands LuaLum compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`, `^=`, `..=`) to standard Lua 5.4
+/// while preserving exact line numbers for diagnostics and debugger breakpoints.
+[[nodiscard]] std::string preprocessLuaLumSource(std::string_view source);
+
 namespace lua_debug {
 
 enum class Action { Continue, StepOver, StepInto, StepOut, Stop };

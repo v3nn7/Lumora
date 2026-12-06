@@ -1334,17 +1334,35 @@ int LuaHost::loadClass(const std::string& file, std::string& error) {
             return LUA_NOREF;
         }
     }
+    int envRef = LUA_NOREF;
+    lua_getfield(L_, LUA_REGISTRYINDEX, "lumora.host");
+    lua_getfield(L_, -1, "makeScriptEnv");
+    lua_remove(L_, -2);
+    if (lua_isfunction(L_, -1) && protectedCall(0, 1, error)) {
+        lua_pushvalue(L_, -1);
+        envRef = takeRef(L_);
+        lua_setupvalue(L_, -2, 1);  // set _ENV of loaded chunk
+    } else {
+        lua_pop(L_, 1);
+    }
     if (!protectedCall(0, 1, error)) {
+        if (envRef != LUA_NOREF) releaseRef(L_, envRef);
         classes_[file] = {LUA_NOREF, modified};
         return LUA_NOREF;
     }
-    // lumora.class(result, file)
+    // lumora.class(result, file, env)
     lua_getfield(L_, LUA_REGISTRYINDEX, "lumora.host");
     lua_getfield(L_, -1, "class");
     lua_remove(L_, -2);
     lua_insert(L_, -2);
     lua_pushstring(L_, file.c_str());
-    if (!protectedCall(2, 1, error)) {
+    if (envRef != LUA_NOREF) {
+        pushRef(L_, envRef);
+        releaseRef(L_, envRef);
+    } else {
+        lua_pushnil(L_);
+    }
+    if (!protectedCall(3, 1, error)) {
         classes_[file] = {LUA_NOREF, modified};
         return LUA_NOREF;
     }
@@ -1561,6 +1579,40 @@ LuaInstance::~LuaInstance() {
     if (host_.L_ != nullptr && ref_ != LUA_NOREF) releaseRef(host_.L_, ref_);
 }
 
+struct CurrentSelfGuard {
+    lua_State* L = nullptr;
+    int prevRef = LUA_NOREF;
+    CurrentSelfGuard(lua_State* state, int selfRef) : L(state) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "lumora.host");
+        lua_getfield(L, -1, "setCurrentSelf");
+        lua_remove(L, -2);
+        if (lua_isfunction(L, -1)) {
+            pushRef(L, selfRef);
+            if (lua_pcall(L, 1, 1, 0) == LUA_OK) {
+                prevRef = takeRef(L);
+            } else {
+                lua_pop(L, 1);
+            }
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    ~CurrentSelfGuard() {
+        if (L == nullptr) return;
+        lua_getfield(L, LUA_REGISTRYINDEX, "lumora.host");
+        lua_getfield(L, -1, "setCurrentSelf");
+        lua_remove(L, -2);
+        if (lua_isfunction(L, -1)) {
+            if (prevRef != LUA_NOREF) pushRef(L, prevRef);
+            else lua_pushnil(L);
+            if (lua_pcall(L, 1, 0, 0) != LUA_OK) lua_pop(L, 1);
+        } else {
+            lua_pop(L, 1);
+        }
+        if (prevRef != LUA_NOREF) releaseRef(L, prevRef);
+    }
+};
+
 // kind: 0 no argument, 1 number, 2 entity
 bool LuaInstance::call(const char* method, int kind, double number) {
     lua_State* L = host_.L_;
@@ -1570,6 +1622,7 @@ bool LuaInstance::call(const char* method, int kind, double number) {
         lua_pop(L, 2);
         return true;  // the behaviour does not define it
     }
+    CurrentSelfGuard selfGuard(L, ref_);
     lua_insert(L, -2);  // method, self
     int args = 1;
     if (kind == 1) {
@@ -1600,6 +1653,7 @@ bool LuaInstance::network(const net::NetScriptEvent& event) {
         lua_pop(L, 2);
         return true;  // the behaviour does not define it
     }
+    CurrentSelfGuard selfGuard(L, ref_);
     lua_insert(L, -2);  // method, self
     int args = 1;
     switch (event.kind) {

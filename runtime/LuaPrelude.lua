@@ -901,11 +901,61 @@ end
 -- Called by the engine
 ---------------------------------------------------------------------------------------------
 local lumora = {}
+local _currentSelf = nil
 
---- Turns whatever a script file returned into a class.
-function lumora.class(value, file)
+function lumora.setCurrentSelf(inst)
+    local prev = _currentSelf
+    _currentSelf = inst
+    return prev
+end
+
+-- Expose all Behaviour methods as globals so scripts can call moveBy(...), keyDown(...),
+-- setUiText(...), findWithTag(...), etc. without needing to prefix `self:` every time.
+for k, fn in pairs(Behaviour) do
+    if type(fn) == "function" and k ~= "extend" and k ~= "_tick" and _G[k] == nil then
+        _G[k] = function(...)
+            if _currentSelf == nil then
+                error(k .. "() requires an active Behaviour instance", 2)
+            end
+            return fn(_currentSelf, ...)
+        end
+    end
+end
+
+function lumora.makeScriptEnv()
+    local env = {}
+    return setmetatable(env, {
+        __index = function(_, k)
+            if k == "self" then return _currentSelf end
+            if _currentSelf ~= nil then
+                local v = rawget(_currentSelf, k)
+                if v ~= nil then return v end
+            end
+            return _G[k]
+        end,
+    })
+end
+
+--- Turns whatever a script file returned (or flat globals in `env`) into a class.
+function lumora.class(value, file, env)
+    if value == nil and type(env) == "table" then
+        local cls = Behaviour:extend()
+        local lifecycle = {
+            "start", "update", "onCollision", "onReload",
+            "onRpc", "onPlayerJoined", "onPlayerLeft", "onConnected", "onDisconnected",
+        }
+        for _, name in ipairs(lifecycle) do
+            local fn = rawget(env, name)
+            if type(fn) == "function" then
+                cls[name] = function(_, ...)
+                    return fn(...)
+                end
+            end
+        end
+        return cls
+    end
     if type(value) ~= "table" then
-        error(file .. " must return a behaviour table (local B = Behaviour:extend() ... return B)", 0)
+        error(file .. " must return a behaviour table or define lifecycle functions (start/update)", 0)
     end
     if getmetatable(value) == nil then
         value.__index = value.__index or value

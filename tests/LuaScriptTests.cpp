@@ -916,3 +916,24 @@ return Equip
     EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(holder).position.x, 70.0f);
     EXPECT_FLOAT_EQ(w.scene.registry().get<TransformComponent>(holder).position.y, 12.0f);
 }
+
+TEST(LuaScript, OptionalSelfAndFlatLifecycleFunctionsWorkWithoutBoilerplate) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/FlatMover.lualum", R"(
+--@export speed number = 6
+function start()
+    setTag("Player")
+    setPosition(vec3(1, 2, 0))
+end
+
+function update(dt)
+    moveBy(vec3(speed * dt, 0, 0))
+end
+)");
+    const entt::entity e = w.add("Mover", "Scripts/FlatMover.lualum");
+    w.start();
+    w.sim->step(0.5f);
+    EXPECT_EQ(w.scene.tagOf(e), "Player");
+    EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.x, 4.0f, 1e-4f);
+    EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.y, 2.0f, 1e-4f);
+}

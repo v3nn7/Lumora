@@ -168,12 +168,14 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         float rawDepth = depthTex.Load(int3(q, 0)).r;
         float sceneDepth = viewDepth(rawDepth, near);
         float stepDepth = abs(rayDepth - prevRayDepth);
-        // World-space object thickness floor (0.60 m) so spheres/cylinders/props do not vanish when
-        // zooming in (when sceneDepth shrinks), while still rejecting distant foreground occluders.
-        float thickness = 0.60 + 0.04 * sceneDepth + min(stepDepth * 1.5, 0.50 + 0.06 * sceneDepth);
+        // Balanced world-space thickness + foreground occluder rejection: a ray moving deeper than
+        // its origin (rayDepth > c0.w) cannot legally hit an object closer than c0.w, preventing
+        // foreground silhouettes from stretching into giant cones across background reflections.
+        float thickness = 0.28 + 0.03 * sceneDepth + min(stepDepth * 1.5, 0.35 + 0.05 * sceneDepth);
         float depthDiff = rayDepth - sceneDepth;
         bool awayFromOrigin = dot(float2(q - fullP), float2(q - fullP)) >= 2.25;
-        if (rawDepth > 0.0 && awayFromOrigin && prevInFront && depthDiff > 0.0 && depthDiff < thickness) {
+        bool notForegroundOccluder = !(rayDepth > c0.w && sceneDepth < c0.w - 0.06);
+        if (rawDepth > 0.0 && awayFromOrigin && prevInFront && notForegroundOccluder && depthDiff > 0.0 && depthDiff < thickness) {
             hitT = t;
             break;
         }
@@ -203,18 +205,25 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         float hitRawDepth = depthTex.Load(int3(hitPixel, 0)).r;
         float hitSceneDepth = viewDepth(hitRawDepth, near);
         float hitRayDepth = 1.0 / lerp(k0, k1, hi);
+        float2 loUv = lerp(s0, s1, lo) * 0.5 + 0.5;
+        int2 loPixel = clamp(int2(loUv * gFrame.viewportSize.xy), int2(0, 0), size - 1);
+        float loRawDepth = depthTex.Load(int3(loPixel, 0)).r;
         float finalStepDepth = abs(hitRayDepth - 1.0 / lerp(k0, k1, lo));
-        float finalThickness = 0.65 + 0.045 * hitSceneDepth + min(finalStepDepth * 1.5, 0.50 + 0.06 * hitSceneDepth);
+        // Tight tolerance at sky silhouettes (prevents stretched foreground cones on curved mirrors)
+        // while keeping solid world-space thickness on grounded objects (spheres/cylinders on floors).
+        float baseThickness = loRawDepth <= 0.0 ? 0.06 : 0.35;
+        float finalThickness = baseThickness + 0.03 * hitSceneDepth + min(finalStepDepth * 1.5, 0.30 + 0.04 * hitSceneDepth);
         float3 hitNormal = normalTex.Load(int3(hitPixel, 0)).xyz;
         float hitNormalLen2 = dot(hitNormal, hitNormal);
         bool awayFromOrigin = dot(float2(hitPixel - fullP), float2(hitPixel - fullP)) >= 2.25;
-        // Validate after bisection: allow grazing hits on curved geometry (dot < 0.25) while still
-        // rejecting true back-faces, coplanar self-hits, sky pixels, and foreground wall snaps.
-        bool validDepth = hitRawDepth > 0.0 && abs(hitRayDepth - hitSceneDepth) < finalThickness;
-        bool frontFacing = hitNormalLen2 >= 0.25 && dot(hitNormal * rsqrt(hitNormalLen2), R) < 0.25;
+        bool notForegroundOccluder = !(hitRayDepth > c0.w && hitSceneDepth < c0.w - 0.06);
+        // Validate after bisection: reject true back-faces, coplanar self-hits, sky pixels,
+        // and foreground silhouette snaps.
+        bool validDepth = hitRawDepth > 0.0 && notForegroundOccluder && abs(hitRayDepth - hitSceneDepth) < finalThickness;
+        bool frontFacing = hitNormalLen2 >= 0.25 && dot(hitNormal * rsqrt(hitNormalLen2), R) < 0.10;
         if (awayFromOrigin && validDepth && frontFacing) {
             float3 reflected = colorTex.SampleLevel(gSamplers[0], hitUv, 0.0).rgb;
-            float2 edge = smoothstep(0.0, 0.06, min(hitUv, 1.0 - hitUv));
+            float2 edge = smoothstep(0.0, 0.025, min(hitUv, 1.0 - hitUv));
             float cameraFade = 1.0 - smoothstep(0.90, 0.995, dot(R, V));
             // Fade at maxDistance (hi * clipScale -> 1) without double-dimming screen-edge hits.
             float distFade = 1.0 - smoothstep(0.88, 1.0, hi * clipScale);

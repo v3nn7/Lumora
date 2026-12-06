@@ -227,7 +227,7 @@ VsmFrame VirtualShadowMap::update(const CameraView& camera, const glm::vec3& lig
         }
         const std::vector<Vec2> hull = convexHull(points);
         const glm::ivec2 base = out.windowMin[static_cast<std::size_t>(l)];
-        const float margin = size * 0.05f;  // filter and normal offset near a page's edge
+        const float margin = size * 0.1f;  // filter (up to 8 texels) and normal offset near a page's edge
         for (int y = base.y; y < base.y + kPagesPerLevel; ++y) {
             for (int x = base.x; x < base.x + kPagesPerLevel; ++x) {
                 const Vec2 min(static_cast<float>(x) * size - margin, static_cast<float>(y) * size - margin);

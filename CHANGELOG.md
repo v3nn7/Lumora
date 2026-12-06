@@ -3,6 +3,49 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.3.0 — Android ARM64 APK, Strict 2D/3D Workspace Isolation, Overhauled Colliders, LZ4 Game.lpak, AgX Tonemapping & Editor Productivity Suite
+
+Major feature release introducing unified Android ARM64 builds, strict 2D vs 3D editor workspace
+isolation, overhauled 2D/3D collider detection and live physics sync, LZ4-compressed encrypted
+`Game.lpak` archives, AgX/Neutral tonemapping, improved SSR & shadows, and major editor workflow
+upgrades:
+
+- **2D & 3D Collider Detection Overhaul + Explicit 3D Box/Sphere/Capsule Colliders**:
+  - Fixed Kinematic-vs-Static solid contact detection (`mCollideKinematicVsNonDynamic`), auto-promoted
+    script-moved Static colliders (`self:setPosition`) to Kinematic so they reliably detect static
+    walls, triggers, and tilemaps, and synced script/Inspector teleports on Dynamic bodies into Jolt.
+  - Projected all 2D colliders (`BoxCollider2D`, `CircleCollider2D`, `Tilemap`) onto the shared
+    `z = 0` physics plane so sprites on different visual Z sorting layers always collide cleanly
+    while preserving visual Z depth.
+  - Added live body config fingerprinting (`bodyConfigKey`) so Inspector/script edits to collider
+    dimensions, offsets, triggers, rigid bodies, scale, or tilemap tiles automatically rebuild Jolt
+    bodies (preserving Dynamic velocity), plus compound Box+Circle 2D colliders, scaled tilemap
+    colliders, and `BoxCollider2D`/`CircleCollider2D` auto-fit to `SpriteRendererComponent`.
+  - Exposed explicit **Box Collider (3D)**, **Sphere Collider (3D)**, and **Capsule Collider (3D)**
+    entries in Inspector **Add Component → Physics** and **Create → Physics**, plus cyan trigger
+    wireframes and Tilemap collider cell outlines in the viewport.
+- **Strict 2D / 3D Workspace Isolation**:
+  - Added `EditorContext::isMode2D()` / `setMode2D()` and strictly separated 2D vs 3D Create menus
+    (menu bar, Hierarchy, and `Ctrl+K` Command Palette), Inspector **Add Component** entries,
+    3D-only toolbar/menu actions (`Import 3D Model`, `Drop to Floor`, `3D Lighting`), and automatic
+    `Tilemap Palette` dock visibility.
+- **Editor Productivity Suite & LZ4 `Game.lpak` v2**:
+  - Added zero-dependency LZ4 block compression to encrypted `Game.lpak` v2 containers (backward
+    compatible with v1) plus a live **Export Progress Bar**.
+  - Added **Live LuaLum Console REPL**, **Command Palette (`Ctrl+K`)**, **Drop to Floor (`End`)**,
+    and **1-Click Environment & Weather Presets** (Clear Day, Golden Sunset, Night Sky, Foggy
+    Morning, Overcast Storm).
+- **Rendering, Stability & Performance**:
+  - Added **AgX** and **Neutral** tonemapping, Jimenez GTAO multi-bounce realism, 3D/2D performance
+    optimizations, smooth SSR depth arbitration with analytic primitive reflections & shadows, and
+    fixes for window resize VRAM/MMU-fault crashes and Hub startup freeze.
+- **Android ARM64 Hub + Editor + Player `.apk` & Modernized Website**:
+  - Added unified Android ARM64 (`arm64-v8a`) APK build (`CMakePresets.json` `android-arm64-release`,
+    `scripts/build-android.ps1`), multi-touch LuaLum input API, mobile-adapted UI, Gradle game
+    export, and automated Android `.apk` signing & publishing in CI and Release workflows.
+  - Redesigned the Lumora landing page (`site/`) with automatic OS detection (Windows / Linux /
+    Android) and a dedicated Android `.apk` download section.
+
 ## 0.2.6 — Encrypted Game.lpak VFS, Stripped LuaLum Bytecode & LuaLum Physics Joint API
 
 Security, distribution, and physics scripting release adding encrypted asset/script packaging for

@@ -179,6 +179,7 @@ InspectorPanel::InspectorPanel(EditorContext& ctx, AssetPicker pickAsset, QWidge
         lastValueRefresh_.restart();
         refreshValues();
     });
+    connect(&ctx_, &EditorContext::mode2DChanged, this, [this](bool) { rebuild(); });
     rebuild();
 }
 
@@ -221,6 +222,7 @@ void InspectorPanel::syncStructure() {
         pendingRebuild_ = true;
         return;
     }
+    connect(&ctx_, &EditorContext::mode2DChanged, this, [this](bool) { rebuild(); });
     rebuild();
 }
 
@@ -274,6 +276,7 @@ void InspectorPanel::showAsset(const QString& absolutePath) {
     const bool material = absolutePath.endsWith(QString::fromLatin1(kMaterialExtension));
     if (!material && assetPath_.isEmpty()) return;  // nothing to show for this file
     assetPath_ = material ? absolutePath : QString();
+    connect(&ctx_, &EditorContext::mode2DChanged, this, [this](bool) { rebuild(); });
     rebuild();
 }
 
@@ -580,11 +583,29 @@ void InspectorPanel::buildEntity() {
         }
     }
 
-    // Add Component
+    // Add Component (strictly filtered by active 2D vs 3D workspace mode)
+    auto is2DOnlyComponent = [](std::string_view cid) {
+        return cid == "SpriteRenderer" || cid == "SpriteAnimator" || cid == "Tilemap" ||
+               cid == "Light2D" || cid == "ShadowCaster2D" || cid == "Camera2DFollow" ||
+               cid == "Parallax2D" || cid == "RigidBody2D" || cid == "BoxCollider2D" ||
+               cid == "CircleCollider2D";
+    };
+    auto is3DOnlyComponent = [](std::string_view cid) {
+        return cid == "MeshRenderer" || cid == "Light" || cid == "RigidBody" || cid == "Collider" ||
+               cid == "Animator" || cid == "Skin" || cid == "MorphWeights" || cid == "ModelNode" ||
+               cid == "CharacterController" || cid == "Joint" || cid == "Ragdoll" || cid == "Vehicle" ||
+               cid == "NavAgent" || cid == "NavObstacle" || cid == "Decal" || cid == "Terrain" ||
+               cid == "Water" || cid == "ReflectionProbe" || cid == "LightProbeVolume" ||
+               cid == "Foliage" || cid == "PostProcessVolume" || cid == "Fracture" ||
+               cid == "Cloth" || cid == "ReverbZone";
+    };
+    const bool mode2D = ctx_.isMode2D();
     auto* add = new QPushButton(app::theme::icon(QStringLiteral("plus")), tr("Add Component"));
     std::vector<AddComponentMenu::Entry> entries;
     for (const ComponentDesc& desc : registry.components()) {
         if (!desc.userAddable || desc.has(scene.registry(), e)) continue;
+        if (mode2D && is3DOnlyComponent(desc.id)) continue;
+        if (!mode2D && is2DOnlyComponent(desc.id)) continue;
         entries.push_back({QString::fromStdString(desc.id), QString::fromStdString(desc.label), QString::fromStdString(desc.category)});
     }
     const bool any = !entries.empty();

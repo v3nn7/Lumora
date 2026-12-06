@@ -93,12 +93,17 @@ public:
     /// Current state was written to disk.
     void markSaved();
 
+    /// True when editing in 2D workspace mode (hides 3D-only tools/components, unlocks 2D tools).
+    [[nodiscard]] bool isMode2D() const noexcept { return mode2D_; }
+    void setMode2D(bool enabled);
+
 signals:
     void sceneReplaced();
     void structureChanged();
     void selectionChanged(lumora::Uuid id);
     void valuesChanged(QObject* source);
     void dirtyChanged(bool dirty);
+    void mode2DChanged(bool enabled);
 
 private:
     /// Drops selected entities that no longer exist; true if the selection changed.
@@ -112,6 +117,7 @@ private:
     Uuid selected_;
     std::vector<Uuid> selection_;
     bool dirty_ = false;
+    bool mode2D_ = false;
     QUndoStack undo_;
 };
 

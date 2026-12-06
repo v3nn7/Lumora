@@ -51,17 +51,33 @@ VSOutput VSMain([[vk::location(0)]] float3 position : POSITION, uint instance : 
 #if defined(LUMORA_STAGE_FRAG)
 /// The scene colour the reflected ray meets on screen (rgb) and how much to trust it (a).
 float4 screenReflection(float3 origin, float3 R, Texture2D depthTex, Texture2D colorTex, float2 pixel) {
+    const float near = max(gFrame.depthOfField.w, 1e-4);
     float4 c0 = mul(gFrame.viewProjection, float4(origin, 1.0));
+    if (c0.w <= near) {
+        return 0.0;
+    }
     float4 c1 = mul(gFrame.viewProjection, float4(origin + R * 80.0, 1.0));
-    const float near = c0.z;  // reverse-Z infinite: clip z is the near distance
     if (c1.w < near * 1.01) {
-        c1 = lerp(c0, c1, (c0.w - near * 1.01) / max(c0.w - c1.w, 1e-6));
+        c1 = lerp(c0, c1, saturate((c0.w - near * 1.01) / max(c0.w - c1.w, 1e-6)));
     }
     float2 s0 = c0.xy / c0.w, s1 = c1.xy / c1.w;
     float k0 = 1.0 / c0.w, k1 = 1.0 / c1.w;
+    // Clip segment to the screen edge so close-up rays keep full step resolution on screen.
+    float clipScale = 1.0;
+    {
+        float2 delta = s1 - s0;
+        if (s1.x > 1.0 && delta.x > 1e-6) clipScale = min(clipScale, (1.0 - s0.x) / delta.x);
+        if (s1.x < -1.0 && delta.x < -1e-6) clipScale = min(clipScale, (-1.0 - s0.x) / delta.x);
+        if (s1.y > 1.0 && delta.y > 1e-6) clipScale = min(clipScale, (1.0 - s0.y) / delta.y);
+        if (s1.y < -1.0 && delta.y < -1e-6) clipScale = min(clipScale, (-1.0 - s0.y) / delta.y);
+        clipScale = saturate(clipScale);
+        s1 = s0 + delta * clipScale;
+        k1 = lerp(k0, k1, clipScale);
+    }
     float jitter = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
     const int steps = 32;
     float previous = 0.0;
+    bool prevInFront = true;
     [loop] for (int i = 0; i < steps; ++i) {
         float t = (float(i) + jitter) / float(steps);
         t *= t;  // finer near the surface
@@ -73,11 +89,13 @@ float4 screenReflection(float3 origin, float3 R, Texture2D depthTex, Texture2D c
         float d = depthTex.SampleLevel(gSamplers[gPush.index2], uv, 0.0).r;
         float sceneDepth = d > 0.0 ? near / d : 1e9;
         float stepDepth = abs(rayDepth - 1.0 / lerp(k0, k1, previous));
-        if (rayDepth > sceneDepth && rayDepth - sceneDepth < 0.2 + 0.03 * sceneDepth + stepDepth) {
+        float thickness = 0.55 + 0.04 * sceneDepth + min(stepDepth * 1.5, 0.50 + 0.06 * sceneDepth);
+        if (d > 0.0 && prevInFront && rayDepth > sceneDepth && rayDepth - sceneDepth < thickness) {
             float2 edge = smoothstep(0.0, 0.08, min(uv, 1.0 - uv));
             float3 color = colorTex.SampleLevel(gSamplers[gPush.index2], uv, 0.0).rgb;
-            return float4(min(color, 256.0), edge.x * edge.y * (1.0 - smoothstep(0.7, 1.0, t)));
+            return float4(min(color, 256.0), edge.x * edge.y * (1.0 - smoothstep(0.82, 1.0, t * clipScale)));
         }
+        prevInFront = (d <= 0.0) || (rayDepth <= sceneDepth);
         previous = t;
     }
     return 0.0;

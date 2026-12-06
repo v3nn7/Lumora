@@ -2131,6 +2131,52 @@ TEST_F(RendererTest, ScreenSpaceReflectionsShowTheSceneInGlossyFloors) {
     EXPECT_NEAR(int(beside.b), int(besidePlain.b), 12);
 }
 
+TEST_F(RendererTest, ScreenSpaceReflectionsPersistAtCloseRange) {
+    auto scene = sceneWithSun();
+    scene->environment().fogDensity = 0.0f;
+    const auto floor = scene->createEntity("Floor");
+    auto& fm = scene->registry().emplace<MeshRendererComponent>(floor);
+    fm.mesh = MeshPrimitive::Plane;
+    fm.baseColor = glm::vec3(0.95f);
+    fm.metallic = 1.0f;
+    fm.roughness = 0.05f;
+    scene->registry().get<TransformComponent>(floor).scale = {40.0f, 1.0f, 40.0f};
+
+    // Sphere sitting on the floor: its lower hemisphere is recessed ~0.35-0.45 m behind its front
+    // silhouette, which previously caused SSR thickness to reject the hit when zooming in close.
+    const auto sphere = scene->createEntity("Sphere");
+    auto& sm = scene->registry().emplace<MeshRendererComponent>(sphere);
+    sm.mesh = MeshPrimitive::Sphere;
+    sm.baseColor = glm::vec3(0.0f);
+    sm.emissive = {1.0f, 0.0f, 0.0f};
+    sm.emissiveStrength = 2.0f;
+    auto& st = scene->registry().get<TransformComponent>(sphere);
+    st.position = {0.0f, 0.7f, 0.0f};
+    st.scale = {1.4f, 1.4f, 1.4f};
+    scene->updateWorldTransforms();
+
+    const glm::uvec2 size(256, 192);
+    RenderSettings settings;
+    settings.bloom = false;
+    settings.shadows = false;
+    settings.ambientOcclusion = false;
+    settings.screenSpaceReflections = true;
+
+    for (const glm::vec3 camPos : {glm::vec3(0.0f, 0.9f, 2.2f), glm::vec3(0.0f, 2.2f, 7.5f)}) {
+        FlyCameraController cam;
+        cam.setPosition(camPos);
+        cam.lookAt({0.0f, 0.35f, 0.0f});
+        const CameraView view = cam.view(static_cast<float>(size.x) / static_cast<float>(size.y));
+        auto reflective = renderer_->capture(*scene, view, {size.x, size.y}, settings);
+        ASSERT_TRUE(reflective.has_value());
+        // Sample the reflected lower hemisphere of the sphere in the glossy floor.
+        const glm::ivec2 mirrored = toPixel(view, {0.0f, -0.35f, 0.0f}, size);
+        const auto px = pixel(*reflective, mirrored.x, mirrored.y);
+        EXPECT_GT(int(px.r), int(px.b) + 60)
+            << "close-range SSR should reflect the red sphere from camPos.z=" << camPos.z;
+    }
+}
+
 #include "renderer/ReflectionProbes.hpp"
 
 TEST_F(RendererTest, BakedReflectionProbesReflectTheirSurroundings) {

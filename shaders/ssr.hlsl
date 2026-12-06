@@ -74,8 +74,9 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         gOut[p] = 0.0;  // sky, rough, or not an opaque surface
         return;
     }
+    const float2 fullUv = (float2(fullP) + 0.5) * gFrame.viewportSize.zw;
     const float3 N = normalize(normalRoughness.xyz);
-    const float2 ndc = uv * 2.0 - 1.0;  // the projection's y points down, like the image rows
+    const float2 ndc = fullUv * 2.0 - 1.0;  // match exact full-res texel centre of depth & normal
     float4 w = mul(gFrame.inverseViewProjection, float4(ndc, depth, 1.0));
     const float3 position = w.xyz / w.w;
     const float3 camera = gFrame.cameraPositionTime.xyz;
@@ -114,8 +115,9 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     }
 
     // The ray in clip space, from just off the surface to `maxDistance` (clipped at the near plane).
+    // Scale bias with camera distance so close-ups do not jump dozens of pixels off contact seams.
     const float camDist = distance(camera, position);
-    const float3 origin = position + N * (0.015 + 0.0025 * camDist);
+    const float3 origin = position + N * (0.003 + 0.0035 * camDist);
     const float near = max(gFrame.depthOfField.w, 1e-4);
     float4 c0 = mul(gFrame.viewProjection, float4(origin, 1.0));
     float4 c1 = mul(gFrame.viewProjection, float4(origin + R * gPush.param1, 1.0));
@@ -132,16 +134,16 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
     const float k0 = 1.0 / c0.w;
     float k1 = 1.0 / c1.w;
     // Stop at the screen edge: shorten the segment so its end lies inside.
+    float clipScale = 1.0;
     {
         float2 delta = s1 - s0;
-        float scale = 1.0;
-        if (s1.x > 1.0 && delta.x > 1e-6) scale = min(scale, (1.0 - s0.x) / delta.x);
-        if (s1.x < -1.0 && delta.x < -1e-6) scale = min(scale, (-1.0 - s0.x) / delta.x);
-        if (s1.y > 1.0 && delta.y > 1e-6) scale = min(scale, (1.0 - s0.y) / delta.y);
-        if (s1.y < -1.0 && delta.y < -1e-6) scale = min(scale, (-1.0 - s0.y) / delta.y);
-        scale = saturate(scale);
-        s1 = s0 + delta * scale;
-        k1 = lerp(k0, k1, scale);
+        if (s1.x > 1.0 && delta.x > 1e-6) clipScale = min(clipScale, (1.0 - s0.x) / delta.x);
+        if (s1.x < -1.0 && delta.x < -1e-6) clipScale = min(clipScale, (-1.0 - s0.x) / delta.x);
+        if (s1.y > 1.0 && delta.y > 1e-6) clipScale = min(clipScale, (1.0 - s0.y) / delta.y);
+        if (s1.y < -1.0 && delta.y < -1e-6) clipScale = min(clipScale, (-1.0 - s0.y) / delta.y);
+        clipScale = saturate(clipScale);
+        s1 = s0 + delta * clipScale;
+        k1 = lerp(k0, k1, clipScale);
     }
 
     const float2 p0Px = (s0 * 0.5 + 0.5) * gFrame.viewportSize.xy;
@@ -166,9 +168,9 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         float rawDepth = depthTex.Load(int3(q, 0)).r;
         float sceneDepth = viewDepth(rawDepth, near);
         float stepDepth = abs(rayDepth - prevRayDepth);
-        // Generous distance-scaled slab thickness so curved surfaces (cylinders/spheres) do not
-        // slip through between depth-march steps while still rejecting distant foreground walls.
-        float thickness = 0.08 + 0.025 * sceneDepth + min(stepDepth * 1.35, 0.35 + 0.05 * sceneDepth);
+        // World-space object thickness floor (0.60 m) so spheres/cylinders/props do not vanish when
+        // zooming in (when sceneDepth shrinks), while still rejecting distant foreground occluders.
+        float thickness = 0.60 + 0.04 * sceneDepth + min(stepDepth * 1.5, 0.50 + 0.06 * sceneDepth);
         float depthDiff = rayDepth - sceneDepth;
         bool awayFromOrigin = dot(float2(q - fullP), float2(q - fullP)) >= 2.25;
         if (rawDepth > 0.0 && awayFromOrigin && prevInFront && depthDiff > 0.0 && depthDiff < thickness) {
@@ -202,7 +204,7 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
         float hitSceneDepth = viewDepth(hitRawDepth, near);
         float hitRayDepth = 1.0 / lerp(k0, k1, hi);
         float finalStepDepth = abs(hitRayDepth - 1.0 / lerp(k0, k1, lo));
-        float finalThickness = 0.12 + 0.035 * hitSceneDepth + min(finalStepDepth * 1.5, 0.35 + 0.05 * hitSceneDepth);
+        float finalThickness = 0.65 + 0.045 * hitSceneDepth + min(finalStepDepth * 1.5, 0.50 + 0.06 * hitSceneDepth);
         float3 hitNormal = normalTex.Load(int3(hitPixel, 0)).xyz;
         float hitNormalLen2 = dot(hitNormal, hitNormal);
         bool awayFromOrigin = dot(float2(hitPixel - fullP), float2(hitPixel - fullP)) >= 2.25;
@@ -214,7 +216,9 @@ void CSTrace(uint3 id : SV_DispatchThreadID) {
             float3 reflected = colorTex.SampleLevel(gSamplers[0], hitUv, 0.0).rgb;
             float2 edge = smoothstep(0.0, 0.06, min(hitUv, 1.0 - hitUv));
             float cameraFade = 1.0 - smoothstep(0.90, 0.995, dot(R, V));
-            float confidence = edge.x * edge.y * (1.0 - smoothstep(0.92, 1.0, hi)) * cameraFade;
+            // Fade at maxDistance (hi * clipScale -> 1) without double-dimming screen-edge hits.
+            float distFade = 1.0 - smoothstep(0.88, 1.0, hi * clipScale);
+            float confidence = edge.x * edge.y * distFade * cameraFade;
             result = float4(min(reflected, 256.0), confidence);
         }
     }

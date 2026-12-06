@@ -1945,6 +1945,73 @@ std::string preprocessLuaLumSource(std::string_view source) {
             continue;
         }
 
+        // Pass A: replace `!=` with `~=` outside strings and `--` comments on this line.
+        std::string lineBuf(line);
+        {
+            char q = 0;
+            for (std::size_t i = 0; i < lineBuf.size(); ++i) {
+                const char c = lineBuf[i];
+                if (q != 0) {
+                    if (c == '\\' && i + 1 < lineBuf.size()) ++i;
+                    else if (c == q) q = 0;
+                    continue;
+                }
+                if (c == '-' && i + 1 < lineBuf.size() && lineBuf[i + 1] == '-') break;
+                if (c == '"' || c == '\'' || c == '`') {
+                    q = c;
+                    continue;
+                }
+                if (c == '!' && i + 1 < lineBuf.size() && lineBuf[i + 1] == '=') {
+                    lineBuf[i] = '~';
+                }
+            }
+        }
+        line = lineBuf;
+
+        // Pass B: statement-level `x++` or `x--` (preserving optional trailing `-- comment`).
+        auto trimSv = [](std::string_view sv) {
+            while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+            while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
+            return sv;
+        };
+        std::string_view codePart = line;
+        std::string_view trailingCmt;
+        for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+            if (line[i] == '-' && line[i + 1] == '-' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) {
+                codePart = line.substr(0, i);
+                trailingCmt = line.substr(i);
+                break;
+            }
+        }
+        const std::string_view trimmedLine = trimSv(codePart);
+        if (trimmedLine.size() >= 3 && (trimmedLine.ends_with("++") || trimmedLine.ends_with("--"))) {
+            const std::string_view lhs = trimmedLine.substr(0, trimmedLine.size() - 2);
+            const bool isLvalue = !lhs.empty() &&
+                                  (std::isalpha(static_cast<unsigned char>(lhs.front())) || lhs.front() == '_') &&
+                                  (std::isalnum(static_cast<unsigned char>(lhs.back())) || lhs.back() == '_' ||
+                                   lhs.back() == ']') &&
+                                  lhs.find(' ') == std::string_view::npos &&
+                                  lhs.find('\t') == std::string_view::npos &&
+                                  !lhs.starts_with("--");
+            if (isLvalue) {
+                const std::size_t indentLen = line.find_first_not_of(" \t");
+                const std::string_view indent =
+                    indentLen == std::string_view::npos ? std::string_view{} : line.substr(0, indentLen);
+                out.append(indent);
+                out.append(lhs);
+                out.append(" = ");
+                out.append(lhs);
+                out.append(trimmedLine.ends_with("++") ? " + 1" : " - 1");
+                if (!trailingCmt.empty()) {
+                    out.push_back(' ');
+                    out.append(trailingCmt);
+                }
+                if (hasCr) out.push_back('\r');
+                if (hasNl) out.push_back('\n');
+                continue;
+            }
+        }
+
         // Scan line outside strings & comments for top-level compound assignment (+=, -=, *=, /=, %=, ^=, ..=).
         int parenDepth = 0;
         int bracketDepth = 0;

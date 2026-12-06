@@ -927,7 +927,11 @@ function start()
     x += 2   -- 3
     x *= 2   -- 6
     x -= 5   -- 1
-    setPosition(vec3(x, 2, 0))
+    x++      -- 2
+    x++      -- 3
+    x--      -- 2
+    assert(x != 99)
+    setPosition(v3(x, clamp(10, 0, 2), 0))
 end
 
 function update(dt)
@@ -938,6 +942,6 @@ end
     w.start();
     w.sim->advance(0.5f);
     EXPECT_EQ(w.scene.tagOf(e), "Player");
-    EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.x, 4.0f, 1e-4f);
+    EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.x, 5.0f, 1e-4f);
     EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.y, 2.0f, 1e-4f);
 }

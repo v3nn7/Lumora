@@ -61,6 +61,10 @@ vec3.right = function() return newVec3(1, 0, 0) end
 function math.clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
 function math.lerp(a, b, t) return a + (b - a) * t end
 function math.sign(v) return v > 0 and 1 or (v < 0 and -1 or 0) end
+v3 = vec3
+clamp = math.clamp
+lerp = math.lerp
+sign = math.sign
 
 ---------------------------------------------------------------------------------------------
 -- Names (keys and buttons are written as strings: "Space", "W", "Left", ...)

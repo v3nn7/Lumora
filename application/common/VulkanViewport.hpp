@@ -150,7 +150,9 @@ private:
     std::unique_ptr<WaylandPointerLock> pointerLock_;  // Wayland: holds the cursor while looking
     QWidget* inputContainer_ = nullptr;  // receives the pointer for us on Wayland (pass-through)
     QTimer pointerDrain_;                               // keeps its private event queue drained
-    QTimer resizeDebounce_;                             // coalesces rapid window/dock resize drags
+    QTimer resizeDebounce_;                             // ensures final frame after a throttled resize
+    QElapsedTimer lastResizeRenderTimer_;               // rate-limits swapchain recreates to ~30 Hz while dragging
+    VkExtent2D lastSubmittedExtent_{0, 0};
     InputState input_;
     std::unique_ptr<GamepadReader> gamepad_ = std::make_unique<GamepadReader>();
     std::unique_ptr<render::SnapshotPool> snapshots_;

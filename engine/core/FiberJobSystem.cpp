@@ -2,6 +2,66 @@
 
 #include "core/Assert.hpp"
 
+#if defined(__ANDROID__)
+#include "core/JobSystem.hpp"
+
+namespace lumora {
+
+namespace detail {
+struct Fiber {};
+struct Worker {};
+} // namespace detail
+
+JobCounter::JobCounter(std::uint32_t initialCount) noexcept : count_(initialCount) {}
+JobCounter::~JobCounter() = default;
+void JobCounter::increment(std::uint32_t amount) noexcept { count_.fetch_add(amount, std::memory_order_acq_rel); }
+void JobCounter::decrement(std::uint32_t amount) { count_.fetch_sub(amount, std::memory_order_acq_rel); }
+std::uint32_t JobCounter::value() const noexcept { return count_.load(std::memory_order_acquire); }
+void JobCounter::reset(std::uint32_t newValue) noexcept { count_.store(newValue, std::memory_order_release); }
+bool JobCounter::tryAddWaiter(detail::Fiber*, std::uint32_t) noexcept { return false; }
+void JobCounter::waitExternal(std::uint32_t targetValue) noexcept {
+    while (count_.load(std::memory_order_acquire) > targetValue) std::this_thread::yield();
+}
+void JobCounter::acquireWaitLock() noexcept {}
+void JobCounter::releaseWaitLock() noexcept {}
+
+FiberJobSystem::FiberJobSystem(unsigned, std::size_t, std::size_t)
+    : jobQueue_(16), readyFibers_(16), yieldedFibers_(16), freeFibers_(16) {}
+FiberJobSystem::~FiberJobSystem() { shutdown(); }
+void FiberJobSystem::shutdown() { shuttingDown_.store(true, std::memory_order_release); }
+void FiberJobSystem::submit(MoveOnlyTask job, JobCounter* counter) {
+    if (!job || shuttingDown_.load(std::memory_order_acquire)) return;
+    if (counter != nullptr) counter->increment(1);
+    job();
+    if (counter != nullptr) counter->decrement(1);
+}
+bool FiberJobSystem::trySubmit(MoveOnlyTask job, JobCounter* counter) {
+    if (!job || shuttingDown_.load(std::memory_order_acquire)) return false;
+    submit(std::move(job), counter);
+    return true;
+}
+void FiberJobSystem::waitForCounter(JobCounter& counter, std::uint32_t targetValue) { counter.waitExternal(targetValue); }
+void FiberJobSystem::yield() { std::this_thread::yield(); }
+void FiberJobSystem::parallelFor(std::size_t count, std::size_t grain,
+                                 const std::function<void(std::size_t, std::size_t)>& fn) {
+    JobSystem::global().parallelFor(count, grain, fn);
+}
+bool FiberJobSystem::isOnWorkerFiber() noexcept { return false; }
+void FiberJobSystem::fiberEntryPoint(detail::Fiber*) noexcept {}
+void FiberJobSystem::workerMain(detail::Worker&) {}
+void FiberJobSystem::runFiber(detail::Worker&, detail::Fiber*) {}
+void FiberJobSystem::waitForWork() {}
+void FiberJobSystem::wakeFiber(detail::Fiber*) {}
+void FiberJobSystem::wakeWorkerIfSleeping() {}
+detail::Fiber* FiberJobSystem::acquireFiber() { return nullptr; }
+detail::Fiber* FiberJobSystem::allocateFiberLocked() { return nullptr; }
+bool FiberJobSystem::canGrowFiberPool() const noexcept { return false; }
+bool FiberJobSystem::shouldExit() const noexcept { return true; }
+
+} // namespace lumora
+
+#else
+
 #include <algorithm>
 #include <bit>
 #include <exception>
@@ -107,7 +167,7 @@ struct Fiber {
     FiberJobSystem* owner{nullptr};
     std::size_t index{0};
 
-    std::move_only_function<void()> task;
+    MoveOnlyTask task;
     JobCounter* completionCounter{nullptr};
 
     Fiber* waitNext{nullptr};
@@ -444,7 +504,7 @@ void FiberJobSystem::shutdown() {
     workers_.clear();
 }
 
-void FiberJobSystem::submit(std::move_only_function<void()> job, JobCounter* counter) {
+void FiberJobSystem::submit(MoveOnlyTask job, JobCounter* counter) {
     if (!job || shuttingDown_.load(std::memory_order_acquire)) {
         return;
     }
@@ -474,7 +534,7 @@ void FiberJobSystem::submit(std::move_only_function<void()> job, JobCounter* cou
     }
 }
 
-bool FiberJobSystem::trySubmit(std::move_only_function<void()> job, JobCounter* counter) {
+bool FiberJobSystem::trySubmit(MoveOnlyTask job, JobCounter* counter) {
     if (!job || shuttingDown_.load(std::memory_order_acquire)) {
         return false;
     }
@@ -808,3 +868,4 @@ bool FiberJobSystem::shouldExit() const noexcept {
 }
 
 } // namespace lumora
+#endif

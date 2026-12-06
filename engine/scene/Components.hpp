@@ -24,6 +24,11 @@ struct NameComponent {
     std::string name;
 };
 
+/// Unity-style classification tag ("Untagged", "Player", "Enemy", custom tags, ...).
+struct TagComponent {
+    std::string tag{"Untagged"};
+};
+
 /// Local transform relative to the parent. Rotation is stored as Euler angles in degrees
 /// (applied yaw(Y) * pitch(X) * roll(Z)), which keeps editing and serialization lossless.
 struct TransformComponent {

@@ -19,15 +19,21 @@ JobSystem::JobSystem(unsigned workers) {
     }
     workers_.reserve(workers);
     for (unsigned i = 0; i < workers; ++i) {
-        workers_.emplace_back([this](std::stop_token stop) { workerLoop(stop); });
+        workers_.emplace_back([this] { workerLoop(); });
     }
 #endif
 }
 
 JobSystem::~JobSystem() {
-    for (auto& w : workers_) w.request_stop();
+    {
+        std::scoped_lock lock(mutex_);
+        stopRequested_.store(true, std::memory_order_release);
+    }
     wake_.notify_all();
-    workers_.clear();  // joins; queued jobs that never started are dropped with their futures broken
+    for (auto& w : workers_) {
+        if (w.joinable()) w.join();
+    }
+    workers_.clear();  // joined; queued jobs that never started are dropped with their futures broken
 }
 
 JobSystem& JobSystem::global() {
@@ -35,7 +41,7 @@ JobSystem& JobSystem::global() {
     return system;
 }
 
-void JobSystem::enqueue(std::move_only_function<void()> job) {
+void JobSystem::enqueue(MoveOnlyTask job) {
     if (workers_.empty()) {
         if (job) job();
         return;
@@ -53,7 +59,7 @@ std::size_t JobSystem::pending() const {
 }
 
 bool JobSystem::runOne() {
-    std::move_only_function<void()> job;
+    MoveOnlyTask job;
     {
         std::scoped_lock lock(mutex_);
         if (queue_.empty()) return false;
@@ -64,14 +70,14 @@ bool JobSystem::runOne() {
     return true;
 }
 
-void JobSystem::workerLoop(std::stop_token stop) {
+void JobSystem::workerLoop() {
     LUMORA_PROFILE_THREAD("LumoraWorker");
-    while (!stop.stop_requested()) {
-        std::move_only_function<void()> job;
+    while (!stopRequested_.load(std::memory_order_acquire)) {
+        MoveOnlyTask job;
         {
             std::unique_lock lock(mutex_);
-            wake_.wait(lock, stop, [this] { return !queue_.empty(); });
-            if (stop.stop_requested() || queue_.empty()) continue;
+            wake_.wait(lock, [this] { return stopRequested_.load(std::memory_order_acquire) || !queue_.empty(); });
+            if (stopRequested_.load(std::memory_order_acquire) || queue_.empty()) continue;
             job = std::move(queue_.front());
             queue_.pop_front();
         }

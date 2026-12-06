@@ -495,6 +495,56 @@ int lSprite2d(lua_State* L) {
     return 1;
 }
 
+int lGetTag(lua_State* L) {
+    if (api(L).getTag == nullptr) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const char* t = api(L).getTag(ctx(L), checkEntity(L, 1));
+    if (t == nullptr) lua_pushnil(L);
+    else lua_pushstring(L, t);
+    return 1;
+}
+
+int lSetTag(lua_State* L) {
+    if (api(L).setTag == nullptr) return pushBool(L, false);
+    const Entity e = checkEntity(L, 1);
+    const char* t = luaL_checkstring(L, 2);
+    return pushBool(L, api(L).setTag(ctx(L), e, t) != 0);
+}
+
+int lFindWithTag(lua_State* L) {
+    if (api(L).findByTag == nullptr) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const char* tag = luaL_checkstring(L, 1);
+    Entity first = kNoEntity;
+    const int total = api(L).findByTag(ctx(L), tag, &first, 1);
+    pushEntity(L, total > 0 ? first : kNoEntity);
+    return 1;
+}
+
+int lFindAllWithTag(lua_State* L) {
+    if (api(L).findByTag == nullptr) {
+        lua_createtable(L, 0, 0);
+        return 1;
+    }
+    const char* tag = luaL_checkstring(L, 1);
+    std::vector<Entity> out(64);
+    int total = api(L).findByTag(ctx(L), tag, out.data(), static_cast<int>(out.size()));
+    if (total > static_cast<int>(out.size())) {
+        out.resize(static_cast<std::size_t>(total));
+        total = api(L).findByTag(ctx(L), tag, out.data(), total);
+    }
+    lua_createtable(L, total, 0);
+    for (int i = 0; i < total; ++i) {
+        lua_pushnumber(L, static_cast<double>(out[static_cast<std::size_t>(i)]));
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
 const luaL_Reg kEngine[] = {
     {"log", lLog}, {"find", lFind}, {"findAll", lFindAll}, {"name", lName},
     {"getTransform", lGetTransform}, {"setTransform", lSetTransform}, {"keyDown", lKeyDown}, {"time", lTime},
@@ -510,7 +560,9 @@ const luaL_Reg kEngine[] = {
     {"loadNumber", lLoadNumber}, {"saveText", lSaveText}, {"loadText", lLoadText}, {"save", lSave},
     {"vehicle", lVehicle}, {"vehicleSpeed", lVehicleSpeed}, {"ragdoll", lRagdoll}, {"localize", lLocalize},
     {"gameMenu", lGameMenu}, {"timeline", lTimeline}, {"names", lNames}, {"network", lNetwork}, {"rpc", lRpc},
-    {"netEntity", lNetEntity}, {"netValue", lNetValue}, {"sprite2d", lSprite2d}, {nullptr, nullptr},
+    {"netEntity", lNetEntity}, {"netValue", lNetValue}, {"sprite2d", lSprite2d},
+    {"getTag", lGetTag}, {"setTag", lSetTag}, {"findWithTag", lFindWithTag}, {"findAllWithTag", lFindAllWithTag},
+    {nullptr, nullptr},
 };
 
 // ---- Sandbox ----------------------------------------------------------------------------------

@@ -24,6 +24,8 @@ public:
     /// Opens a document (project-relative key) or brings an open one to the front; false if it
     /// cannot be read (logged).
     bool open(const std::filesystem::path& projectRoot, const std::string& key);
+    /// Opens or updates an in-memory UI document (e.g. unsaved UI Editor preview in Play mode).
+    bool openDocument(const std::string& key, UiDocument document);
     /// Closes a document; an empty key closes all.
     void close(const std::string& key);
     /// Reloads any open document whose .lui file changed on disk; returns how many reloaded.

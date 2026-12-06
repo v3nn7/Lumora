@@ -247,3 +247,33 @@ TEST(CrashHandler, WritesFormattedReportWithStackTrace) {
 
     std::filesystem::remove_all(dir, ec);
 }
+
+#include "scene/SceneSerializer.hpp"
+
+TEST(Scene, UnityStyleTagsCreateFindDuplicateAndSerialize) {
+    Scene scene("Tags");
+    const entt::entity p = scene.createEntity("Hero");
+    const entt::entity e1 = scene.createEntity("GoblinA");
+    const entt::entity e2 = scene.createEntity("GoblinB");
+    EXPECT_EQ(scene.tagOf(p), "Untagged");
+
+    scene.setTag(p, "Player");
+    scene.addTag("Boss");
+    scene.setTag(e1, "Enemy");
+    scene.setTag(e2, "Enemy");
+
+    EXPECT_TRUE(scene.hasTag(p, "Player"));
+    EXPECT_EQ(scene.findByTag("Player"), p);
+    EXPECT_EQ(scene.findAllByTag("Enemy").size(), 2u);
+    EXPECT_NE(std::ranges::find(scene.tags(), "Boss"), scene.tags().end());
+
+    const entt::entity copy = scene.duplicateEntity(p);
+    EXPECT_EQ(scene.tagOf(copy), "Player");
+
+    const auto json = SceneSerializer::toJson(scene);
+    auto loaded = SceneSerializer::fromJson(json);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    EXPECT_EQ((*loaded)->findAllByTag("Enemy").size(), 2u);
+    EXPECT_EQ((*loaded)->findAllByTag("Player").size(), 2u);
+    EXPECT_NE(std::ranges::find((*loaded)->tags(), "Boss"), (*loaded)->tags().end());
+}

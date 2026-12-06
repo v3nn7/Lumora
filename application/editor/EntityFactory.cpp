@@ -351,6 +351,11 @@ void populateCreateMenu(QMenu& menu, EditorContext& ctx, bool asChild) {
             scene.registry().get<TransformComponent>(e).position = {0.0f, 2.0f, 6.0f};
         }, asChild);
     });
+    menu.addAction(icon(QStringLiteral("ui")), QObject::tr("UI Screen"), [&ctx, asChild] {
+        ctx.createEntity(QObject::tr("UI Screen"), [](Scene& scene, entt::entity e) {
+            scene.registry().emplace<UiScreenComponent>(e);
+        }, asChild);
+    });
 }
 
 QIcon entityIcon(const Scene& scene, entt::entity e) {
@@ -360,6 +365,7 @@ QIcon entityIcon(const Scene& scene, entt::entity e) {
         return icon(light->type == LightType::Directional ? QStringLiteral("sun") : QStringLiteral("light"));
     }
     if (reg.all_of<Light2DComponent>(e)) return icon(QStringLiteral("light"));
+    if (reg.all_of<UiScreenComponent>(e)) return icon(QStringLiteral("ui"));
     if (reg.all_of<TilemapComponent>(e)) return icon(QStringLiteral("grid"));
     if (reg.all_of<SpriteRendererComponent>(e)) return icon(QStringLiteral("plane"));
     if (reg.all_of<CameraComponent>(e)) return icon(QStringLiteral("camera"));

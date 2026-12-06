@@ -202,6 +202,10 @@ struct EngineApi {
     // command: 0 setFrame (a=frame), 1 getFrame, 2 setFlip (a=flipX, b=flipY),
     //          3 playAnim (a=startFrame, b=frameCount, f=fps, flag=loop), 4 stopAnim
     int (*sprite2d)(void* context, Entity entity, int command, int a, int b, float f, int flag);
+    // ABI 8: Unity-style Entity Tags ("Untagged", "Player", "Enemy", custom scene tags).
+    const char* (*getTag)(void* context, Entity entity);
+    int (*setTag)(void* context, Entity entity, const char* tag);
+    int (*findByTag)(void* context, const char* tag, Entity* out, int capacity);  // returns total matching count
 };
 
 class Behaviour;

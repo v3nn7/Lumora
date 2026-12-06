@@ -44,17 +44,17 @@ void SnapshotPool::give(std::unique_ptr<RenderSnapshot> snapshot) {
     if (free_.size() < 4) free_.push_back(std::move(snapshot));
 }
 
-RenderThread::RenderThread() : thread_([this](std::stop_token stop) { loop(stop); }) {}
+RenderThread::RenderThread() : thread_([this] { loop(); }) {}
 
 RenderThread::~RenderThread() {
     std::deque<Job> dropped;  // destroyed outside the lock (what they hold may take time to free)
     {
         std::scoped_lock lock(mutex_);
         dropped.swap(queue_);
+        stopRequested_ = true;
     }
-    thread_.request_stop();
     changed_.notify_all();
-    thread_.join();
+    if (thread_.joinable()) thread_.join();
 }
 
 bool RenderThread::enabledByEnvironment() {
@@ -96,12 +96,12 @@ bool RenderThread::idle(const void* key) const {
     return running_ != key && std::ranges::find(queue_, key, &Job::key) == queue_.end();
 }
 
-void RenderThread::loop(std::stop_token stop) {
+void RenderThread::loop() {
     log::debug("Renderer", "render thread started");
     std::unique_lock lock(mutex_);
     while (true) {
-        changed_.wait(lock, stop, [&] { return !queue_.empty(); });
-        if (stop.stop_requested()) break;
+        changed_.wait(lock, [&] { return stopRequested_ || !queue_.empty(); });
+        if (stopRequested_) break;
         Job job = std::move(queue_.front());
         queue_.pop_front();
         running_ = job.key;

@@ -2,6 +2,7 @@
 
 #include "renderer/Overlay.hpp"
 #include "renderer/SceneRenderer.hpp"
+#include "core/MoveOnlyTask.hpp"
 #include "renderer/Sprites.hpp"
 #include "renderer/vulkan/Swapchain.hpp"
 #include "scene/DebugDraw.hpp"
@@ -59,7 +60,7 @@ private:
 /// from the UI thread wait for the frame in progress, never the other way round.
 class RenderThread {
 public:
-    using Work = std::move_only_function<void()>;
+    using Work = MoveOnlyTask;
 
     RenderThread();
     ~RenderThread();  // finishes the work in progress; drops the rest
@@ -77,17 +78,18 @@ public:
     [[nodiscard]] static bool enabledByEnvironment();
 
 private:
-    void loop(std::stop_token stop);
+    void loop();
 
     struct Job {
         const void* key;
         Work work;
     };
     mutable std::mutex mutex_;
-    std::condition_variable_any changed_;  // work arrived, or work finished
+    std::condition_variable changed_;  // work arrived, or work finished
     std::deque<Job> queue_;
     const void* running_ = nullptr;
-    std::jthread thread_;
+    bool stopRequested_ = false;
+    std::thread thread_;
 };
 
 } // namespace lumora::render

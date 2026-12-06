@@ -233,3 +233,39 @@ TEST(UiDocument, HotReloadsOpenDocumentsWhenSaved) {
     EXPECT_TRUE(screens.reload(file));
     EXPECT_EQ(screens.widget("Title")->text, "Instant Reload");
 }
+
+TEST(UiDocument, SimulationDisplaysInMemoryAndLiveAddedUiScreensInPlayMode) {
+    test::TempDir dir;
+    const auto file = dir.path() / "Content" / "UI" / "Hud.lui";
+    ASSERT_TRUE(saveUiDocument(menuDocument(), file).has_value());
+
+    // 1. In-memory UI document (e.g. unsaved UI Editor document) renders even with no scene scripts/UiScreen.
+    Scene scene("UiPlay");
+    Simulation sim(scene);
+    sim.setProjectRoot(dir.path());
+    sim.setScripts(nullptr);
+    sim.hud().screenSize = {1280.0f, 720.0f};
+    ASSERT_TRUE(sim.openUiDocument("__editor_ui__", menuDocument()));
+    sim.step();
+    EXPECT_FALSE(sim.hud().empty()) << "in-memory UI document must draw into Simulation::hud() on step 1";
+
+    // 2. Dynamically added UiScreenComponent opens live and toggling showOnStart hides it cleanly.
+    Scene scene2("UiLive");
+    Simulation sim2(scene2);
+    sim2.setProjectRoot(dir.path());
+    sim2.setScripts(nullptr);
+    sim2.hud().screenSize = {1280.0f, 720.0f};
+    sim2.step();
+    EXPECT_TRUE(sim2.hud().empty());
+
+    const entt::entity uiEntity = scene2.createEntity("HudScreen");
+    auto& ui = scene2.registry().emplace<UiScreenComponent>(uiEntity);
+    ui.document = "Content/UI/Hud.lui";
+    ui.showOnStart = true;
+    sim2.step();
+    EXPECT_FALSE(sim2.hud().empty()) << "dynamically added UiScreenComponent must appear in Play mode";
+
+    ui.showOnStart = false;
+    sim2.step();
+    EXPECT_TRUE(sim2.hud().empty()) << "disabling showOnStart must hide the UI screen live";
+}

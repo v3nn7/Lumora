@@ -119,6 +119,8 @@ signals:
     void localCursorMoved(const QString& relativePath, int x, int y);
     /// A document was written (a running game may reopen it).
     void saved(const QString& file);
+    /// User clicked "Add to Scene" to attach this .lui document as a visible UI Screen in Play mode.
+    void addToSceneRequested(const QString& file);
 
 private:
     friend class UiCanvas;

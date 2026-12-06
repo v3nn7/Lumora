@@ -92,6 +92,24 @@ local function vecArgs(v) return v.x, v.y, v.z end
 function Behaviour:name(e) return engine.name(e or self.entity) end
 function Behaviour:find(name) return engine.find(name) end
 function Behaviour:findAll(name) return engine.findAll(name) end
+function Behaviour:tag(e) return engine.getTag(e or self.entity) end
+function Behaviour:getTag(e) return engine.getTag(e or self.entity) end
+function Behaviour:setTag(a, b)
+    if type(a) == "number" and type(b) == "string" then
+        return engine.setTag(a, b)
+    end
+    return engine.setTag(b or self.entity, a)
+end
+function Behaviour:compareTag(a, b)
+    if type(a) == "number" and type(b) == "string" then
+        return engine.getTag(a) == b
+    end
+    return engine.getTag(b or self.entity) == a
+end
+function Behaviour:findWithTag(tag) return engine.findWithTag(tag) end
+function Behaviour:findByTag(tag) return engine.findWithTag(tag) end
+function Behaviour:findAllWithTag(tag) return engine.findAllWithTag(tag) end
+function Behaviour:findAllByTag(tag) return engine.findAllWithTag(tag) end
 function Behaviour:clone(e) return engine.clone(e or self.entity) end
 function Behaviour:spawn(prefab, position) return engine.spawn(prefab, vecArgs(position or vec3())) end
 function Behaviour:destroy(e) engine.destroy(e or self.entity) end

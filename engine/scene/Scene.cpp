@@ -11,7 +11,14 @@ namespace lumora {
 namespace {
 const std::vector<entt::entity> kNoChildren;
 const std::string kNoName;
+const std::string kDefaultTag{"Untagged"};
 } // namespace
+
+const std::vector<std::string>& Scene::defaultTags() {
+    static const std::vector<std::string> kDefaults{
+        "Untagged", "Player", "Enemy", "MainCamera", "Ground", "Wall", "Collectible", "Trigger", "UI"};
+    return kDefaults;
+}
 
 Scene::Scene(std::string name) : name_(std::move(name)) {}
 
@@ -25,6 +32,7 @@ entt::entity Scene::createEntity(std::string_view name, Uuid id, entt::entity pa
     const entt::entity e = registry_.create();
     registry_.emplace<IdComponent>(e, id);
     registry_.emplace<NameComponent>(e, std::string(name));
+    registry_.emplace<TagComponent>(e);
     registry_.emplace<TransformComponent>(e);
     registry_.emplace<WorldTransformComponent>(e);
     registry_.emplace<HierarchyComponent>(e);
@@ -55,6 +63,7 @@ void Scene::clear() {
     registry_.clear();
     uuidMap_.clear();
     roots_.clear();
+    tags_ = defaultTags();
     environment_ = EnvironmentSettings{};
 }
 
@@ -120,6 +129,46 @@ void Scene::rename(entt::entity entity, std::string name) {
     if (registry_.valid(entity)) {
         registry_.get<NameComponent>(entity).name = std::move(name);
     }
+}
+
+const std::string& Scene::tagOf(entt::entity entity) const {
+    if (!registry_.valid(entity)) return kDefaultTag;
+    if (const auto* t = registry_.try_get<TagComponent>(entity); t != nullptr && !t->tag.empty()) return t->tag;
+    return kDefaultTag;
+}
+
+void Scene::setTag(entt::entity entity, std::string tag) {
+    if (!registry_.valid(entity)) return;
+    if (tag.empty()) tag = kDefaultTag;
+    addTag(tag);
+    registry_.emplace_or_replace<TagComponent>(entity, std::move(tag));
+}
+
+bool Scene::hasTag(entt::entity entity, std::string_view tag) const {
+    return registry_.valid(entity) && tagOf(entity) == tag;
+}
+
+entt::entity Scene::findByTag(std::string_view tag) const {
+    entt::entity found = entt::null;
+    forEachDepthFirst([&](entt::entity e, int) {
+        if (found == entt::null && tagOf(e) == tag) found = e;
+    });
+    return found;
+}
+
+std::vector<entt::entity> Scene::findAllByTag(std::string_view tag) const {
+    std::vector<entt::entity> result;
+    forEachDepthFirst([&](entt::entity e, int) {
+        if (tagOf(e) == tag) result.push_back(e);
+    });
+    return result;
+}
+
+bool Scene::addTag(std::string tag) {
+    if (tag.empty()) return false;
+    if (std::ranges::find(tags_, tag) != tags_.end()) return false;
+    tags_.push_back(std::move(tag));
+    return true;
 }
 
 void Scene::updateWorldTransforms() {
@@ -206,11 +255,13 @@ entt::entity Scene::duplicateEntity(entt::entity entity) {
 
 entt::entity Scene::cloneRecursive(entt::entity source, entt::entity newParent) {
     const entt::entity copy = createEntity(nameOf(source), Uuid::generate(), newParent);
+    setTag(copy, tagOf(source));
     registry_.get<TransformComponent>(copy) = registry_.get<TransformComponent>(source);
     // Copy every other storage that holds a component for 'source', except identity/graph data.
     for (auto [id, storage] : registry_.storage()) {
         if (id == entt::type_id<IdComponent>().hash() || id == entt::type_id<HierarchyComponent>().hash() ||
-            id == entt::type_id<NameComponent>().hash() || id == entt::type_id<TransformComponent>().hash() ||
+            id == entt::type_id<NameComponent>().hash() || id == entt::type_id<TagComponent>().hash() ||
+            id == entt::type_id<TransformComponent>().hash() ||
             id == entt::type_id<WorldTransformComponent>().hash()) {
             continue;
         }

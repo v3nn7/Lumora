@@ -66,6 +66,9 @@ json SceneSerializer::entityToJson(const Scene& scene, entt::entity e) {
     json out;
     out["uuid"] = scene.uuidOf(e).toString();
     out["name"] = scene.nameOf(e);
+    if (const std::string& tag = scene.tagOf(e); !tag.empty() && tag != "Untagged") {
+        out["tag"] = tag;
+    }
     const entt::entity parent = scene.parentOf(e);
     if (parent != entt::null) {
         out["parent"] = scene.uuidOf(parent).toString();
@@ -225,6 +228,9 @@ json SceneSerializer::toJson(const Scene& scene) {
     root["format"] = "lumora.scene";
     root["version"] = kFormatVersion;
     root["name"] = scene.name();
+    if (scene.tags() != Scene::defaultTags()) {
+        root["tags"] = scene.tags();
+    }
     root["environment"] = environmentToJson(scene.environment());
     json entities = json::array();
     // Depth-first order guarantees parents precede children and preserves sibling order.
@@ -255,6 +261,12 @@ Result<> populateScene(Scene& target, const json& root) {
     target.setName(root.value("name", std::string("Untitled")));
     Scene* scene = &target;
 
+    if (const auto tagsIt = root.find("tags"); tagsIt != root.end() && tagsIt->is_array()) {
+        for (const json& tj : *tagsIt) {
+            if (tj.is_string()) scene->addTag(tj.get<std::string>());
+        }
+    }
+
     if (const auto it = root.find("environment"); it != root.end()) {
         SceneSerializer::applyEnvironment(scene->environment(), *it);
     }
@@ -284,6 +296,9 @@ Result<> populateScene(Scene& target, const json& root) {
             return makeError("duplicate entity uuid {}", uuid->toString());
         }
         const entt::entity e = scene->createEntity(ej.value("name", std::string("Entity")), *uuid, parent);
+        if (const auto tagIt = ej.find("tag"); tagIt != ej.end() && tagIt->is_string()) {
+            scene->setTag(e, tagIt->get<std::string>());
+        }
         if (const auto compsIt = ej.find("components"); compsIt != ej.end()) {
             SceneSerializer::applyComponents(*scene, e, *compsIt, false);
         }

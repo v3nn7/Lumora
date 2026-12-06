@@ -46,6 +46,14 @@ public:
     bool changeUuid(entt::entity entity, Uuid id);
     [[nodiscard]] const std::string& nameOf(entt::entity entity) const;
     void rename(entt::entity entity, std::string name);
+    [[nodiscard]] const std::string& tagOf(entt::entity entity) const;
+    void setTag(entt::entity entity, std::string tag);
+    [[nodiscard]] bool hasTag(entt::entity entity, std::string_view tag) const;
+    [[nodiscard]] entt::entity findByTag(std::string_view tag) const;
+    [[nodiscard]] std::vector<entt::entity> findAllByTag(std::string_view tag) const;
+    [[nodiscard]] const std::vector<std::string>& tags() const noexcept { return tags_; }
+    bool addTag(std::string tag);
+    [[nodiscard]] static const std::vector<std::string>& defaultTags();
     [[nodiscard]] std::size_t entityCount() const noexcept { return uuidMap_.size(); }
 
     void updateWorldTransforms();
@@ -79,6 +87,7 @@ public:
         out.uuidMap_ = uuidMap_;
         out.roots_ = roots_;
         out.name_ = name_;
+        out.tags_ = tags_;
         out.environment_ = environment_;
     }
 
@@ -121,6 +130,7 @@ private:
     entt::entity cloneRecursive(entt::entity source, entt::entity newParent);
 
     std::string name_;
+    std::vector<std::string> tags_ = defaultTags();
     entt::registry registry_;
     std::unordered_map<Uuid, entt::entity> uuidMap_;
     std::vector<entt::entity> roots_;

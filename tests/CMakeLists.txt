@@ -1,4 +1,4 @@
-include(GoogleTest)
+﻿include(GoogleTest)
 
 add_executable(lumora_tests
     TestMain.cpp
@@ -27,7 +27,7 @@ add_executable(lumora_tests
     LandscapeTests.cpp
     LocalizationTests.cpp
     TimelineTests.cpp
-    LuaScriptTests.cpp
+    PlutoScriptTests.cpp
     VisualScriptTests.cpp
     MeshLodTests.cpp
     ImageFormatTests.cpp
@@ -85,3 +85,4 @@ if(LUMORA_BUILD_APP)
         GTest::gtest lumora_compile_options)
     gtest_discover_tests(lumora_launcher_tests DISCOVERY_TIMEOUT 30)
 endif()
+

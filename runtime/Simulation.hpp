@@ -65,7 +65,7 @@ public:
     [[nodiscard]] WorldStreamer* worldStreamer() noexcept { return worldStreamer_.get(); }
     void setWorldStreamer(std::filesystem::path sectorRoot, StreamingConfig config = {});
 
-    /// Runs Lua (.lua) and visual script (.lgraph) behaviours (ScriptComponent) every step;
+    /// Runs Pluto (.pluto/.lua) and visual script (.lgraph) behaviours (ScriptComponent) every step;
     /// `input` is read by keyDown() and may be null.
     void setScripts(const InputState* input);
     /// Project folder for assets scripts load at run time (prefabs).
@@ -112,7 +112,7 @@ public:
     [[nodiscard]] net::NetSession& network() noexcept { return *net_; }
     /// Behaviour instances currently running (0 before the first step).
     [[nodiscard]] std::size_t scriptInstances() const noexcept;
-    /// Per-frame LuaLum VM timing & GC telemetry for the editor Profiler.
+    /// Per-frame Pluto VM timing & GC telemetry for the editor Profiler.
     struct ScriptTelemetry {
         double updateMs = 0.0;
         double gcMs = 0.0;
@@ -124,10 +124,10 @@ public:
     bool reloadUi(const std::filesystem::path& file);
     /// Opens or updates an in-memory UI document (e.g. active UI Editor document during Play).
     bool openUiDocument(const std::string& key, UiDocument document);
-    /// Immediately hot-reloads a saved Luau (.luau/.lua) script in the running simulation.
+    /// Immediately hot-reloads a saved Pluto (.pluto) script in the running simulation.
     bool reloadScript(const std::filesystem::path& file);
-    /// Executes a Luau snippet inside the active simulation's Luau state (for live console/MCP).
-    bool runLua(const std::string& code, std::string& error);
+    /// Executes a Pluto snippet inside the active simulation's Pluto VM (for live console/MCP).
+    bool runPluto(const std::string& code, std::string& error);
 
 private:
     void ensureScripts();

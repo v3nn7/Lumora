@@ -107,11 +107,11 @@ TEST(GraphEditor, ContentBrowserStarterScriptsRun) {
     test::TempDir dir;
     const QString root = QString::fromStdString(dir.path().string());
     editor::ContentBrowserPanel browser(root);
-    const QString lua = browser.createLuaScript(QStringLiteral("Walker"));
+    const QString lua = browser.createPlutoScript(QStringLiteral("Walker"));
     const QString graphFile = browser.createVisualScript(QStringLiteral("Spinner"));
     ASSERT_FALSE(lua.isEmpty());
     ASSERT_FALSE(graphFile.isEmpty());
-    EXPECT_TRUE(browser.createLuaScript(QStringLiteral("Walker")).isEmpty()) << "never overwrites";
+    EXPECT_TRUE(browser.createPlutoScript(QStringLiteral("Walker")).isEmpty()) << "never overwrites";
 
     Scene scene;
     const entt::entity walker = scene.createEntity("Walker");
@@ -597,3 +597,4 @@ TEST(GraphEditor, RightClickMenuIncludesNodeSearchAndDelRemovesLinksInBothGraphK
         EXPECT_EQ(panel.linkCount(), 0u) << "Del removes selected link in Material Graph";
     }
 }
+

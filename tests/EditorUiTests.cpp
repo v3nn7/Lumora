@@ -575,12 +575,12 @@ TEST(CodeEditor, EditsSavesChecksLuaSyntaxAndHasNoBuildButton) {
         EXPECT_NE(text.find("-- changed"), std::string::npos) << "Ctrl+S wrote the file";
     }
 
-    // A Luau syntax error shows up in diagnostics on save and clicking it jumps to the line.
+    // A Pluto syntax error shows up in diagnostics on save and clicking it jumps to the line.
     edit->setPlainText(QStringLiteral("local G = Behaviour:extend()\nlocal broken = (\nreturn G\n"));
     QCoreApplication::sendEvent(edit, &save);
     EXPECT_GE(panel.diagnosticCount(), 1);
     EXPECT_GE(panel.errorCount(), 1);
-    auto* list = panel.findChild<QListWidget*>(QStringLiteral("luaDiagnostics"));
+    auto* list = panel.findChild<QListWidget*>(QStringLiteral("plutoDiagnostics"));
     ASSERT_NE(list, nullptr);
     ASSERT_NE(list->item(0), nullptr);
     emit list->itemActivated(list->item(0));
@@ -589,9 +589,9 @@ TEST(CodeEditor, EditsSavesChecksLuaSyntaxAndHasNoBuildButton) {
     // Breakpoint toggling & paused debugger inspection UI.
     edit->toggleBreakpoint(2);
     EXPECT_TRUE(edit->breakpoints().contains(2));
-    EXPECT_TRUE(lua_debug::breakpoints(lua_debug::keyOf(file)).contains(2));
-    lua_debug::PauseState pause;
-    pause.file = lua_debug::keyOf(file);
+    EXPECT_TRUE(pluto_debug::breakpoints(pluto_debug::keyOf(file)).contains(2));
+    pluto_debug::PauseState pause;
+    pause.file = pluto_debug::keyOf(file);
     pause.line = 2;
     pause.locals = {{"dt", "number", "0.016"}};
     pause.selfFields = {{"speed", "number", "5"}};
@@ -602,17 +602,17 @@ TEST(CodeEditor, EditsSavesChecksLuaSyntaxAndHasNoBuildButton) {
     panel.clearDebugPaused();
     EXPECT_FALSE(panel.isDebugPaused());
     EXPECT_EQ(edit->pausedLine(), 0);
-    lua_debug::clearBreakpoints();
+    pluto_debug::clearBreakpoints();
 }
 
-TEST(CodeEditor, LuauTypeCheckerSquigglesAutocompleteAndStrictToggle) {
+TEST(CodeEditor, PlutoTypeCheckerSquigglesAutocompleteAndStrictToggle) {
     test::TempDir dir;
     std::filesystem::create_directories(dir.path() / "Scripts");
-    std::ofstream(dir.path() / "Scripts" / "helpers.lualum")
+    std::ofstream(dir.path() / "Scripts" / "helpers.pluto")
         << "local M = {}\nfunction M.double(x)\n    return x * 2\nend\nreturn M\n";
-    const auto file = dir.path() / "Scripts" / "Player.lualum";
+    const auto file = dir.path() / "Scripts" / "Player.pluto";
     std::ofstream(file) << "local helpers = require(\"helpers\")\n"
-                           "local Player = LuaLum.extend()\n"
+                           "local Player = Pluto.extend()\n"
                            "function Player:update(dt)\n"
                            "    local v = vec3(1, 2, 3)\n"
                            "    local d = helpers.double(v:length() + dt)\n"
@@ -624,7 +624,7 @@ TEST(CodeEditor, LuauTypeCheckerSquigglesAutocompleteAndStrictToggle) {
     panel.setProjectRoot(app::toQString(dir.path()));
     editor::CodeEdit* edit = panel.openFile(app::toQString(file));
     ASSERT_NE(edit, nullptr);
-    EXPECT_EQ(panel.errorCount(), 0) << "valid LuaLum script passes syntax checking";
+    EXPECT_EQ(panel.errorCount(), 0) << "valid Pluto script passes syntax checking";
 
     // Syntax error produces inline diagnostic squiggle + errorCount >= 1.
     edit->setPlainText(QStringLiteral("local a = 1\nlocal x = )\nreturn x\n"));
@@ -633,39 +633,39 @@ TEST(CodeEditor, LuauTypeCheckerSquigglesAutocompleteAndStrictToggle) {
     ASSERT_FALSE(edit->diagnostics().empty());
     EXPECT_EQ(edit->diagnostics().front().line, 2);
 
-    // LuaLum autocomplete & hover query via analyzer.
-    const std::string src = "local s = LuaLum.\n";
+    // Pluto autocomplete & hover query via analyzer.
+    const std::string src = "local s = Pluto.\n";
     const auto completions = panel.analyzer().complete(file.string(), src, 1, 18);
     bool sawSignal = false;
     for (const auto& c : completions) {
         if (c.label == "Signal") sawSignal = true;
     }
-    EXPECT_TRUE(sawSignal) << "LuaLum analyzer autocomplete should suggest LuaLum.Signal";
+    EXPECT_TRUE(sawSignal) << "Pluto analyzer autocomplete should suggest Pluto.Signal";
 
-    const std::string hoverSrc = "local s = LuaLum.Signal.new()\n";
+    const std::string hoverSrc = "local s = Pluto.Signal.new()\n";
     const auto ty = panel.analyzer().hoverType(file.string(), hoverSrc, 1, 13);
     ASSERT_TRUE(ty.has_value());
-    EXPECT_NE(ty->find("LuaLum"), std::string::npos);
+    EXPECT_NE(ty->find("Pluto"), std::string::npos);
 }
 
-TEST(CodeEditor, LuauDefinitionsMatchPreludeAndStrictTypecheck) {
-    editor::LuauAnalyzer analyzer;
+TEST(CodeEditor, PlutoDefinitionsMatchPreludeAndStrictTypecheck) {
+    editor::PlutoAnalyzer analyzer;
     ASSERT_TRUE(analyzer.definitionsLoaded());
 
-    const std::string validLuaLum = R"lua(
-local Demo = LuaLum.extend()
+    const std::string validPluto = R"lua(
+local Demo = Pluto.extend()
 function Demo:start()
     local a = vec3(1, 2, 3)
     local b = a + vec3.up()
     self:setPosition(b)
-    self.sig = LuaLum.Signal.new()
+    self.sig = Pluto.Signal.new()
 end
 return Demo
 )lua";
-    const auto validDiags = analyzer.analyze("Valid.lualum", validLuaLum);
+    const auto validDiags = analyzer.analyze("Valid.pluto", validPluto);
     EXPECT_TRUE(validDiags.empty());
 
-    const auto badDiags = analyzer.analyze("Broken.lualum", "local x = (\nreturn x\n");
+    const auto badDiags = analyzer.analyze("Broken.pluto", "local x = (\nreturn x\n");
     ASSERT_FALSE(badDiags.empty());
     EXPECT_TRUE(badDiags.front().isError);
 }
@@ -747,7 +747,7 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     QCoreApplication::sendEvent(edit, &ctrlSpace);
     EXPECT_TRUE(completer->popup()->isVisible());
 
-    // Dynamic Tags, UI widgets, Physics Layers, AudioBus, and LuaLum.* framework completions
+    // Dynamic Tags, UI widgets, Physics Layers, AudioBus, and Pluto.* framework completions
     panel.setDynamicProviders(
         [] { return QStringList{QStringLiteral("Player"), QStringLiteral("BossEnemy")}; },
         [] { return QStringList{QStringLiteral("StartButton"), QStringLiteral("ScoreLabel")}; },
@@ -773,7 +773,7 @@ TEST(CodeEditor, CompletesTheScriptingApiWhileTyping) {
     EXPECT_TRUE(offered().contains(QStringLiteral("Master")));
     EXPECT_TRUE(offered().contains(QStringLiteral("Music")));
 
-    type(QStringLiteral("aster\", 1)\nLuaLum."));
+    type(QStringLiteral("aster\", 1)\nPluto."));
     ASSERT_TRUE(completer->popup()->isVisible());
     EXPECT_TRUE(offered().contains(QStringLiteral("Signal")));
     EXPECT_TRUE(offered().contains(QStringLiteral("Tween")));
@@ -1890,7 +1890,7 @@ TEST(InspectorCollab, RemoteValueAndOtherEntityPatchesDoNotRebuildOrLockWidth) {
     EXPECT_EQ(inspector.rebuildCount(), initialRebuilds + 1);
 }
 
-TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
+TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndPlutoAnalysis) {
     test::TempDir dir("lumora_mcp_test");
     Scene scene("McpScene");
     editor::EditorContext ctx;
@@ -1926,9 +1926,9 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
     };
     QString writtenMat;
     cb.onMaterialWritten = [&](const QString& rel) { writtenMat = rel; };
-    std::string ranLuau;
-    cb.runLuauConsole = [&](const std::string& code, std::string&) {
-        ranLuau = code;
+    std::string ranPluto;
+    cb.runPlutoConsole = [&](const std::string& code, std::string&) {
+        ranPluto = code;
         return true;
     };
 
@@ -2006,7 +2006,7 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
     ASSERT_TRUE(e != entt::null);
     EXPECT_NEAR(scene.registry().get<MeshRendererComponent>(e).roughness, 0.12f, 1e-4f);
 
-    // 4. Project file path-jail security + Luau analyzer tool
+    // 4. Project file path-jail security + Pluto analyzer tool
     const auto escapeResp = postRpc(
         {{"jsonrpc", "2.0"},
          {"id", 5},
@@ -2014,16 +2014,16 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
          {"params", {{"name", "write_project_file"}, {"arguments", {{"path", "../escape.txt"}, {"content", "nope"}}}}}});
     EXPECT_TRUE(escapeResp["result"]["isError"].get<bool>()) << "must block path traversal outside project root";
 
-    const auto luauResp = postRpc(
+    const auto PlutoResp = postRpc(
         {{"jsonrpc", "2.0"},
          {"id", 6},
          {"method", "tools/call"},
          {"params",
-          {{"name", "analyze_luau"},
+          {{"name", "analyze_pluto"},
            {"arguments", {{"strict", true}, {"source", "local x = )\nreturn {}\n"}}}}}});
-    ASSERT_FALSE(luauResp["result"]["isError"].get<bool>());
-    const auto luauData = nlohmann::json::parse(luauResp["result"]["content"][0]["text"].get<std::string>());
-    EXPECT_GE(luauData["count"].get<int>(), 1);
+    ASSERT_FALSE(PlutoResp["result"]["isError"].get<bool>());
+    const auto PlutoData = nlohmann::json::parse(PlutoResp["result"]["content"][0]["text"].get<std::string>());
+    EXPECT_GE(PlutoData["count"].get<int>(), 1);
 
     // 4b. capture_viewport returns base64 PNG image content
     const auto capResp = postRpc(
@@ -2039,7 +2039,7 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
         QByteArray::fromBase64(QByteArray::fromStdString(capResp["result"]["content"][0]["data"].get<std::string>()));
     EXPECT_TRUE(decodedPng.startsWith("\x89PNG"));
 
-    // 4c. focus_camera, create_material, set_material_field, run_luau_console
+    // 4c. focus_camera, create_material, set_material_field, run_pluto_console
     const auto focusResp = postRpc(
         {{"jsonrpc", "2.0"},
          {"id", 8},
@@ -2072,9 +2072,9 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
         {{"jsonrpc", "2.0"},
          {"id", 11},
          {"method", "tools/call"},
-         {"params", {{"name", "run_luau_console"}, {"arguments", {{"code", "print('hello from MCP')"}}}}}});
+         {"params", {{"name", "run_pluto_console"}, {"arguments", {{"code", "print('hello from MCP')"}}}}}});
     ASSERT_FALSE(luaRunResp["result"]["isError"].get<bool>());
-    EXPECT_EQ(ranLuau, "print('hello from MCP')");
+    EXPECT_EQ(ranPluto, "print('hello from MCP')");
 
     // 5. Undo reverts MCP edits cleanly
     ctx.undoStack().undo();  // reverts assign material
@@ -2086,9 +2086,9 @@ TEST(McpServerTest, HttpJsonRpcLifecycleEntityCrudAndLuauAnalysis) {
 
 TEST(CodeEditor, LiveCollabCursorsMouseAndNonDestructiveRemoteEdit) {
     test::TempDir dir("lumora_code_collab");
-    const auto scriptPath = dir.path() / "Scripts" / "Hero.lualum";
+    const auto scriptPath = dir.path() / "Scripts" / "Hero.pluto";
     std::filesystem::create_directories(scriptPath.parent_path());
-    std::ofstream(scriptPath) << "local Hero = LuaLum.extend()\nfunction Hero:update(dt)\nend\nreturn Hero\n";
+    std::ofstream(scriptPath) << "local Hero = Pluto.extend()\nfunction Hero:update(dt)\nend\nreturn Hero\n";
 
     editor::CodeEditorPanel panel;
     panel.setProjectRoot(app::toQString(dir.path()));
@@ -2103,7 +2103,7 @@ TEST(CodeEditor, LiveCollabCursorsMouseAndNonDestructiveRemoteEdit) {
     rc.id = 2;
     rc.name = QStringLiteral("Alice");
     rc.color = QColor(QStringLiteral("#4fb3ff"));
-    rc.file = QStringLiteral("Scripts/Hero.lualum");
+    rc.file = QStringLiteral("Scripts/Hero.pluto");
     rc.line = 2;
     rc.col = 11;
     rc.anchorLine = 2;
@@ -2127,8 +2127,8 @@ TEST(CodeEditor, LiveCollabCursorsMouseAndNonDestructiveRemoteEdit) {
 
     // Remote edit on line 2 updates buffer in place without breaking local cursor on line 4+.
     const QString updated =
-        QStringLiteral("local Hero = LuaLum.extend()\n-- added by Alice\nfunction Hero:update(dt)\nend\nreturn Hero\n");
-    panel.applyRemoteCodeEdit(QStringLiteral("Scripts/Hero.lualum"), updated, true);
+        QStringLiteral("local Hero = Pluto.extend()\n-- added by Alice\nfunction Hero:update(dt)\nend\nreturn Hero\n");
+    panel.applyRemoteCodeEdit(QStringLiteral("Scripts/Hero.pluto"), updated, true);
     processEvents();
     EXPECT_EQ(edit->toPlainText(), updated);
     EXPECT_FALSE(edit->document()->isModified());
@@ -2236,3 +2236,4 @@ TEST_F(EditorUiTest, EditorWindowFitsInside1280x720WithoutClippingDocks) {
     EXPECT_LE(inspectorDock->geometry().right(), editor->width())
         << "Inspector dock must stay completely inside the window bounds";
 }
+

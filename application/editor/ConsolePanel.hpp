@@ -16,7 +16,7 @@ class QLabel;
 
 namespace lumora::editor {
 
-/// Live engine log with level filter, text search, and interactive LuaLum REPL bar (Play mode).
+/// Live engine log with level filter, text search, and interactive Pluto REPL bar (Play mode).
 class LUMORA_EDITOR_API ConsolePanel final : public QWidget {
     Q_OBJECT
 public:
@@ -24,7 +24,7 @@ public:
 
     explicit ConsolePanel(app::LogBridge& bridge, QWidget* parent = nullptr);
 
-    /// Installs the live LuaLum REPL callback (invoked when the user presses Enter in the command bar).
+    /// Installs the live Pluto REPL callback (invoked when the user presses Enter in the command bar).
     void setCommandHandler(CommandHandler handler);
 
 protected:
@@ -51,3 +51,4 @@ private:
 };
 
 } // namespace lumora::editor
+

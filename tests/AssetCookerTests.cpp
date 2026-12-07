@@ -343,3 +343,4 @@ TEST(AssetDatabase, ScanSaveLoadIncrementalStalenessAndCooking) {
 }
 
 } // namespace
+

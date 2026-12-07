@@ -34,7 +34,7 @@ constexpr ScriptApiEntry kApi[] = {
     {S::Behaviour, "destroy", "destroy(e?)", "Remove an entity at the end of the step"},
     {S::Behaviour, "loadScene", "loadScene(path)", "Switch to another .lscene at the end of the step"},
     {S::Behaviour, "param", "param(name, fallback?)", "Number from the Script's Parameters field"},
-    {S::Behaviour, "loadObject", "loadObject(path)", "Load a LuaLumObject (.lobj) data asset (ScriptableObject)"},
+    {S::Behaviour, "loadObject", "loadObject(path)", "Load a PlutoObject (.pobj) data asset (ScriptableObject)"},
     {S::Behaviour, "exists", "exists(e?)", "Whether an entity still exists"},
     // Transform
     {S::Behaviour, "position", "position()", "This entity's position (vec3, metres)"},
@@ -211,8 +211,8 @@ constexpr ScriptApiEntry kApi[] = {
     {S::Behaviour, "setGameText", "setGameText(key, text)", "Hosts: a text of the whole game"},
     {S::Behaviour, "gameText", "gameText(key, fallback?)", "A shared text of the whole game"},
     // Globals
-    {S::Global, "LuaLum", "LuaLum", "LuaLum standard gameplay framework (extend, Signal, EventBus, Tween, Timer, Task, Spring, Store, StateMachine, Pool, BehaviorTree, Quest)"},
-    {S::Global, "Behaviour", "Behaviour", "Base table of LuaLum behaviours (LuaLum.extend() / Behaviour:extend())"},
+    {S::Global, "Pluto", "Pluto", "Pluto standard gameplay framework (extend, Signal, EventBus, Tween, Timer, Task, Spring, Store, StateMachine, Pool, BehaviorTree, Quest)"},
+    {S::Global, "Behaviour", "Behaviour", "Base table of Pluto behaviours (Pluto.extend() / Behaviour:extend())"},
     {S::Global, "vec3", "vec3(x, y, z)", "3D vector with +, -, *, /, :length(), :normalized(), :lerp()"},
     {S::Global, "v3", "v3(x, y, z)", "Short alias for vec3(x, y, z)"},
     {S::Global, "instance", "instance.new(kind, parent?)", "Create an entity at runtime (\"Cube\", \"Sphere\", \"Light\", \"Camera\", \"Sprite\", \"Empty\")"},
@@ -221,7 +221,7 @@ constexpr ScriptApiEntry kApi[] = {
     {S::Global, "sign", "sign(v)", "Sign of v (-1, 0, 1)"},
     {S::Global, "self", "self", "Current behaviour instance (self.entity, self:position(), ...)"},
     {S::Global, "print", "print(...)", "Write values to the Console"},
-    {S::Global, "require", "require(module)", "Load a LuaLum module from Scripts/<module>.lualum (or .lua)"},
+    {S::Global, "require", "require(module)", "Load a Pluto module from Scripts/<module>.pluto (or .lua)"},
     {S::Global, "math", "math", "Lua 5.4 math library + math.clamp, math.lerp, math.sign"},
     {S::Global, "string", "string", "Lua 5.4 string library"},
     {S::Global, "table", "table", "Lua 5.4 table library"},
@@ -296,21 +296,21 @@ constexpr ScriptApiEntry kApi[] = {
     {S::AudioBus, "SFX", "\"SFX\"", "Sound effects bus"},
     {S::AudioBus, "UI", "\"UI\"", "UI sound effects bus"},
     {S::AudioBus, "Voice", "\"Voice\"", "Dialogue / voice bus"},
-    // LuaLum standard gameplay framework members (LuaLum.*)
-    {S::LuaLumMember, "extend", "LuaLum.extend()", "Create a new LuaLum behaviour class"},
-    {S::LuaLumMember, "loadObject", "LuaLum.loadObject(path)", "Load a LuaLumObject (.lobj) data asset (ScriptableObject)"},
-    {S::LuaLumMember, "Signal", "LuaLum.Signal.new()", "Typed event emitter with connect/once/emit"},
-    {S::LuaLumMember, "EventBus", "LuaLum.EventBus", "Global pub/sub event bus (on/off/emit)"},
-    {S::LuaLumMember, "Tween", "LuaLum.Tween.to(target, props, duration, easing?)", "Smooth property tweening"},
-    {S::LuaLumMember, "Timer", "LuaLum.Timer.new()", "Managed delayed/repeating timers"},
-    {S::LuaLumMember, "Task", "LuaLum.Task.spawn(fn)", "Coroutine task scheduler (wait/spawn)"},
-    {S::LuaLumMember, "Spring", "LuaLum.Spring.new(stiffness, damping)", "Damped harmonic spring physics"},
-    {S::LuaLumMember, "Store", "LuaLum.Store.new(initialState)", "Reactive state store with subscriptions"},
-    {S::LuaLumMember, "StateMachine", "LuaLum.StateMachine.new(states, initial)", "Finite state machine (FSM)"},
-    {S::LuaLumMember, "Pool", "LuaLum.Pool.new(createFn, resetFn?)", "Object pool for zero-alloc reuse"},
-    {S::LuaLumMember, "BehaviorTree", "LuaLum.BehaviorTree", "AI behavior tree nodes (Sequence, Selector, Action)"},
-    {S::LuaLumMember, "Quest", "LuaLum.Quest", "Quest / objective tracker"},
-    {S::LuaLumMember, "Easing", "LuaLum.Easing", "Easing curves (linear, quadInOut, cubicOut, elasticOut, ...)"},
+    // Pluto standard gameplay framework members (Pluto.*)
+    {S::PlutoMember, "extend", "Pluto.extend()", "Create a new Pluto behaviour class"},
+    {S::PlutoMember, "loadObject", "Pluto.loadObject(path)", "Load a PlutoObject (.pobj) data asset (ScriptableObject)"},
+    {S::PlutoMember, "Signal", "Pluto.Signal.new()", "Typed event emitter with connect/once/emit"},
+    {S::PlutoMember, "EventBus", "Pluto.EventBus", "Global pub/sub event bus (on/off/emit)"},
+    {S::PlutoMember, "Tween", "Pluto.Tween.to(target, props, duration, easing?)", "Smooth property tweening"},
+    {S::PlutoMember, "Timer", "Pluto.Timer.new()", "Managed delayed/repeating timers"},
+    {S::PlutoMember, "Task", "Pluto.Task.spawn(fn)", "Coroutine task scheduler (wait/spawn)"},
+    {S::PlutoMember, "Spring", "Pluto.Spring.new(stiffness, damping)", "Damped harmonic spring physics"},
+    {S::PlutoMember, "Store", "Pluto.Store.new(initialState)", "Reactive state store with subscriptions"},
+    {S::PlutoMember, "StateMachine", "Pluto.StateMachine.new(states, initial)", "Finite state machine (FSM)"},
+    {S::PlutoMember, "Pool", "Pluto.Pool.new(createFn, resetFn?)", "Object pool for zero-alloc reuse"},
+    {S::PlutoMember, "BehaviorTree", "Pluto.BehaviorTree", "AI behavior tree nodes (Sequence, Selector, Action)"},
+    {S::PlutoMember, "Quest", "Pluto.Quest", "Quest / objective tracker"},
+    {S::PlutoMember, "Easing", "Pluto.Easing", "Easing curves (linear, quadInOut, cubicOut, elasticOut, ...)"},
 };
 
 } // namespace
@@ -318,3 +318,4 @@ constexpr ScriptApiEntry kApi[] = {
 std::span<const ScriptApiEntry> scriptApi() { return kApi; }
 
 } // namespace lumora::editor
+

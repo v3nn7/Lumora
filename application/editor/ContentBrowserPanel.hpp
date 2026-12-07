@@ -70,8 +70,8 @@ public:
     /// Creates an empty UI document in the current folder and opens it; empty if it exists.
     QString createUiDocument(QString name);
     /// Starter Lua behaviour / visual script in the open folder; their path (empty on failure).
-    QString createLuaScript(QString name);
-    QString createLuaObject(QString name, const QString& scriptPath = {});
+    QString createPlutoScript(QString name);
+    QString createPlutoObject(QString name, const QString& scriptPath = {});
     QString createVisualScript(QString name);
     /// Moves project files into a folder (dragging them onto it).
     void moveInto(const QStringList& files, const QString& folder);
@@ -89,8 +89,8 @@ private:
     void newMaterialGraph();
     void newUiDocument();
     void newTimeline();
-    void newLuaScript();
-    void newLuaObject();
+    void newPlutoScript();
+    void newPlutoObject();
     void newVisualScript();
     void newAnimatorController();
     void importFiles();
@@ -117,3 +117,4 @@ private:
 };
 
 } // namespace lumora::editor
+

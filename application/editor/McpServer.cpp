@@ -7,7 +7,7 @@
 #include "core/Uuid.hpp"
 #include "core/Version.hpp"
 #include "editor/EditorContext.hpp"
-#include "editor/LuauAnalyzer.hpp"
+#include "editor/PlutoAnalyzer.hpp"
 #include "scene/ComponentRegistry.hpp"
 #include "scene/Components.hpp"
 #include "scene/Scene.hpp"
@@ -619,12 +619,12 @@ json McpServer::toolDefinitions() const {
              {{"mode", {{"type", "string"}, {"enum", {"play", "pause", "stop"}}}}}, {"mode"}),
         tool("list_project_files", "List files inside the project directory (optionally under a relative subfolder).",
              {{"subdir", {{"type", "string"}}}, {"extension", {{"type", "string"}}}}),
-        tool("read_project_file", "Read a UTF-8 text file relative to the project root (e.g. Scripts/Player.luau).",
+        tool("read_project_file", "Read a UTF-8 text file relative to the project root (e.g. Scripts/Player.pluto).",
              {{"path", {{"type", "string"}}}}, {"path"}),
         tool("write_project_file", "Create or overwrite a UTF-8 text file relative to the project root.",
              {{"path", {{"type", "string"}}}, {"content", {{"type", "string"}}}}, {"path", "content"}),
-        tool("analyze_luau",
-             "Run Lumora's Luau type checker (strict or nonstrict) on inline source or a project script file.",
+        tool("analyze_pluto",
+             "Run Lumora's Pluto type checker (strict or nonstrict) on inline source or a project script file.",
              {{"path", {{"type", "string"}}},
               {"source", {{"type", "string"}}},
               {"strict", {{"type", "boolean"}}}}),
@@ -661,8 +661,8 @@ json McpServer::toolDefinitions() const {
               {"field", {{"type", "string"}}},
               {"value", {{"description", "New value matching the material property type"}}}},
              {"path", "field", "value"}),
-        tool("run_luau_console",
-             "Execute a Luau snippet inside the active Play Mode simulation.",
+        tool("run_pluto_console",
+             "Execute a Pluto snippet inside the active Play Mode simulation.",
              {{"code", {{"type", "string"}}}},
              {"code"}),
     });
@@ -1022,9 +1022,9 @@ json McpServer::callTool(const std::string& name, const json& args) {
         return makeToolResult(json{{"path", args["path"]}, {"bytes", content.size()}});
     }
 
-    if (name == "analyze_luau") {
+    if (name == "analyze_pluto") {
         std::string source;
-        std::string moduleName = "Script.luau";
+        std::string moduleName = "Script.pluto";
         if (args.contains("source") && args["source"].is_string()) {
             source = args["source"].get<std::string>();
         } else if (args.contains("path") && args["path"].is_string()) {
@@ -1042,11 +1042,11 @@ json McpServer::callTool(const std::string& name, const json& args) {
         if (args.value("strict", false) && !source.starts_with("--!")) {
             source = "--!strict\n" + source;
         }
-        LuauAnalyzer analyzer;
+        PlutoAnalyzer analyzer;
         if (cb_.projectRoot) analyzer.setProjectRoot(cb_.projectRoot());
         const auto diags = analyzer.analyze(moduleName, source);
         json out = json::array();
-        for (const LuauDiagnostic& d : diags) {
+        for (const PlutoDiagnostic& d : diags) {
             out.push_back(json{
                 {"line", d.line},
                 {"column", d.column},
@@ -1218,12 +1218,12 @@ json McpServer::callTool(const std::string& name, const json& args) {
         return makeToolResult(json{{"path", relPath}, {"field", field}, {"updated", true}});
     }
 
-    if (name == "run_luau_console") {
+    if (name == "run_pluto_console") {
         const std::string code = args.value("code", std::string{});
         if (code.empty()) return makeToolError("code must not be empty");
-        if (!cb_.runLuauConsole) return makeToolError("Luau console is unavailable");
+        if (!cb_.runPlutoConsole) return makeToolError("Pluto console is unavailable");
         std::string err;
-        if (!cb_.runLuauConsole(code, err)) return makeToolError(err.empty() ? "Luau execution failed" : err);
+        if (!cb_.runPlutoConsole(code, err)) return makeToolError(err.empty() ? "Pluto execution failed" : err);
         return makeToolResult(json{{"ok", true}});
     }
 
@@ -1297,3 +1297,4 @@ json McpServer::readResource(const std::string& uri) {
 }
 
 } // namespace lumora::editor
+

@@ -119,7 +119,7 @@ set(NVRHI_WITH_DX12 ${LUMORA_WITH_D3D12} CACHE BOOL "" FORCE)
 set(NVRHI_WITH_RTXMU OFF CACHE BOOL "" FORCE)
 set(NVRHI_FETCH_VULKAN_HEADERS OFF CACHE BOOL "" FORCE)  # the Vulkan SDK's headers (Vulkan::Headers)
 
-# LuaLum VM (MIT): Lumora's vendored fork of Lua 5.4.8 (added after enable_language(C) below).
+# Pluto VM (MIT): Lumora's vendored Lua 5.4 fork.
 
 # libwebp 1.6.0 (BSD): WebP decoding (EXT_texture_webp, .webp textures). Only the decoder
 # library is built (EXCLUDE_FROM_ALL; the tools and encoder are not).
@@ -136,12 +136,8 @@ foreach(opt WEBP_BUILD_ANIM_UTILS WEBP_BUILD_CWEBP WEBP_BUILD_DWEBP WEBP_BUILD_G
 endforeach()
 
 enable_language(C)
-add_subdirectory("${CMAKE_SOURCE_DIR}/third_party/lualum" "${CMAKE_BINARY_DIR}/lualum")
+add_subdirectory("${CMAKE_SOURCE_DIR}/third_party/pluto" "${CMAKE_BINARY_DIR}/pluto")
 FetchContent_MakeAvailable(glm EnTT nlohmann_json cgltf stb JoltPhysics miniaudio nvrhi recastnavigation libwebp)
-add_library(lumora_lua INTERFACE)
-target_link_libraries(lumora_lua INTERFACE lualum)
-add_library(lumora_luau_analysis INTERFACE)
-target_link_libraries(lumora_luau_analysis INTERFACE lualum)
 # NVRHI is static; the renderer module may be a shared library.
 set_target_properties(nvrhi nvrhi_vk Recast Detour DetourCrowd PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # On Windows NVRHI publishes VK_USE_PLATFORM_WIN32_KHR, which makes <vulkan/vulkan.h> include

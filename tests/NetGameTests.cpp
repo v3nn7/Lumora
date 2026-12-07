@@ -341,3 +341,4 @@ TEST(NetGame, WrongPasswordAndOfflineCalls) {
     EXPECT_TRUE(g.host.net().peers().empty());
     EXPECT_FALSE(g.client.net().join("not an address", "").has_value());
 }
+

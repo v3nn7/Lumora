@@ -22,7 +22,7 @@ TEST(AssetSearchTest, IndexesProjectAndIgnoresSavedAndHidden) {
     touchFile(tmp.path() / "Content/Models/HeroCharacter.glb");
     touchFile(tmp.path() / "Content/Materials/HeroSkin.lmat");
     touchFile(tmp.path() / "Content/Prefabs/EnemyTurret.lprefab");
-    touchFile(tmp.path() / "Scripts/PlayerController.lualum");
+    touchFile(tmp.path() / "Scripts/PlayerController.pluto");
     touchFile(tmp.path() / "Saved/TextureCache/cache.ltex");
     touchFile(tmp.path() / ".git/config");
 
@@ -38,7 +38,7 @@ TEST(AssetSearchTest, IndexesProjectAndIgnoresSavedAndHidden) {
 TEST(AssetSearchTest, FuzzyRankingAndCategoryFiltering) {
     lumora::test::TempDir tmp("lumora_asset_search_fuzzy");
     touchFile(tmp.path() / "Content/Models/PlayerShip.glb");
-    touchFile(tmp.path() / "Scripts/PlayerController.lualum");
+    touchFile(tmp.path() / "Scripts/PlayerController.pluto");
     touchFile(tmp.path() / "Content/Textures/player_albedo.png");
     touchFile(tmp.path() / "Content/Prefabs/PlayerSpawn.lprefab");
 
@@ -47,7 +47,7 @@ TEST(AssetSearchTest, FuzzyRankingAndCategoryFiltering) {
 
     const auto fuzzy = index.search("plctrl");
     ASSERT_FALSE(fuzzy.empty());
-    EXPECT_EQ(fuzzy.front().entry.filename, "PlayerController.lualum");
+    EXPECT_EQ(fuzzy.front().entry.filename, "PlayerController.pluto");
 
     const auto scriptsOnly = index.search("player", AssetKind::Script);
     ASSERT_EQ(scriptsOnly.size(), 1u);
@@ -59,3 +59,4 @@ TEST(AssetSearchTest, FuzzyRankingAndCategoryFiltering) {
 }
 
 } // namespace
+

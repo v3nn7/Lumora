@@ -269,3 +269,4 @@ TEST(UiDocument, SimulationDisplaysInMemoryAndLiveAddedUiScreensInPlayMode) {
     sim2.step();
     EXPECT_TRUE(sim2.hud().empty()) << "disabling showOnStart must hide the UI screen live";
 }
+

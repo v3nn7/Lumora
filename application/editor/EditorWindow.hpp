@@ -194,7 +194,7 @@ private:
     void updateMcpUi();
     void showControls();
     void onRenderFailed(const QString& message);
-    void newLuaScript();
+    void newPlutoScript();
     void newVisualScript();
     void exportGameDialog();
     void saveSelectionAsPrefab(const QString& folder = {});
@@ -303,7 +303,7 @@ private:
     void watchContent();
     QDockWidget* codeDock_ = nullptr;
     QAction* savePrefab_ = nullptr;
-    QAction* newLuaScript_ = nullptr;
+    QAction* newPlutoScript_ = nullptr;
     QAction* newVisualScript_ = nullptr;
     QAction* openScripts_ = nullptr;
     QAction* hostSession_ = nullptr;
@@ -322,3 +322,4 @@ private:
 };
 
 } // namespace lumora::editor
+

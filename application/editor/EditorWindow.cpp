@@ -16,7 +16,7 @@
 #include "editor/LandscapeEditorPanel.hpp"
 #include "editor/TilemapPalettePanel.hpp"
 #include "editor/UiEditorPanel.hpp"
-#include "runtime/LuaScript.hpp"
+#include "runtime/PlutoScript.hpp"
 #include "runtime/VisualScript.hpp"
 #include "editor/CodeEditorPanel.hpp"
 #include "editor/ContentBrowserPanel.hpp"
@@ -116,7 +116,7 @@ namespace {
 
 bool isScriptFile(const QString& file) {
     const QString suffix = QFileInfo(file).suffix().toLower();
-    return suffix == QLatin1String("lualum") || suffix == QLatin1String("luau") || suffix == QLatin1String("lua") || suffix == QLatin1String("lgraph");
+    return suffix == QLatin1String("Pluto") || suffix == QLatin1String("pluto") || suffix == QLatin1String("lua") || suffix == QLatin1String("lgraph");
 }
 
 bool isSpriteImageFile(const QString& file) {
@@ -704,10 +704,10 @@ void EditorWindow::buildActions() {
     vsync_->setCheckable(true);
     vsync_->setChecked(app_.options().vsync.value_or(true));
     resetLayout_ = make(tr("Reset Layout"), QString());
-    newLuaScript_ = make(tr("New LuaLum Script…"), QStringLiteral("code"));
+    newPlutoScript_ = make(tr("New Pluto Script…"), QStringLiteral("code"));
     newVisualScript_ = make(tr("New Visual Script…"), QStringLiteral("hierarchy"));
     openScripts_ = make(tr("Open Scripts Folder"), QStringLiteral("folder"));
-    connect(newLuaScript_, &QAction::triggered, this, &EditorWindow::newLuaScript);
+    connect(newPlutoScript_, &QAction::triggered, this, &EditorWindow::newPlutoScript);
     connect(newVisualScript_, &QAction::triggered, this, &EditorWindow::newVisualScript);
     connect(openScripts_, &QAction::triggered, this, [this] {
         const QString scriptsDir = app::toQString(project_.rootDir() / "Scripts");
@@ -927,7 +927,7 @@ void EditorWindow::buildDocks() {
                          const QString scriptsDir = app::toQString(project_.rootDir() / "Scripts");
                          const QString startDir = QFileInfo::exists(scriptsDir) ? scriptsDir : app::toQString(project_.rootDir());
                          const QString file = QFileDialog::getOpenFileName(
-                             parent, tr("Choose Script"), startDir, tr("Scripts (*.lualum *.luau *.lua *.lgraph)"));
+                             parent, tr("Choose Script"), startDir, tr("Scripts (*.pluto *.lua *.lgraph)"));
                          if (file.isEmpty()) return std::nullopt;
                          std::string relative = project_.relativePath(std::filesystem::absolute(app::toPath(file)));
                          std::ranges::replace(relative, '\\', '/');
@@ -967,11 +967,11 @@ void EditorWindow::buildDocks() {
     auto* consolePanel = new ConsolePanel(app_.logBridge());
     consolePanel->setCommandHandler([this](const QString& code, QString& error) -> bool {
         if (!simulation_) {
-            error = tr("Start Play mode (F5) to execute live LuaLum commands.");
+            error = tr("Start Play mode (F5) to execute live Pluto commands.");
             return false;
         }
         std::string err;
-        if (!simulation_->runLua(code.toStdString(), err)) {
+        if (!simulation_->runPluto(code.toStdString(), err)) {
             error = QString::fromStdString(err);
             return false;
         }
@@ -1360,7 +1360,7 @@ void EditorWindow::buildMenus() {
     view->addSeparator();
     QMenu* layouts = view->addMenu(tr("Workspace Layout"));
     layouts->addAction(tr("Default"), this, [this] { applyLayoutPreset(LayoutPreset::Default); });
-    layouts->addAction(tr("LuaLum Scripting"), this, [this] { applyLayoutPreset(LayoutPreset::Scripting); });
+    layouts->addAction(tr("Pluto Scripting"), this, [this] { applyLayoutPreset(LayoutPreset::Scripting); });
     layouts->addAction(tr("Level Design"), this, [this] { applyLayoutPreset(LayoutPreset::LevelDesign); });
     layouts->addAction(tr("Mobile / Touch"), this, [this] { applyLayoutPreset(LayoutPreset::Mobile); });
     layouts->addSeparator();
@@ -1396,7 +1396,7 @@ void EditorWindow::buildMenus() {
     envPresets->addAction(tr("Foggy Horror"), this, [this] { applyEnvironmentPreset(EnvironmentPreset::FoggyHorror); });
 
     QMenu* scriptsMenu = menuBar()->addMenu(tr("&Scripts"));
-    scriptsMenu->addActions({newLuaScript_, newVisualScript_});
+    scriptsMenu->addActions({newPlutoScript_, newVisualScript_});
     scriptsMenu->addSeparator();
     scriptsMenu->addAction(openScripts_);
 
@@ -1828,9 +1828,9 @@ void EditorWindow::importModels(const QStringList& files, const QString& targetD
             addModelToScene(app::toQString(*imported));
             continue;
         }
-        // LuaLum and visual scripts belong in Scripts/ by default.
+        // Pluto and visual scripts belong in Scripts/ by default.
         const std::string ext = source.extension().string();
-        const bool script = ext == ".lualum" || ext == ".luau" || ext == ".lua" || ext == ".lgraph";
+        const bool script = ext == ".pluto" || ext == ".lua" || ext == ".lgraph";
         const bool inScripts = targetInProject && project_.relativePath(target).starts_with("Scripts");
         auto copied = importFile(source, script && !inScripts ? project_.rootDir() / "Scripts" : destination("Textures"));
         if (!copied) {
@@ -2147,8 +2147,8 @@ int EditorWindow::reloadChangedIn(const QString& dir) {
         const std::filesystem::path file = app::toPath(path);
         const QString suffix = f.suffix().toLower();
         // Skip locking the render thread for non-GPU text/scene/script files.
-        const bool gpuAsset = suffix != QLatin1String("lscene") && suffix != QLatin1String("lualum") &&
-                              suffix != QLatin1String("luau") &&
+        const bool gpuAsset = suffix != QLatin1String("lscene") && suffix != QLatin1String("Pluto") &&
+                              suffix != QLatin1String("pluto") &&
                               suffix != QLatin1String("lua") && suffix != QLatin1String("json") &&
                               suffix != QLatin1String("lumora") && suffix != QLatin1String("lgraph") &&
                               suffix != QLatin1String("lui") && suffix != QLatin1String("ltimeline") &&
@@ -2269,7 +2269,7 @@ bool EditorWindow::attachScript(Uuid id, const QString& scriptPath) {
     const entt::entity target = scene != nullptr ? scene->findByUuid(id) : entt::entity{entt::null};
     if (target == entt::null) return false;
     if (!isScriptFile(scriptPath)) {
-        statusBar()->showMessage(tr("%1 is not a LuaLum (.lualum/.lua) or Visual Script (.lgraph) file").arg(QFileInfo(scriptPath).fileName()), 6000);
+        statusBar()->showMessage(tr("%1 is not a Pluto (.pluto/.lua) or Visual Script (.lgraph) file").arg(QFileInfo(scriptPath).fileName()), 6000);
         return false;
     }
     const std::filesystem::path absolute = std::filesystem::absolute(app::toPath(scriptPath));
@@ -2612,10 +2612,10 @@ void EditorWindow::play() {
     }
     visual::trace::setEnabled(hasVisualScripts);
     debugStopRequested_ = false;
-    lua_debug::reset();
+    pluto_debug::reset();
     visual::debug::reset();
-    lua_debug::setHandler([this](const lua_debug::PauseState& state) -> lua_debug::Action {
-        if (debugStopRequested_) return lua_debug::Action::Stop;
+    pluto_debug::setHandler([this](const pluto_debug::PauseState& state) -> pluto_debug::Action {
+        if (debugStopRequested_) return pluto_debug::Action::Stop;
         debugPaused_ = true;
         code_->setDebugPaused(state);
         revealDock(codeDock_);
@@ -2623,8 +2623,8 @@ void EditorWindow::play() {
         statusBar()->showMessage(tr("Debugger paused at %1:%2").arg(QFileInfo(QString::fromStdString(state.file)).fileName()).arg(state.line));
         QEventLoop loop;
         debugLoop_ = &loop;
-        auto chosen = lua_debug::Action::Continue;
-        auto conn = connect(code_, &CodeEditorPanel::debugActionRequested, &loop, [&](lua_debug::Action a) {
+        auto chosen = pluto_debug::Action::Continue;
+        auto conn = connect(code_, &CodeEditorPanel::debugActionRequested, &loop, [&](pluto_debug::Action a) {
             chosen = a;
             loop.exit(1);
         });
@@ -2634,8 +2634,8 @@ void EditorWindow::play() {
         debugPaused_ = false;
         code_->clearDebugPaused();
         updatePlayState();
-        if (debugStopRequested_) return lua_debug::Action::Stop;
-        return rc == 1 ? chosen : lua_debug::Action::Continue;
+        if (debugStopRequested_) return pluto_debug::Action::Stop;
+        return rc == 1 ? chosen : pluto_debug::Action::Continue;
     });
     visual::debug::setHandler([this](const visual::debug::PauseState& state) -> visual::debug::Action {
         if (debugStopRequested_) return visual::debug::Action::Stop;
@@ -2730,7 +2730,7 @@ void EditorWindow::stop() {
         debugLoop_->exit(0);
         return;
     }
-    lua_debug::setHandler({});
+    pluto_debug::setHandler({});
     visual::debug::setHandler({});
     code_->clearDebugPaused();
     graph_->clearDebugPaused();
@@ -3266,12 +3266,12 @@ void EditorWindow::initMcpServer() {
         }
         broadcastProjectFile(relPath);
     };
-    cb.runLuauConsole = [this](const std::string& code, std::string& error) -> bool {
+    cb.runPlutoConsole = [this](const std::string& code, std::string& error) -> bool {
         if (!simulation_) {
             error = "not in play mode — call set_play_mode(mode='play') first";
             return false;
         }
-        return simulation_->runLua(code, error);
+        return simulation_->runPluto(code, error);
     };
     cb.logBridge = &app_.logBridge();
     mcpServer_ = std::make_unique<McpServer>(ctx_, std::move(cb), this);
@@ -3338,9 +3338,9 @@ void EditorWindow::updateMcpUi() {
 
 // ---- Gameplay scripts ------------------------------------------------------------------------
 
-void EditorWindow::newLuaScript() {
+void EditorWindow::newPlutoScript() {
     bool accepted = false;
-    const QString name = QInputDialog::getText(this, tr("New LuaLum Script"), tr("Script name:"),
+    const QString name = QInputDialog::getText(this, tr("New Pluto Script"), tr("Script name:"),
                                                QLineEdit::Normal, QStringLiteral("Player"), &accepted)
                              .trimmed();
     if (!accepted || name.isEmpty()) return;
@@ -3348,10 +3348,10 @@ void EditorWindow::newLuaScript() {
     QDir().mkpath(scriptsDir);
     const QString previous = content_->currentFolder();
     content_->navigate(scriptsDir);
-    const QString file = content_->createLuaScript(name);
+    const QString file = content_->createPlutoScript(name);
     if (file.isEmpty()) {
         content_->navigate(previous);
-        QMessageBox::warning(this, tr("New LuaLum Script"), tr("Could not create %1 (does it exist already?).").arg(name));
+        QMessageBox::warning(this, tr("New Pluto Script"), tr("Could not create %1 (does it exist already?).").arg(name));
         return;
     }
     log::info("Script", "created {}", file.toStdString());
@@ -3785,3 +3785,4 @@ void EditorWindow::applyEnvironmentPreset(EnvironmentPreset preset) {
 }
 
 } // namespace lumora::editor
+

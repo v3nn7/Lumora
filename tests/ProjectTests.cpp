@@ -111,7 +111,7 @@ TEST(Project, Create2DTemplatesPersistDimensionAndScenes) {
     ASSERT_TRUE(plat.has_value()) << plat.error().message;
     EXPECT_EQ(plat->dimension(), ProjectDimension::Mode2D);
     EXPECT_TRUE(plat->is2D());
-    EXPECT_TRUE(std::filesystem::exists(platRoot / "Scripts" / "Player2D.lualum"));
+    EXPECT_TRUE(std::filesystem::exists(platRoot / "Scripts" / "Player2D.pluto"));
 
     auto reloaded = Project::load(platRoot);
     ASSERT_TRUE(reloaded.has_value()) << reloaded.error().message;
@@ -130,5 +130,6 @@ TEST(Project, Create2DTemplatesPersistDimensionAndScenes) {
     auto td = Project::create(tdRoot, "TopDown2D", ProjectTemplate::TopDown2D);
     ASSERT_TRUE(td.has_value()) << td.error().message;
     EXPECT_TRUE(td->is2D());
-    EXPECT_TRUE(std::filesystem::exists(tdRoot / "Scripts" / "TopDown2D.lualum"));
+    EXPECT_TRUE(std::filesystem::exists(tdRoot / "Scripts" / "TopDown2D.pluto"));
 }
+

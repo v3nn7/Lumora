@@ -4,7 +4,7 @@
 #include "input/InputState.hpp"
 #include "runtime/AnimationSystem.hpp"
 #include "runtime/AudioWorld.hpp"
-#include "runtime/LuaScript.hpp"
+#include "runtime/PlutoScript.hpp"
 #include "runtime/VisualScript.hpp"
 #include "runtime/Localization.hpp"
 #include "runtime/TimelineSystem.hpp"
@@ -1094,7 +1094,7 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
 ScriptRunner::~ScriptRunner() { destroyInstances(); }
 
 ScriptRunner::Kind ScriptRunner::kindOf(std::string_view behaviour) noexcept {
-    if (behaviour.ends_with(".luau") || behaviour.ends_with(".lualum") || behaviour.ends_with(".lua")) return Kind::Lua;
+    if (behaviour.ends_with(".pluto") || behaviour.ends_with(".lua")) return Kind::Pluto;
     if (behaviour.ends_with(".lgraph")) return Kind::Graph;
     return Kind::Unsupported;
 }
@@ -1106,11 +1106,11 @@ ScriptRunner::Instance::~Instance() = default;
 
 std::string ScriptRunner::errorOf(const Instance& instance) const {
     switch (instance.kind) {
-        case Kind::Lua: return instance.lua ? instance.lua->error() : std::string("?");
+        case Kind::Pluto: return instance.pluto ? instance.pluto->error() : std::string("?");
         case Kind::Graph: return instance.graph ? instance.graph->error() : std::string("?");
         case Kind::Unsupported: break;
     }
-    return "unsupported script type (use .luau, .lua, or .lgraph)";
+    return "unsupported script type (use .pluto, .lua, or .lgraph)";
 }
 
 void ScriptRunner::reportFailure(const Instance& instance, const char* phase) {
@@ -1121,7 +1121,7 @@ void ScriptRunner::reportFailure(const Instance& instance, const char* phase) {
 
 bool ScriptRunner::callStart(Instance& instance) {
     switch (instance.kind) {
-        case Kind::Lua: return instance.lua->start();
+        case Kind::Pluto: return instance.pluto->start();
         case Kind::Graph: return instance.graph->start();
         case Kind::Unsupported: return false;
     }
@@ -1130,7 +1130,7 @@ bool ScriptRunner::callStart(Instance& instance) {
 
 bool ScriptRunner::callUpdate(Instance& instance, float dt) {
     switch (instance.kind) {
-        case Kind::Lua: return instance.lua->update(dt);
+        case Kind::Pluto: return instance.pluto->update(dt);
         case Kind::Graph: return instance.graph->update(dt);
         case Kind::Unsupported: return false;
     }
@@ -1139,7 +1139,7 @@ bool ScriptRunner::callUpdate(Instance& instance, float dt) {
 
 bool ScriptRunner::callCollision(Instance& instance, std::uint64_t other) {
     switch (instance.kind) {
-        case Kind::Lua: return instance.lua->collision(other);
+        case Kind::Pluto: return instance.pluto->collision(other);
         case Kind::Graph: return instance.graph->collision(other);
         case Kind::Unsupported: return false;
     }
@@ -1148,7 +1148,7 @@ bool ScriptRunner::callCollision(Instance& instance, std::uint64_t other) {
 
 bool ScriptRunner::callNetwork(Instance& instance, const net::NetScriptEvent& event) {
     switch (instance.kind) {
-        case Kind::Lua: return instance.lua->network(event);
+        case Kind::Pluto: return instance.pluto->network(event);
         case Kind::Graph: return instance.graph->network(event);
         case Kind::Unsupported: return false;
     }
@@ -1156,7 +1156,7 @@ bool ScriptRunner::callNetwork(Instance& instance, const net::NetScriptEvent& ev
 }
 
 void ScriptRunner::release(Instance& instance) {
-    instance.lua.reset();
+    instance.pluto.reset();
     instance.graph.reset();
 }
 
@@ -1188,14 +1188,14 @@ bool ScriptRunner::createInstance(entt::entity e, const ScriptComponent& script)
     Instance instance(id, script.behaviour, kindOf(script.behaviour));
     std::string error;
     switch (instance.kind) {
-        case Kind::Lua:
-            if (!lua_) lua_ = std::make_unique<LuaHost>(&api_, context_.projectRoot);
-            instance.lua = lua_->create(script.behaviour, id, error);
-            if (!instance.lua) {
+        case Kind::Pluto:
+            if (!pluto_) pluto_ = std::make_unique<PlutoHost>(&api_, context_.projectRoot);
+            instance.pluto = pluto_->create(script.behaviour, id, error);
+            if (!instance.pluto) {
                 log::error("Script", "{} (entity '{}'): {}", script.behaviour, entityName(), error);
                 return false;
             }
-            lua_->applyExports(*instance.lua, script.parameters, script.exportedJson,
+            pluto_->applyExports(*instance.pluto, script.parameters, script.exportedJson,
                                [this](std::string_view ref) -> script::Entity {
                                    if (context_.scene == nullptr || ref.empty()) return script::kNoEntity;
                                    if (auto uuid = Uuid::parse(ref)) {
@@ -1222,7 +1222,7 @@ bool ScriptRunner::createInstance(entt::entity e, const ScriptComponent& script)
             break;
         }
         case Kind::Unsupported:
-            log::warn("Script", "'{}' (entity '{}') is not a Luau (.luau/.lua) or Visual Script (.lgraph) file",
+            log::warn("Script", "'{}' (entity '{}') is not a Pluto (.pluto/.lua) or Visual Script (.lgraph) file",
                       script.behaviour, entityName());
             return false;
     }
@@ -1337,10 +1337,10 @@ void ScriptRunner::restartBehaviour(const std::string& behaviour) {
     std::unordered_set<std::uint64_t> preserved;
     for (auto it = instances_.begin(); it != instances_.end();) {
         if (it->behaviour == behaviour) {
-            if (it->kind == Kind::Lua && it->lua && lua_) {
+            if (it->kind == Kind::Pluto && it->pluto && pluto_) {
                 std::string err;
-                if (lua_->rebindInstance(*it->lua, err)) {
-                    if (!it->lua->onReload()) reportFailure(*it, "onReload");
+                if (pluto_->rebindInstance(*it->pluto, err)) {
+                    if (!it->pluto->onReload()) reportFailure(*it, "onReload");
                     preserved.insert(it->entity);
                     ++rebound;
                     ++it;
@@ -1375,7 +1375,7 @@ void ScriptRunner::checkScriptFiles(double now) {
     nextFileCheck_ = now + 0.5;
     context_.screens.reloadModified();
     std::vector<std::string> changed;
-    if (lua_) changed = lua_->changedFiles();
+    if (pluto_) changed = pluto_->changedFiles();
     for (auto it = graphs_.begin(); it != graphs_.end();) {
         std::error_code ec;
         const auto modified = std::filesystem::last_write_time(context_.projectRoot / it->first, ec);
@@ -1400,8 +1400,8 @@ bool ScriptRunner::reloadScript(const std::filesystem::path& file) {
         if (!ec && !r.empty()) rel = r;
     }
     const std::string key = rel.generic_string();
-    if (kindOf(key) != Kind::Lua) return false;
-    if (!lua_) lua_ = std::make_unique<LuaHost>(&api_, context_.projectRoot);
+    if (kindOf(key) != Kind::Pluto) return false;
+    if (!pluto_) pluto_ = std::make_unique<PlutoHost>(&api_, context_.projectRoot);
 
     // Check whether any entity in the scene directly references this script.
     bool directlyUsed = false;
@@ -1413,14 +1413,14 @@ bool ScriptRunner::reloadScript(const std::filesystem::path& file) {
     }
 
     if (directlyUsed) {
-        lua_->invalidateFile(key);
+        pluto_->invalidateFile(key);
         restartBehaviour(key);
         startNewInstances();
         return true;
     }
 
-    // Shared require() module changed: invalidate all cached Luau classes and reload active Lua behaviours.
-    const auto allFiles = lua_->invalidateAll();
+    // Shared require() module changed: invalidate all cached Pluto scripts and reload active behaviours.
+    const auto allFiles = pluto_->invalidateAll();
     if (allFiles.empty()) return false;
     for (const std::string& f : allFiles) restartBehaviour(f);
     startNewInstances();
@@ -1487,19 +1487,19 @@ void ScriptRunner::update(float dt, double simulatedSeconds) {
     finishStep();
     const auto tGcStart = std::chrono::steady_clock::now();
     // Hybrid C++-managed GC: bounded generational sweep at frame end keeps frame times smooth.
-    if (lua_) lua_->stepGarbageCollector(32);
+    if (pluto_) pluto_->stepGarbageCollector(32);
     const auto tEnd = std::chrono::steady_clock::now();
     stats_.updateMs = std::chrono::duration<double, std::milli>(tGcStart - tUpdateStart).count();
     stats_.gcMs = std::chrono::duration<double, std::milli>(tEnd - tGcStart).count();
-    stats_.gcMemoryKiB = lua_ ? lua_->gcMemoryKiB() : 0.0;
+    stats_.gcMemoryKiB = pluto_ ? pluto_->gcMemoryKiB() : 0.0;
     stats_.instanceCount = instances_.size();
 }
 
 void ScriptRunner::setProjectRoot(std::filesystem::path root) {
     if (root != context_.projectRoot) {
-        // Lua classes and graphs are cached per project.
+        // Pluto classes and graphs are cached per project.
         destroyInstances();
-        lua_.reset();
+        pluto_.reset();
         graphs_.clear();
     }
     context_.projectRoot = std::move(root);
@@ -1514,7 +1514,7 @@ void ScriptRunner::setProjectRoot(std::filesystem::path root) {
 
 void ScriptRunner::restart() {
     destroyInstances();
-    if (lua_) lua_->collectGarbage();
+    if (pluto_) pluto_->collectGarbage();
     context_.pendingDestroy.clear();
     context_.pendingScene.clear();
     context_.screens.close({});
@@ -1522,9 +1522,9 @@ void ScriptRunner::restart() {
     created_ = false;
 }
 
-bool ScriptRunner::runLua(const std::string& code, std::string& error) {
-    if (!lua_) lua_ = std::make_unique<LuaHost>(&api_, context_.projectRoot);
-    return lua_->run(code, error);
+bool ScriptRunner::runPluto(const std::string& code, std::string& error) {
+    if (!pluto_) pluto_ = std::make_unique<PlutoHost>(&api_, context_.projectRoot);
+    return pluto_->run(code, error);
 }
 
 } // namespace lumora

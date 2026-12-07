@@ -6,7 +6,7 @@
 #include "core/PakArchive.hpp"
 #include "input/InputState.hpp"
 #include "project/Project.hpp"
-#include "runtime/LuaScript.hpp"
+#include "runtime/PlutoScript.hpp"
 #include "runtime/Scripting.hpp"
 #include "runtime/Simulation.hpp"
 #include "scene/Scene.hpp"
@@ -22,13 +22,13 @@
 
 using namespace lumora;
 
-TEST(LuaScripting, PlatformerTemplateRunsWithLuaScriptsOnly) {
+TEST(PlutoScripting, PlatformerTemplateRunsWithPlutoScriptsOnly) {
     test::TempDir dir;
     const auto root = dir.path() / "Jump";
     auto project = Project::create(root, "Jump", ProjectTemplate::Platformer);
     ASSERT_TRUE(project.has_value()) << project.error().message;
-    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "Player.lualum"));
-    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "FollowCamera.lualum"));
+    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "Player.pluto"));
+    EXPECT_TRUE(std::filesystem::exists(root / "Scripts" / "FollowCamera.pluto"));
     EXPECT_FALSE(std::filesystem::exists(root / "Scripts" / "Game.cpp"));
 
     auto scene = SceneSerializer::load(project->defaultScenePath());
@@ -39,7 +39,7 @@ TEST(LuaScripting, PlatformerTemplateRunsWithLuaScriptsOnly) {
     sim.setProjectRoot(root);
     sim.setScripts(&input);
     for (int i = 0; i < 15; ++i) sim.step();
-    EXPECT_EQ(sim.scriptInstances(), 2u) << "Player.lualum and FollowCamera.lualum both run";
+    EXPECT_EQ(sim.scriptInstances(), 2u) << "Player.pluto and FollowCamera.pluto both run";
 
     // Moving forward updates the player's position.
     entt::entity player = entt::null;
@@ -53,7 +53,7 @@ TEST(LuaScripting, PlatformerTemplateRunsWithLuaScriptsOnly) {
     EXPECT_LT((*scene)->registry().get<TransformComponent>(player).position.z, zBefore - 0.5f);
 }
 
-TEST(LuaScripting, RejectsNonLuaOrVisualScriptBehavioursAndChecksSyntax) {
+TEST(PlutoScripting, RejectsNonLuaOrVisualScriptBehavioursAndChecksSyntax) {
     test::TempDir dir;
     Scene scene("Test");
     const entt::entity legacy = scene.createEntity("Legacy");
@@ -66,9 +66,9 @@ TEST(LuaScripting, RejectsNonLuaOrVisualScriptBehavioursAndChecksSyntax) {
     EXPECT_EQ(sim.scriptInstances(), 0u) << "only .lua and .lgraph behaviours are supported";
 
     std::string error;
-    EXPECT_TRUE(LuaHost::checkSyntax("local x = 1\nreturn { x = x }\n", "Good.lua", error)) << error;
-    EXPECT_TRUE(LuaHost::checkSyntax("local x = 1\nx = x + 2\nreturn { x = x }\n", "Good.lualum", error)) << error;
-    EXPECT_FALSE(LuaHost::checkSyntax("local x = (\nreturn x\n", "Bad.lua", error));
+    EXPECT_TRUE(PlutoHost::checkSyntax("local x = 1\nreturn { x = x }\n", "Good.lua", error)) << error;
+    EXPECT_TRUE(PlutoHost::checkSyntax("local x = 1\nx = x + 2\nreturn { x = x }\n", "Good.pluto", error)) << error;
+    EXPECT_FALSE(PlutoHost::checkSyntax("local x = (\nreturn x\n", "Bad.lua", error));
     EXPECT_NE(error.find("Bad.lua"), std::string::npos);
 }
 
@@ -78,7 +78,7 @@ TEST(GameExport, ExportsForTheOtherPlatformWithItsBuildSupport) {
     ASSERT_TRUE(project.has_value()) << project.error().message;
     std::filesystem::create_directories(dir.path() / "Demo" / "Scripts");
     std::ofstream(dir.path() / "Demo" / "Scripts" / "Enemy.lua") << "return {}";
-    std::ofstream(dir.path() / "Demo" / "Scripts" / "Hero.lualum") << "return {}";
+    std::ofstream(dir.path() / "Demo" / "Scripts" / "Hero.pluto") << "return {}";
     std::ofstream(dir.path() / "Demo" / "Scripts" / "Door.lgraph") << "{}";
 
     // An editor with the other platform's build support next to it (as the Hub installs it).
@@ -114,7 +114,7 @@ TEST(GameExport, ExportsForTheOtherPlatformWithItsBuildSupport) {
     EXPECT_TRUE(std::filesystem::exists(out / app::playerExecutable(other)));
     EXPECT_TRUE(std::filesystem::exists(out / "plugins" / "platforms" / "qpa.bin"));
     EXPECT_TRUE(std::filesystem::exists(out / "Game" / "Scripts" / "Enemy.lua"));
-    EXPECT_TRUE(std::filesystem::exists(out / "Game" / "Scripts" / "Hero.lualum"));
+    EXPECT_TRUE(std::filesystem::exists(out / "Game" / "Scripts" / "Hero.pluto"));
     EXPECT_TRUE(std::filesystem::exists(out / "Game" / "Scripts" / "Door.lgraph"));
     EXPECT_TRUE(warnings.empty()) << "Lua and visual scripts work on every platform";
     std::ifstream script(*launcher, std::ios::binary);
@@ -185,8 +185,8 @@ TEST(GameExport, PacksAndEncryptsScriptsIntoGameLpak) {
     auto project = Project::create(dir.path() / "Demo", "Demo", ProjectTemplate::BasicScene);
     ASSERT_TRUE(project.has_value()) << project.error().message;
     std::filesystem::create_directories(dir.path() / "Demo" / "Scripts");
-    std::ofstream(dir.path() / "Demo" / "Scripts" / "Hero.lualum")
-        << "-- SECRET_EXPORT_COMMENT\nlocal H = LuaLum.extend()\nfunction H:start() local hiddenName = 99 end\nreturn H\n";
+    std::ofstream(dir.path() / "Demo" / "Scripts" / "Hero.pluto")
+        << "-- SECRET_EXPORT_COMMENT\nlocal H = Pluto.extend()\nfunction H:start() local hiddenName = 99 end\nreturn H\n";
 
     const std::string target = app::hostPlatform();
     const auto fakeRuntime = dir.path() / "Runtime";
@@ -205,16 +205,17 @@ TEST(GameExport, PacksAndEncryptsScriptsIntoGameLpak) {
     ASSERT_TRUE(launcher.has_value()) << launcher.error().message;
     const auto pakPath = req.output / "Game" / "Game.lpak";
     ASSERT_TRUE(std::filesystem::exists(pakPath));
-    EXPECT_FALSE(std::filesystem::exists(req.output / "Game" / "Scripts" / "Hero.lualum"))
-        << "plain-text LuaLum source must not be shipped when packAndEncrypt is enabled";
+    EXPECT_FALSE(std::filesystem::exists(req.output / "Game" / "Scripts" / "Hero.pluto"))
+        << "plain-text Pluto source must not be shipped when packAndEncrypt is enabled";
 
     PakReader reader;
     ASSERT_TRUE(reader.open(pakPath).has_value());
     bool isBytecode = false;
-    auto bytes = reader.read("Scripts/Hero.lualum", &isBytecode);
+    auto bytes = reader.read("Scripts/Hero.pluto", &isBytecode);
     ASSERT_TRUE(bytes.has_value());
     EXPECT_TRUE(isBytecode);
     const std::string bc(reinterpret_cast<const char*>(bytes->data()), bytes->size());
     EXPECT_EQ(bc.find("SECRET_EXPORT_COMMENT"), std::string::npos);
     EXPECT_EQ(bc.find("hiddenName"), std::string::npos);
 }
+

@@ -1,8 +1,8 @@
 #pragma once
 
 #include "common/ModuleExport.hpp"
-#include "editor/LuauAnalyzer.hpp"
-#include "runtime/LuaScript.hpp"
+#include "editor/PlutoAnalyzer.hpp"
+#include "runtime/PlutoScript.hpp"
 
 #include <QColor>
 #include <QPlainTextEdit>
@@ -29,10 +29,10 @@ namespace lumora::editor {
 
 /// Lua (and JSON/text) syntax colouring: keywords, Lumora's Lua API, strings, numbers,
 /// line comments and block comments across lines.
-class LUMORA_EDITOR_API LuaHighlighter final : public QSyntaxHighlighter {
+class LUMORA_EDITOR_API PlutoHighlighter final : public QSyntaxHighlighter {
     Q_OBJECT
 public:
-    explicit LuaHighlighter(QTextDocument* document, bool json = false);
+    explicit PlutoHighlighter(QTextDocument* document, bool json = false);
 
 protected:
     void highlightBlock(const QString& text) override;
@@ -53,7 +53,7 @@ struct RemoteCodeCursor {
     int id = 0;
     QString name;
     QColor color;
-    QString file;  // project-relative path (e.g. "Scripts/Player.luau")
+    QString file;  // project-relative path (e.g. "Scripts/Player.pluto")
     int line = 1;
     int col = 1;
     int anchorLine = 1;
@@ -82,13 +82,13 @@ public:
     void showCompletions(bool forced);
     void paintLineNumbers(class QPaintEvent* event);
     using StringListProvider = std::function<QStringList()>;
-    void setAnalyzer(LuauAnalyzer* analyzer) noexcept { analyzer_ = analyzer; }
+    void setAnalyzer(PlutoAnalyzer* analyzer) noexcept { analyzer_ = analyzer; }
     void setDynamicProviders(StringListProvider tagsProvider, StringListProvider uiWidgetsProvider,
                              StringListProvider layersProvider = {});
-    /// Shows a parameter-signature tooltip when the cursor is inside a LuaLum API call `func(...)`.
+    /// Shows a parameter-signature tooltip when the cursor is inside a Pluto API call `func(...)`.
     void showCallTip();
-    void setDiagnostics(std::vector<LuauDiagnostic> diagnostics);
-    [[nodiscard]] const std::vector<LuauDiagnostic>& diagnostics() const noexcept { return diagnostics_; }
+    void setDiagnostics(std::vector<PlutoDiagnostic> diagnostics);
+    [[nodiscard]] const std::vector<PlutoDiagnostic>& diagnostics() const noexcept { return diagnostics_; }
     void jumpToNextDiagnostic();
 
     // Live Collab 2.0: remote cursors, selections, mouse pointers, and non-destructive buffer sync
@@ -130,11 +130,11 @@ private:
     QWidget* lineNumbers_ = nullptr;
     QCompleter* completer_ = nullptr;
     QStandardItemModel* completions_ = nullptr;
-    LuauAnalyzer* analyzer_ = nullptr;
+    PlutoAnalyzer* analyzer_ = nullptr;
     StringListProvider tagsProvider_;
     StringListProvider uiWidgetsProvider_;
     StringListProvider layersProvider_;
-    std::vector<LuauDiagnostic> diagnostics_;
+    std::vector<PlutoDiagnostic> diagnostics_;
     std::vector<RemoteCodeCursor> remoteCursors_;
     bool applyingRemote_ = false;
     bool hasLocalMouse_ = false;
@@ -146,27 +146,27 @@ private:
     double defaultFontPt_ = 10.0;
 };
 
-/// The editor's code panel: tabs of open files (Scripts/*.luau / *.lua and project text/JSON files),
-/// live Luau syntax/type/lint diagnostics with inline squiggles & hover tooltips, type-aware
-/// completion, and a built-in Luau debugger. Saving a Luau script reloads it automatically.
+/// The editor's code panel: tabs of open files (Scripts/*.pluto / *.lua and project text/JSON files),
+/// live Pluto syntax/type/lint diagnostics with inline squiggles & hover tooltips, type-aware
+/// completion, and a built-in Pluto debugger. Saving a Pluto script reloads it automatically.
 class LUMORA_EDITOR_API CodeEditorPanel final : public QWidget {
     Q_OBJECT
 public:
     explicit CodeEditorPanel(QWidget* parent = nullptr);
 
-    /// Sets the project root so Luau `require(...)` resolves Scripts/*.luau and *.lua.
+    /// Sets the project root so Pluto `require(...)` resolves Scripts/*.pluto and *.lua.
     void setProjectRoot(const QString& root);
     /// Provides dynamic scene tags, UI widget names, and physics layers for string-literal autocomplete.
     void setDynamicProviders(CodeEdit::StringListProvider tagsProvider, CodeEdit::StringListProvider uiWidgetsProvider,
                              CodeEdit::StringListProvider layersProvider = {});
     /// Opens a file (or switches to it if it is open already).
     CodeEdit* openFile(const QString& path, int line = 0);
-    /// Runs Luau syntax + type + lint analysis on `edit` (or the current tab); true if no errors.
+    /// Runs Pluto syntax + type + lint analysis on `edit` (or the current tab); true if no errors.
     bool checkSyntax(CodeEdit* edit = nullptr);
-    /// Toggles the `--!strict` header on the active Luau script.
+    /// Toggles the `--!strict` header on the active Pluto script.
     void toggleStrictMode();
     /// Shows paused debugger state (opens file, highlights paused line, populates locals & stack).
-    void setDebugPaused(const lua_debug::PauseState& state);
+    void setDebugPaused(const pluto_debug::PauseState& state);
     void clearDebugPaused();
     [[nodiscard]] bool isDebugPaused() const noexcept { return debugPaused_; }
     [[nodiscard]] bool hasUnsavedChanges() const;
@@ -175,7 +175,7 @@ public:
     [[nodiscard]] int diagnosticCount() const;
     [[nodiscard]] int errorCount() const noexcept { return errorCount_; }
     [[nodiscard]] int warningCount() const noexcept { return warningCount_; }
-    [[nodiscard]] LuauAnalyzer& analyzer() noexcept { return *analyzer_; }
+    [[nodiscard]] PlutoAnalyzer& analyzer() noexcept { return *analyzer_; }
 
     /// Shows whether the panel sits in the editor's main area (next to the scene) or in a dock.
     void setInMainArea(bool inMainArea);
@@ -188,10 +188,10 @@ public:
 signals:
     /// The "Main Area" / "Dock" button: move the panel to the other place.
     void placementToggled();
-    /// Emitted immediately whenever a file tab is saved (used for instant Luau hot-reload in Play mode).
+    /// Emitted immediately whenever a file tab is saved (used for instant Pluto hot-reload in Play mode).
     void fileSaved(const QString& path);
     /// User clicked Continue / Step Over / Step Into / Step Out while paused in Lua.
-    void debugActionRequested(lumora::lua_debug::Action action);
+    void debugActionRequested(lumora::pluto_debug::Action action);
     /// Local user moved caret, selection, or mouse inside a project script (debounced).
     void localCodePresenceChanged(const QString& relativePath, int line, int col, int anchorLine, int anchorCol,
                                   bool hasMouse, int mouseLine, int mouseCol, bool typing);
@@ -208,7 +208,7 @@ private:
     void applyRemoteCursorsToTabs();
     void schedulePresenceBroadcast(bool typing);
 
-    std::unique_ptr<LuauAnalyzer> analyzer_;
+    std::unique_ptr<PlutoAnalyzer> analyzer_;
     CodeEdit::StringListProvider tagsProvider_;
     CodeEdit::StringListProvider uiWidgetsProvider_;
     CodeEdit::StringListProvider layersProvider_;
@@ -237,3 +237,4 @@ private:
 };
 
 } // namespace lumora::editor
+

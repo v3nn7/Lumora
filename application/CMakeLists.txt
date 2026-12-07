@@ -104,7 +104,7 @@ lumora_qt_module(editor
         editor/InspectorPanel.cpp
         editor/ContentBrowserPanel.cpp
         editor/CodeEditorPanel.cpp
-        editor/LuauAnalyzer.cpp
+        editor/PlutoAnalyzer.cpp
         editor/ScriptApiCatalog.cpp
         editor/MaterialEditor.cpp
         editor/QuickOpen.cpp
@@ -119,7 +119,7 @@ lumora_qt_module(editor
         editor/ProfilerPanel.cpp
         editor/McpServer.cpp
     DEPS lumora_appcommon lumora_collab)
-target_link_libraries(lumora_editor PRIVATE lumora_luau_analysis)
+target_link_libraries(lumora_editor PRIVATE lumora_pluto)
 if(UNIX AND NOT APPLE)
     target_link_options(lumora_editor PRIVATE -Wl,--exclude-libs,ALL)
 endif()

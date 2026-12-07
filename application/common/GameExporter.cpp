@@ -4,7 +4,7 @@
 #include "core/Log.hpp"
 #include "core/PakArchive.hpp"
 #include "renderer/TextureCooker.hpp"
-#include "runtime/LuaScript.hpp"
+#include "runtime/PlutoScript.hpp"
 
 #include <QCoreApplication>
 
@@ -103,11 +103,11 @@ Result<fs::path> exportWebGame(const GameExport& request, const fs::path& runtim
             if (!in) continue;
             std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             const auto ext = rel.extension();
-            const bool isLua = (first == "Scripts") && (ext == ".lualum" || ext == ".luau" || ext == ".lua");
-            if (isLua) {
+            const bool isPluto = (first == "Scripts") && (ext == ".pluto" || ext == ".lua");
+            if (isPluto) {
                 std::vector<std::uint8_t> bytecode;
                 std::string compileErr;
-                if (!LuaHost::compileBytecode(raw, rel.generic_string(), bytecode, compileErr, true)) {
+                if (!PlutoHost::compileBytecode(raw, rel.generic_string(), bytecode, compileErr, true)) {
                     return makeError("cannot compile {}: {}", rel.generic_string(), compileErr);
                 }
                 pak.addFile(rel.generic_string(), bytecode, true);
@@ -128,7 +128,7 @@ Result<fs::path> exportWebGame(const GameExport& request, const fs::path& runtim
         }
     }
 
-    // Copy game assets (Luau and visual scripts run directly on Web without native compilation).
+    // Copy game assets (Pluto and visual scripts run directly on Web without native compilation).
     auto copied = copyTree(request.projectRoot, request.output / "Game", [&](const fs::path& relative) {
         const std::string first = relative.begin()->string();
         if (first == "Saved" || first == ".git" || first == "Cooked") return true;
@@ -136,13 +136,13 @@ Result<fs::path> exportWebGame(const GameExport& request, const fs::path& runtim
         if (fs::is_directory(request.projectRoot / relative, e)) return false;
         const auto ext = relative.extension();
         if (request.packAndEncrypt) {
-            if (ext == ".lualum" || ext == ".luau" || ext == ".lua" || ext == ".lgraph" || ext == ".lobj" ||
+            if (ext == ".pluto" || ext == ".lua" || ext == ".lgraph" || ext == ".pobj" ||
                 ext == ".lscene" || ext == ".lmat" || ext == ".lmgraph" || ext == ".lprefab" || ext == ".lui") {
                 return true;
             }
         }
         if (first != "Scripts") return false;
-        return ext != ".lualum" && ext != ".luau" && ext != ".lua" && ext != ".lgraph";
+        return ext != ".pluto" && ext != ".lua" && ext != ".lgraph";
     });
     if (!copied) return std::unexpected(copied.error());
 
@@ -155,7 +155,7 @@ Result<fs::path> exportWebGame(const GameExport& request, const fs::path& runtim
             << "<head>\n"
             << "  <meta charset=\"utf-8\">\n"
             << "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
-            << "  <title>" << request.name << " — Lumora Engine</title>\n"
+            << "  <title>" << request.name << " â€” Lumora Engine</title>\n"
             << "  <style>\n"
             << "    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0e1015; color: #e6e9ef; font-family: system-ui, sans-serif; overflow: hidden; }\n"
             << "    #canvas { width: 100vw; height: 100vh; display: block; }\n"
@@ -270,11 +270,11 @@ Result<fs::path> exportAndroidGame(const GameExport& request, const fs::path& ru
             if (!in) return makeError("cannot read {} for Game.lpak", it->path().string());
             const std::string raw((std::istreambuf_iterator<char>(in)), {});
             const auto ext = rel.extension();
-            const bool isLua = (first == "Scripts") && (ext == ".lualum" || ext == ".luau" || ext == ".lua");
-            if (isLua) {
+            const bool isPluto = (first == "Scripts") && (ext == ".pluto" || ext == ".lua");
+            if (isPluto) {
                 std::vector<std::uint8_t> bytecode;
                 std::string compileErr;
-                if (!LuaHost::compileBytecode(raw, rel.generic_string(), bytecode, compileErr, true)) {
+                if (!PlutoHost::compileBytecode(raw, rel.generic_string(), bytecode, compileErr, true)) {
                     return makeError("cannot compile {}: {}", rel.generic_string(), compileErr);
                 }
                 pak.addFile(rel.generic_string(), bytecode, true);
@@ -294,7 +294,7 @@ Result<fs::path> exportAndroidGame(const GameExport& request, const fs::path& ru
             std::error_code e;
             if (fs::is_directory(request.projectRoot / relative, e)) return false;
             const auto ext = relative.extension();
-            return ext != ".lualum" && ext != ".luau" && ext != ".lua" && ext != ".lgraph";
+            return ext != ".pluto" && ext != ".lua" && ext != ".lgraph";
         });
         if (!copied) return std::unexpected(copied.error());
     }
@@ -460,9 +460,9 @@ Result<fs::path> exportGame(const GameExport& request) {
         if (fs::is_regular_file(runtime / file, ec)) fs::copy_file(runtime / file, request.output / file, ec);
     }
 
-    // The project, without editor state: Saved/ holds caches and thumbnails; LuaLum (.lualum/.luau/.lua) and
+    // The project, without editor state: Saved/ holds caches and thumbnails; Pluto (.pluto) and
     // visual scripts (.lgraph) run on every platform. When `packAndEncrypt` is enabled, all scripts are compiled
-    // to stripped Lua 5.4 bytecode and packed + encrypted (XChaCha20-Poly1305) into `Game/Game.lpak`.
+    // to stripped Pluto bytecode and packed + encrypted (XChaCha20-Poly1305) into `Game/Game.lpak`.
     if (request.packAndEncrypt) {
         PakWriter pak;
         for (auto it = fs::recursive_directory_iterator(request.projectRoot, ec);
@@ -479,11 +479,11 @@ Result<fs::path> exportGame(const GameExport& request) {
             if (!in) return makeError("cannot read {} for Game.lpak", it->path().string());
             const std::string raw((std::istreambuf_iterator<char>(in)), {});
             const auto ext = rel.extension();
-            const bool isLua = (first == "Scripts") && (ext == ".lualum" || ext == ".luau" || ext == ".lua");
-            if (isLua) {
+            const bool isPluto = (first == "Scripts") && (ext == ".pluto" || ext == ".lua");
+            if (isPluto) {
                 std::vector<std::uint8_t> bytecode;
                 std::string compileErr;
-                if (!LuaHost::compileBytecode(raw, rel.generic_string(), bytecode, compileErr, true)) {
+                if (!PlutoHost::compileBytecode(raw, rel.generic_string(), bytecode, compileErr, true)) {
                     return makeError("cannot compile {}: {}", rel.generic_string(), compileErr);
                 }
                 pak.addFile(rel.generic_string(), bytecode, true);
@@ -502,7 +502,7 @@ Result<fs::path> exportGame(const GameExport& request) {
             !written) {
             return std::unexpected(written.error());
         }
-        log::info("Export", "packed, LZ4-compressed & encrypted {} files into Game/Game.lpak (stripped LuaLum bytecode)",
+        log::info("Export", "packed, LZ4-compressed & encrypted {} files into Game/Game.lpak (stripped Pluto bytecode)",
                   pak.fileCount());
     }
 
@@ -514,13 +514,13 @@ Result<fs::path> exportGame(const GameExport& request) {
         const auto ext = relative.extension();
         if (request.packAndEncrypt) {
             // Everything packed & encrypted inside Game/Game.lpak; keep only the .lumora descriptor on disk.
-            if (ext == ".lualum" || ext == ".luau" || ext == ".lua" || ext == ".lgraph" || ext == ".lobj" ||
+            if (ext == ".pluto" || ext == ".lua" || ext == ".lgraph" || ext == ".pobj" ||
                 ext == ".lscene" || ext == ".lmat" || ext == ".lmgraph" || ext == ".lprefab" || ext == ".lui") {
                 return true;
             }
         }
         if (first != "Scripts") return false;
-        return ext != ".lualum" && ext != ".luau" && ext != ".lua" && ext != ".lgraph";
+        return ext != ".pluto" && ext != ".lua" && ext != ".lgraph";
     });
     if (!copied) return std::unexpected(copied.error());
 
@@ -553,3 +553,4 @@ Result<fs::path> exportGame(const GameExport& request) {
 }
 
 } // namespace lumora::app
+

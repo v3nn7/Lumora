@@ -73,12 +73,12 @@ ConsolePanel::ConsolePanel(app::LogBridge& bridge, QWidget* parent) : QWidget(pa
     auto* replRow = new QHBoxLayout;
     replRow->setContentsMargins(0, 0, 0, 0);
     replRow->setSpacing(6);
-    auto* prompt = new QLabel(QStringLiteral("LuaLum >"));
+    auto* prompt = new QLabel(QStringLiteral("Pluto >"));
     prompt->setProperty("muted", true);
     prompt->setStyleSheet(QStringLiteral("font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-weight: 600;"));
     repl_ = new QLineEdit;
-    repl_->setObjectName(QStringLiteral("lualumRepl"));
-    repl_->setPlaceholderText(tr("Run LuaLum in Play mode (e.g. = 2 + 2 or print(LuaLum)) — Up/Down for history"));
+    repl_->setObjectName(QStringLiteral("PlutoRepl"));
+    repl_->setPlaceholderText(tr("Run Pluto in Play mode (e.g. = 2 + 2 or print(Pluto)) — Up/Down for history"));
     repl_->setStyleSheet(QStringLiteral("font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 9pt;"));
     repl_->installEventFilter(this);
     connect(repl_, &QLineEdit::returnPressed, this, &ConsolePanel::submitCommand);
@@ -183,7 +183,7 @@ void ConsolePanel::submitCommand() {
 
     log::info("REPL", "> {}", raw.toStdString());
     if (!commandHandler_) {
-        log::warn("REPL", "LuaLum REPL handler is not connected");
+        log::warn("REPL", "Pluto REPL handler is not connected");
         return;
     }
     // Shorthand: `= expr` prints the expression value immediately.
@@ -198,3 +198,4 @@ void ConsolePanel::submitCommand() {
 }
 
 } // namespace lumora::editor
+

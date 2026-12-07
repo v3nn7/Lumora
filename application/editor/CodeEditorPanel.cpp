@@ -61,9 +61,9 @@ const QStringList& luaKeywords() {
     return words;
 }
 
-bool isLuauScript(const QString& path) {
-    return path.endsWith(QLatin1String(".lualum"), Qt::CaseInsensitive) ||
-           path.endsWith(QLatin1String(".luau"), Qt::CaseInsensitive) ||
+bool isPlutoScript(const QString& path) {
+    return path.endsWith(QLatin1String(".pluto"), Qt::CaseInsensitive) ||
+           path.endsWith(QLatin1String(".pluto"), Qt::CaseInsensitive) ||
            path.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive);
 }
 
@@ -77,14 +77,14 @@ class LineNumberArea final : public QWidget {
 public:
     explicit LineNumberArea(CodeEdit* editor) : QWidget(editor), editor_(editor) {
         setCursor(Qt::PointingHandCursor);
-        setToolTip(QObject::tr("Click a line number to toggle a LuaLum breakpoint (F9)"));
+        setToolTip(QObject::tr("Click a line number to toggle a Pluto breakpoint (F9)"));
     }
     [[nodiscard]] QSize sizeHint() const override { return {editor_->lineNumberAreaWidth(), 0}; }
 
 protected:
     void paintEvent(QPaintEvent* event) override { editor_->paintLineNumbers(event); }
     void mousePressEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && isLuauScript(editor_->path())) {
+        if (event->button() == Qt::LeftButton && isPlutoScript(editor_->path())) {
             const int line = editor_->lineAtY(static_cast<int>(event->position().y()));
             if (line > 0) editor_->toggleBreakpoint(line);
         }
@@ -96,9 +96,9 @@ private:
 
 } // namespace
 
-// ---- LuaHighlighter --------------------------------------------------------------------------
+// ---- PlutoHighlighter --------------------------------------------------------------------------
 
-LuaHighlighter::LuaHighlighter(QTextDocument* document, bool json) : QSyntaxHighlighter(document) {
+PlutoHighlighter::PlutoHighlighter(QTextDocument* document, bool json) : QSyntaxHighlighter(document) {
     auto words = [](const QStringList& list) {
         return QRegularExpression(QStringLiteral("\\b(") + list.join(QLatin1Char('|')) + QStringLiteral(")\\b"));
     };
@@ -113,7 +113,7 @@ LuaHighlighter::LuaHighlighter(QTextDocument* document, bool json) : QSyntaxHigh
                           textFormat(QColor(0x98, 0xc3, 0x79))});
         return;
     }
-    const QStringList api = {"LuaLum", "Behaviour", "vec3", "self", "extend", "start", "update", "onCollision", "onRpc",
+    const QStringList api = {"Pluto", "Behaviour", "vec3", "self", "extend", "start", "update", "onCollision", "onRpc",
                              "onPlayerJoined", "onPlayerLeft", "onConnected", "onDisconnected", "print",
                              "require", "math", "string", "table", "vector", "buffer", "bit32", "utf8",
                              "pairs", "ipairs", "tostring", "tonumber", "number", "boolean", "any"};
@@ -127,7 +127,7 @@ LuaHighlighter::LuaHighlighter(QTextDocument* document, bool json) : QSyntaxHigh
     blockClose_ = QStringLiteral("]]");
 }
 
-void LuaHighlighter::highlightBlock(const QString& text) {
+void PlutoHighlighter::highlightBlock(const QString& text) {
     for (const Rule& rule : rules_) {
         for (auto it = rule.pattern.globalMatch(text); it.hasNext();) {
             const auto m = it.next();
@@ -180,7 +180,7 @@ CodeEdit::CodeEdit(QString path, QWidget* parent) : QPlainTextEdit(parent), path
         if (!applyingRemote_) emitPresenceNow();
     });
     setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
-    new LuaHighlighter(document(), isJsonLike(path_));
+    new PlutoHighlighter(document(), isJsonLike(path_));
     completions_ = new QStandardItemModel(this);
     completer_ = new QCompleter(completions_, this);
     completer_->setWidget(this);
@@ -190,8 +190,8 @@ CodeEdit::CodeEdit(QString path, QWidget* parent) : QPlainTextEdit(parent), path
     completer_->setFilterMode(Qt::MatchStartsWith);
     completer_->setMaxVisibleItems(12);
     connect(completer_, qOverload<const QModelIndex&>(&QCompleter::activated), this, &CodeEdit::insertCompletion);
-    if (isLuauScript(path_)) {
-        breakpoints_ = lua_debug::breakpoints(lua_debug::keyOf(app::toPath(path_)));
+    if (isPlutoScript(path_)) {
+        breakpoints_ = pluto_debug::breakpoints(pluto_debug::keyOf(app::toPath(path_)));
     }
     load();
     highlightCurrentLine();
@@ -293,7 +293,7 @@ void CodeEdit::paintLineNumbers(QPaintEvent* event) {
             }
             bool lineHasError = false;
             bool lineHasWarning = false;
-            for (const LuauDiagnostic& d : diagnostics_) {
+            for (const PlutoDiagnostic& d : diagnostics_) {
                 if (lineNo >= d.line && lineNo <= d.endLine) {
                     if (d.isError) lineHasError = true;
                     else lineHasWarning = true;
@@ -324,7 +324,7 @@ void CodeEdit::resizeEvent(QResizeEvent* e) {
     lineNumbers_->setGeometry(QRect(r.left(), r.top(), lineNumberAreaWidth(), r.height()));
 }
 
-void CodeEdit::setDiagnostics(std::vector<LuauDiagnostic> diagnostics) {
+void CodeEdit::setDiagnostics(std::vector<PlutoDiagnostic> diagnostics) {
     diagnostics_ = std::move(diagnostics);
     highlightCurrentLine();
 }
@@ -407,8 +407,8 @@ void CodeEdit::jumpToNextDiagnostic() {
     if (diagnostics_.empty()) return;
     const int curLine = textCursor().blockNumber() + 1;
     const int curCol = textCursor().positionInBlock() + 1;
-    const LuauDiagnostic* target = &diagnostics_.front();
-    for (const LuauDiagnostic& d : diagnostics_) {
+    const PlutoDiagnostic* target = &diagnostics_.front();
+    for (const PlutoDiagnostic& d : diagnostics_) {
         if (d.line > curLine || (d.line == curLine && d.column > curCol)) {
             target = &d;
             break;
@@ -449,7 +449,7 @@ void CodeEdit::highlightCurrentLine() {
         remoteSel.cursor = sel;
         selections.append(remoteSel);
     }
-    for (const LuauDiagnostic& d : diagnostics_) {
+    for (const PlutoDiagnostic& d : diagnostics_) {
         QTextBlock startBlock = document()->findBlockByNumber(std::max(0, d.line - 1));
         QTextBlock endBlock = document()->findBlockByNumber(std::max(0, d.endLine - 1));
         if (!startBlock.isValid()) continue;
@@ -580,13 +580,13 @@ bool CodeEdit::viewportEvent(QEvent* e) {
             hasLocalMouse_ = false;
             if (!applyingRemote_) emitPresenceNow();
         }
-    } else if (e->type() == QEvent::ToolTip && isLuauScript(path_)) {
+    } else if (e->type() == QEvent::ToolTip && isPlutoScript(path_)) {
         auto* help = static_cast<QHelpEvent*>(e);
         const QTextCursor tc = cursorForPosition(help->pos());
         const int lineNo = tc.blockNumber() + 1;
         const int colNo = tc.positionInBlock() + 1;
         QStringList tips;
-        for (const LuauDiagnostic& d : diagnostics_) {
+        for (const PlutoDiagnostic& d : diagnostics_) {
             const bool inside = (lineNo > d.line || (lineNo == d.line && colNo >= d.column)) &&
                                 (lineNo < d.endLine || (lineNo == d.endLine && colNo <= std::max(d.endColumn, d.column + 1)));
             if (inside) {
@@ -596,7 +596,7 @@ bool CodeEdit::viewportEvent(QEvent* e) {
         }
         if (tips.isEmpty() && analyzer_ != nullptr) {
             if (auto ty = analyzer_->hoverType(path_.toStdString(), toPlainText().toStdString(), lineNo, colNo)) {
-                tips << QStringLiteral("LuaLum: %1").arg(QString::fromStdString(*ty));
+                tips << QStringLiteral("Pluto: %1").arg(QString::fromStdString(*ty));
             }
         }
         if (!tips.isEmpty()) {
@@ -692,7 +692,7 @@ void CodeEdit::setDynamicProviders(StringListProvider tagsProvider, StringListPr
 }
 
 void CodeEdit::showCallTip() {
-    if (!isLuauScript(path_)) return;
+    if (!isPlutoScript(path_)) return;
     const QTextCursor cursor = textCursor();
     const QString before = cursor.block().text().left(cursor.positionInBlock());
     int depth = 0;
@@ -759,7 +759,7 @@ void CodeEdit::showCompletions(bool forced) {
         QStringLiteral("\\b(?:setBusVolume|busVolume|setBusMuted|busMuted)\\s*\\(\\s*[\"'](\\w*)$"));
     static const QRegularExpression uiWidgetCall(
         QStringLiteral("\\b(?:uiClicked|uiChanged|uiValue|setUiValue|setUiText|setUiVisible|uiText)\\s*\\(\\s*[\"']([A-Za-z0-9_\\- .]*)$"));
-    static const QRegularExpression luaLumMember(QStringLiteral("\\bLuaLum\\.(\\w*)$"));
+    static const QRegularExpression PlutoMember(QStringLiteral("\\bPluto\\.(\\w*)$"));
     static const QRegularExpression method(QStringLiteral("(?:\\b[A-Za-z_]\\w*|\\)|\\]):(\\w*)$"));
     static const QRegularExpression member(QStringLiteral("(?:\\b[A-Za-z_]\\w*|\\)|\\])\\.(\\w*)$"));
     static const QRegularExpression plain(QStringLiteral("\\b([A-Za-z_]\\w*)$"));
@@ -803,9 +803,9 @@ void CodeEdit::showCompletions(bool forced) {
             completer_->popup()->hide();
             return;
         }
-        if (const auto mLum = luaLumMember.match(before); mLum.hasMatch()) {
+        if (const auto mLum = PlutoMember.match(before); mLum.hasMatch()) {
             prefix = mLum.captured(1);
-            scopes = {Scope::LuaLumMember};
+            scopes = {Scope::PlutoMember};
         } else if (const auto m3 = method.match(before); m3.hasMatch()) {
             prefix = m3.captured(1);
             scopes = {Scope::Behaviour, Scope::Member};
@@ -854,12 +854,12 @@ void CodeEdit::showCompletions(bool forced) {
             if (!l.isEmpty()) add(l, QStringLiteral("\"%1\"").arg(l), l, tr("Physics layer"));
         }
     }
-    // Type-aware completions from Luau.Analysis first (real inferred fields, locals, modules & types).
-    if (!insideString && analyzer_ != nullptr && isLuauScript(path_)) {
+    // Type-aware completions from Pluto.Analysis first (real inferred fields, locals, modules & types).
+    if (!insideString && analyzer_ != nullptr && isPlutoScript(path_)) {
         const int lineNo = cursor.blockNumber() + 1;
         const int colNo = cursor.positionInBlock() + 1;
         const auto inferred = analyzer_->complete(path_.toStdString(), toPlainText().toStdString(), lineNo, colNo);
-        for (const LuauCompletion& c : inferred) {
+        for (const PlutoCompletion& c : inferred) {
             const QString name = QString::fromStdString(c.label);
             QString insert = name;
             if (c.addParens) insert += QStringLiteral("()");
@@ -881,7 +881,7 @@ void CodeEdit::showCompletions(bool forced) {
                 (entry.scope == Scope::Behaviour && !signature.startsWith(QStringLiteral("function "))) ||
                 (entry.scope == Scope::Member && signature.endsWith(QLatin1Char(')'))) ||
                 (entry.scope == Scope::Global && signature.endsWith(QLatin1Char(')'))) ||
-                (entry.scope == Scope::LuaLumMember && signature.endsWith(QLatin1Char(')')) && name == QLatin1String("extend"));
+                (entry.scope == Scope::PlutoMember && signature.endsWith(QLatin1Char(')')) && name == QLatin1String("extend"));
             if (function) insert += QStringLiteral("()");
         }
         add(name, signature, insert, QString::fromUtf8(entry.doc));
@@ -934,7 +934,7 @@ void CodeEdit::insertCompletion(const QModelIndex& index) {
 }
 
 void CodeEdit::keyPressEvent(QKeyEvent* e) {
-    if (e->key() == Qt::Key_Tab && e->modifiers() == Qt::NoModifier && isLuauScript(path_) && !textCursor().hasSelection()) {
+    if (e->key() == Qt::Key_Tab && e->modifiers() == Qt::NoModifier && isPlutoScript(path_) && !textCursor().hasSelection()) {
         QTextCursor c = textCursor();
         const QString before = c.block().text().left(c.positionInBlock());
         static const QRegularExpression wordTail(QStringLiteral("(?:^|\\s)([A-Za-z_]\\w*)$"));
@@ -982,11 +982,11 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
                 break;
         }
     }
-    if (e->key() == Qt::Key_F9 && isLuauScript(path_)) {
+    if (e->key() == Qt::Key_F9 && isPlutoScript(path_)) {
         toggleBreakpoint(textCursor().blockNumber() + 1);
         return;
     }
-    if (e->key() == Qt::Key_F8 && isLuauScript(path_)) {
+    if (e->key() == Qt::Key_F8 && isPlutoScript(path_)) {
         jumpToNextDiagnostic();
         return;
     }
@@ -1132,7 +1132,7 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
             return;
         }
         // Code snippets on Tab (upd, str, col, fori, forp, exp, iff)
-        if (isLuauScript(path_)) {
+        if (isPlutoScript(path_)) {
             const QString before = c.block().text().left(c.positionInBlock());
             static const QRegularExpression wordTail(QStringLiteral("(?:^|\\s)([A-Za-z_]\\w*)$"));
             if (const auto m = wordTail.match(before); m.hasMatch()) {
@@ -1183,7 +1183,7 @@ void CodeEdit::keyPressEvent(QKeyEvent* e) {
         if (opensBlock) {
             indent += QStringLiteral("    ");
         }
-        if (opensEndBlock && isLuauScript(path_)) {
+        if (opensEndBlock && isPlutoScript(path_)) {
             const QString outerIndent = indent.chopped(4);
             const QTextBlock nextBlock = textCursor().block().next();
             const QString nextTrimmed = nextBlock.isValid() ? nextBlock.text().trimmed() : QString();
@@ -1322,25 +1322,25 @@ void CodeEdit::wheelEvent(QWheelEvent* e) {
 
 // ---- CodeEditorPanel -------------------------------------------------------------------------
 
-CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(std::make_unique<LuauAnalyzer>()) {
+CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(std::make_unique<PlutoAnalyzer>()) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
     auto* bar = new QHBoxLayout;
     auto* save = new QPushButton(app::theme::icon(QStringLiteral("save")), tr("Save"));
-    save->setToolTip(tr("Save the open file (Ctrl+S); saving a LuaLum script reloads it automatically"));
+    save->setToolTip(tr("Save the open file (Ctrl+S); saving a Pluto script reloads it automatically"));
     strictButton_ = new QPushButton(QStringLiteral("--!strict"));
     strictButton_->setCheckable(true);
-    strictButton_->setToolTip(tr("Toggle LuaLum strict checking (--!strict) for this script"));
+    strictButton_->setToolTip(tr("Toggle Pluto strict checking (--!strict) for this script"));
     strictButton_->setStyleSheet(QStringLiteral(
         "QPushButton { padding: 4px 8px; font-family: monospace; font-size: 9pt; }"
         "QPushButton:checked { background: #26416b; border-color: #4f8cff; color: #dbe9ff; }"));
     connect(strictButton_, &QPushButton::clicked, this, &CodeEditorPanel::toggleStrictMode);
-    diagBadge_ = new QLabel(tr("LuaLum OK"));
+    diagBadge_ = new QLabel(tr("Pluto OK"));
     diagBadge_->setStyleSheet(QStringLiteral(
         "background: #182b20; border: 1px solid #2b5a3a; border-radius: 4px; "
         "padding: 2px 8px; color: #7be0a0; font-weight: 600; font-size: 8.5pt;"));
-    diagBadge_->setToolTip(tr("Live LuaLum syntax check status (press F8 to jump to next issue)"));
+    diagBadge_->setToolTip(tr("Live Pluto syntax check status (press F8 to jump to next issue)"));
     diagBadge_->hide();
     collabBadge_ = new QLabel;
     collabBadge_->setObjectName(QStringLiteral("codeCollabBadge"));
@@ -1350,11 +1350,11 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
     collabBadge_->hide();
     setMinimumWidth(180);
     setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
-    status_ = new QLabel(tr("Open a LuaLum script (.lualum / .lua) from Content Browser or Scripts > New LuaLum Script."));
+    status_ = new QLabel(tr("Open a Pluto script (.pluto / .lua) from Content Browser or Scripts > New Pluto Script."));
     status_->setProperty("muted", true);
     status_->setMinimumWidth(0);
     status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    status_->setToolTip(tr("Open a LuaLum script (.lualum / .lua) from the Content Browser or Scripts > New LuaLum Script. Click a line number to set a breakpoint."));
+    status_->setToolTip(tr("Open a Pluto script (.pluto / .lua) from the Content Browser or Scripts > New Pluto Script. Click a line number to set a breakpoint."));
     placement_ = new QPushButton;
     connect(placement_, &QPushButton::clicked, this, &CodeEditorPanel::placementToggled);
     setInMainArea(false);
@@ -1370,7 +1370,7 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
     liveCheckTimer_->setSingleShot(true);
     liveCheckTimer_->setInterval(300);
     connect(liveCheckTimer_, &QTimer::timeout, this, [this] {
-        if (CodeEdit* edit = current(); edit != nullptr && isLuauScript(edit->path())) {
+        if (CodeEdit* edit = current(); edit != nullptr && isPlutoScript(edit->path())) {
             checkSyntax(edit);
         }
     });
@@ -1427,17 +1427,17 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
     dbLayout->setSpacing(6);
     debugLabel_ = new QLabel(tr("Paused"));
     dbLayout->addWidget(debugLabel_, 1);
-    auto addDbgBtn = [&](const QString& text, const QString& tip, lua_debug::Action action) {
+    auto addDbgBtn = [&](const QString& text, const QString& tip, pluto_debug::Action action) {
         auto* b = new QToolButton;
         b->setText(text);
         b->setToolTip(tip);
         connect(b, &QToolButton::clicked, this, [this, action] { emit debugActionRequested(action); });
         dbLayout->addWidget(b);
     };
-    addDbgBtn(tr("▶ Continue"), tr("Resume execution until next breakpoint (F5)"), lua_debug::Action::Continue);
-    addDbgBtn(tr("↷ Step Over"), tr("Run next line in this function (F10)"), lua_debug::Action::StepOver);
-    addDbgBtn(tr("↓ Step Into"), tr("Step into function call (F11)"), lua_debug::Action::StepInto);
-    addDbgBtn(tr("↑ Step Out"), tr("Run until leaving current function (Shift+F11)"), lua_debug::Action::StepOut);
+    addDbgBtn(tr("▶ Continue"), tr("Resume execution until next breakpoint (F5)"), pluto_debug::Action::Continue);
+    addDbgBtn(tr("↷ Step Over"), tr("Run next line in this function (F10)"), pluto_debug::Action::StepOver);
+    addDbgBtn(tr("↓ Step Into"), tr("Step into function call (F11)"), pluto_debug::Action::StepInto);
+    addDbgBtn(tr("↑ Step Out"), tr("Run until leaving current function (Shift+F11)"), pluto_debug::Action::StepOut);
     debugBar_->hide();
     layout->addWidget(debugBar_);
 
@@ -1449,16 +1449,16 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
     bottomTabs_ = new QTabWidget;
     bottomTabs_->setDocumentMode(true);
     diagnostics_ = new QListWidget;
-    diagnostics_->setObjectName(QStringLiteral("luaDiagnostics"));
-    diagnostics_->setToolTip(tr("Double-click a LuaLum error or warning to jump to its line"));
+    diagnostics_->setObjectName(QStringLiteral("plutoDiagnostics"));
+    diagnostics_->setToolTip(tr("Double-click a Pluto error or warning to jump to its line"));
     variables_ = new QTreeWidget;
-    variables_->setObjectName(QStringLiteral("luaVariables"));
+    variables_->setObjectName(QStringLiteral("plutoVariables"));
     variables_->setHeaderLabels({tr("Variable"), tr("Value"), tr("Type")});
     variables_->header()->setStretchLastSection(true);
     variables_->setColumnWidth(0, 150);
     variables_->setColumnWidth(1, 220);
     callStack_ = new QListWidget;
-    callStack_->setObjectName(QStringLiteral("luaCallStack"));
+    callStack_->setObjectName(QStringLiteral("plutoCallStack"));
     callStack_->setToolTip(tr("Double-click a frame to jump to its line"));
     bottomTabs_->addTab(diagnostics_, tr("Diagnostics"));
     bottomTabs_->addTab(variables_, tr("Variables"));
@@ -1479,7 +1479,7 @@ CodeEditorPanel::CodeEditorPanel(QWidget* parent) : QWidget(parent), analyzer_(s
     connect(tabs_, &QTabWidget::currentChanged, this, [this] {
         updateStrictButton();
         schedulePresenceBroadcast(false);
-        if (CodeEdit* edit = current(); edit != nullptr && isLuauScript(edit->path())) {
+        if (CodeEdit* edit = current(); edit != nullptr && isPlutoScript(edit->path())) {
             checkSyntax(edit);
         } else {
             diagnostics_->clear();
@@ -1587,7 +1587,7 @@ void CodeEditorPanel::applyRemoteCodeEdit(const QString& relativePath, const QSt
         if (edit == nullptr) continue;
         if (relativePathOf(edit->path()) == relativePath) {
             edit->applyRemoteContent(content, saved);
-            if (edit == current() && isLuauScript(edit->path())) liveCheckTimer_->start();
+            if (edit == current() && isPlutoScript(edit->path())) liveCheckTimer_->start();
             appliedToTab = true;
         }
     }
@@ -1616,9 +1616,9 @@ void CodeEditorPanel::updateBottomPaneVisibility() {
 
 void CodeEditorPanel::updateStrictButton() {
     CodeEdit* edit = current();
-    const bool luau = edit != nullptr && isLuauScript(edit->path());
-    strictButton_->setEnabled(luau);
-    if (!luau) {
+    const bool Pluto = edit != nullptr && isPlutoScript(edit->path());
+    strictButton_->setEnabled(Pluto);
+    if (!Pluto) {
         strictButton_->setChecked(false);
         return;
     }
@@ -1628,7 +1628,7 @@ void CodeEditorPanel::updateStrictButton() {
 
 void CodeEditorPanel::toggleStrictMode() {
     CodeEdit* edit = current();
-    if (edit == nullptr || !isLuauScript(edit->path())) return;
+    if (edit == nullptr || !isPlutoScript(edit->path())) return;
     QTextCursor c(edit->document());
     c.beginEditBlock();
     const QTextBlock first = edit->document()->firstBlock();
@@ -1654,10 +1654,10 @@ void CodeEditorPanel::toggleStrictMode() {
 
 CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
     const QString absolute = QFileInfo(path).absoluteFilePath();
-    const std::string targetKey = lua_debug::keyOf(app::toPath(absolute));
+    const std::string targetKey = pluto_debug::keyOf(app::toPath(absolute));
     for (int i = 0; i < tabs_->count(); ++i) {
         auto* edit = qobject_cast<CodeEdit*>(tabs_->widget(i));
-        if (edit != nullptr && lua_debug::keyOf(app::toPath(edit->path())) == targetKey) {
+        if (edit != nullptr && pluto_debug::keyOf(app::toPath(edit->path())) == targetKey) {
             tabs_->setCurrentIndex(i);
             if (line > 0) edit->goToLine(line);
             return edit;
@@ -1671,7 +1671,7 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
     tabs_->setCurrentIndex(index);
     connect(edit->document(), &QTextDocument::modificationChanged, this, [this, edit] { updateTabTitle(edit); });
     connect(edit, &QPlainTextEdit::textChanged, this, [this, edit] {
-        if (edit == current() && isLuauScript(edit->path())) {
+        if (edit == current() && isPlutoScript(edit->path())) {
             updateStrictButton();
             liveCheckTimer_->start();
         }
@@ -1688,16 +1688,16 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
                 if (edit == current()) schedulePresenceBroadcast(false);
             });
     connect(edit, &CodeEdit::breakpointsChanged, this, [](const QString& file, const std::set<int>& lines) {
-        lua_debug::setBreakpoints(lua_debug::keyOf(app::toPath(file)), lines);
+        pluto_debug::setBreakpoints(pluto_debug::keyOf(app::toPath(file)), lines);
     });
     connect(edit, &CodeEdit::saved, this, [this, edit](const QString& file) {
         liveCheckTimer_->stop();
         collabEditTimer_->stop();
         const QString rel = relativePathOf(file);
         if (!rel.isEmpty()) emit localCodeEdited(rel, edit->toPlainText(), true);
-        if (isLuauScript(file)) {
+        if (isPlutoScript(file)) {
             if (checkSyntax(edit)) {
-                status_->setText(tr("Saved %1 — LuaLum OK (auto-reloads in Play mode)").arg(QFileInfo(file).fileName()));
+                status_->setText(tr("Saved %1 — Pluto OK (auto-reloads in Play mode)").arg(QFileInfo(file).fileName()));
             }
         } else {
             status_->setText(tr("Saved %1").arg(QFileInfo(file).fileName()));
@@ -1708,7 +1708,7 @@ CodeEdit* CodeEditorPanel::openFile(const QString& path, int line) {
     updateStrictButton();
     applyRemoteCursorsToTabs();
     schedulePresenceBroadcast(false);
-    if (isLuauScript(absolute)) checkSyntax(edit);
+    if (isPlutoScript(absolute)) checkSyntax(edit);
     return edit;
 }
 
@@ -1717,7 +1717,7 @@ bool CodeEditorPanel::checkSyntax(CodeEdit* edit) {
     diagnostics_->clear();
     errorCount_ = 0;
     warningCount_ = 0;
-    if (edit == nullptr || !isLuauScript(edit->path())) {
+    if (edit == nullptr || !isPlutoScript(edit->path())) {
         diagBadge_->hide();
         updateBottomPaneVisibility();
         return true;
@@ -1726,31 +1726,31 @@ bool CodeEditorPanel::checkSyntax(CodeEdit* edit) {
     const std::string fileName = QFileInfo(edit->path()).fileName().toStdString();
     const std::string fullPath = edit->path().toStdString();
 
-    std::vector<LuauDiagnostic> diags = analyzer_->analyze(fullPath, code);
+    std::vector<PlutoDiagnostic> diags = analyzer_->analyze(fullPath, code);
 
-    // Also run the Luau bytecode compiler check so any compiler-only diagnostic is always surfaced.
+    // Also run the Pluto bytecode compiler check so any compiler-only diagnostic is always surfaced.
     std::string compileErr;
-    if (!LuaHost::checkSyntax(code, fileName, compileErr)) {
+    if (!PlutoHost::checkSyntax(code, fileName, compileErr)) {
         const QString msg = QString::fromStdString(compileErr);
-        static const QRegularExpression luaErr(QStringLiteral(R"(^(.+?):(\d+):\s*(.*)$)"));
+        static const QRegularExpression luaErr(QStringLiteral(R"(:(\d+):\s*([^\r\n]*))"));
         int line = 1;
         QString detail = msg;
         if (const auto m = luaErr.match(msg); m.hasMatch()) {
-            line = m.captured(2).toInt();
-            detail = m.captured(3);
+            line = m.captured(1).toInt();
+            detail = m.captured(2);
         }
-        const bool alreadyReported = std::any_of(diags.begin(), diags.end(), [&](const LuauDiagnostic& d) {
+        const bool alreadyReported = std::any_of(diags.begin(), diags.end(), [&](const PlutoDiagnostic& d) {
             return d.isError && d.line == line;
         });
         if (!alreadyReported) {
-            diags.insert(diags.begin(), LuauDiagnostic{line, 1, line, 2, true, "SyntaxError", detail.toStdString()});
+            diags.insert(diags.begin(), PlutoDiagnostic{line, 1, line, 2, true, "SyntaxError", detail.toStdString()});
         }
     }
 
     edit->setDiagnostics(diags);
 
     const QString shortName = QFileInfo(edit->path()).fileName();
-    for (const LuauDiagnostic& d : diags) {
+    for (const PlutoDiagnostic& d : diags) {
         if (d.isError) ++errorCount_;
         else ++warningCount_;
         auto* item = new QListWidgetItem(
@@ -1774,7 +1774,7 @@ bool CodeEditorPanel::checkSyntax(CodeEdit* edit) {
             "background: #351b1b; border: 1px solid #753030; border-radius: 4px; "
             "padding: 2px 8px; color: #f48787; font-weight: 600; font-size: 8.5pt;"));
         bottomTabs_->setCurrentWidget(diagnostics_);
-        status_->setText(tr("LuaLum: %1 error(s) in %2 (line %3)")
+        status_->setText(tr("Pluto: %1 error(s) in %2 (line %3)")
                              .arg(errorCount_)
                              .arg(shortName)
                              .arg(diags.front().line));
@@ -1783,9 +1783,9 @@ bool CodeEditorPanel::checkSyntax(CodeEdit* edit) {
         diagBadge_->setStyleSheet(QStringLiteral(
             "background: #2f2616; border: 1px solid #6b5320; border-radius: 4px; "
             "padding: 2px 8px; color: #f6d365; font-weight: 600; font-size: 8.5pt;"));
-        status_->setText(tr("LuaLum: %1 warning(s) in %2").arg(warningCount_).arg(shortName));
+        status_->setText(tr("Pluto: %1 warning(s) in %2").arg(warningCount_).arg(shortName));
     } else {
-        diagBadge_->setText(tr("LuaLum OK"));
+        diagBadge_->setText(tr("Pluto OK"));
         diagBadge_->setStyleSheet(QStringLiteral(
             "background: #182b20; border: 1px solid #2b5a3a; border-radius: 4px; "
             "padding: 2px 8px; color: #7be0a0; font-weight: 600; font-size: 8.5pt;"));
@@ -1795,7 +1795,7 @@ bool CodeEditorPanel::checkSyntax(CodeEdit* edit) {
     return errorCount_ == 0;
 }
 
-void CodeEditorPanel::setDebugPaused(const lua_debug::PauseState& state) {
+void CodeEditorPanel::setDebugPaused(const pluto_debug::PauseState& state) {
     debugPaused_ = true;
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto* e = qobject_cast<CodeEdit*>(tabs_->widget(i))) e->setPausedLine(0);
@@ -1810,14 +1810,14 @@ void CodeEditorPanel::setDebugPaused(const lua_debug::PauseState& state) {
     // Populate Locals and self fields.
     variables_->clear();
     auto* localsGroup = new QTreeWidgetItem(variables_, {tr("Locals"), {}, {}});
-    for (const lua_debug::LocalVar& v : state.locals) {
+    for (const pluto_debug::LocalVar& v : state.locals) {
         new QTreeWidgetItem(localsGroup,
                             {QString::fromStdString(v.name), QString::fromStdString(v.value), QString::fromStdString(v.type)});
     }
     localsGroup->setExpanded(true);
     if (!state.selfFields.empty()) {
         auto* selfGroup = new QTreeWidgetItem(variables_, {tr("self"), {}, QStringLiteral("table")});
-        for (const lua_debug::LocalVar& f : state.selfFields) {
+        for (const pluto_debug::LocalVar& f : state.selfFields) {
             new QTreeWidgetItem(selfGroup,
                                 {QString::fromStdString(f.name), QString::fromStdString(f.value), QString::fromStdString(f.type)});
         }
@@ -1826,7 +1826,7 @@ void CodeEditorPanel::setDebugPaused(const lua_debug::PauseState& state) {
 
     // Populate Call Stack.
     callStack_->clear();
-    for (const lua_debug::StackFrame& frame : state.stack) {
+    for (const pluto_debug::StackFrame& frame : state.stack) {
         const QString fpath = QString::fromStdString(frame.file);
         auto* item = new QListWidgetItem(
             QStringLiteral("%1   (%2:%3)").arg(QString::fromStdString(frame.function), QFileInfo(fpath).fileName()).arg(frame.line));
@@ -1895,3 +1895,4 @@ bool CodeEditorPanel::saveAll() {
 }
 
 } // namespace lumora::editor
+

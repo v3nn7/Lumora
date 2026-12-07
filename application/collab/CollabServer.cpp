@@ -403,8 +403,8 @@ void CollabServer::admit(Peer& peer, const json& hello) {
             QDirIterator it(scriptsDir, QDir::Files, QDirIterator::Subdirectories);
             while (it.hasNext()) {
                 const QString abs = it.next();
-                if (!abs.endsWith(QLatin1String(".lualum"), Qt::CaseInsensitive) &&
-                    !abs.endsWith(QLatin1String(".luau"), Qt::CaseInsensitive) &&
+                if (!abs.endsWith(QLatin1String(".pluto"), Qt::CaseInsensitive) &&
+                    !abs.endsWith(QLatin1String(".pluto"), Qt::CaseInsensitive) &&
                     !abs.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive) &&
                     !abs.endsWith(QLatin1String(".lgraph"), Qt::CaseInsensitive)) {
                     continue;
@@ -527,3 +527,4 @@ void CollabServer::sendDigest() {
 }
 
 } // namespace lumora::collab
+

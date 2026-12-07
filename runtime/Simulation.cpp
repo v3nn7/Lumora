@@ -423,12 +423,12 @@ Result<> Simulation::unloadSubScene(SubSceneId id) {
     return multiScene_.unloadSubScene(scene_, id);
 }
 
-bool Simulation::runLua(const std::string& code, std::string& error) {
+bool Simulation::runPluto(const std::string& code, std::string& error) {
     if (!scripts_) {
         error = "script runner is not active";
         return false;
     }
-    return scripts_->runLua(code, error);
+    return scripts_->runPluto(code, error);
 }
 
 } // namespace lumora

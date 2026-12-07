@@ -36,7 +36,7 @@ struct ExportTarget {
 ///   <out>/Game/Cooked/Textures/       cooked textures (render::cookTextures)
 ///
 /// The runtime and launcher are those of the target platform, so a Linux editor can export a
-/// Windows game and back. Lua and visual scripts run everywhere without compilation. The output
+/// Windows game and back. Pluto (.pluto) and visual scripts run everywhere without compilation. The output
 /// directory must be empty or not exist. Returns the launcher's path.
 struct GameExport {
     std::filesystem::path projectRoot;
@@ -50,9 +50,9 @@ struct GameExport {
     std::vector<std::string>* warnings = nullptr;
     /// Texture cooking progress (see render::cookTextures); returning false cancels the export.
     std::function<bool(std::size_t done, std::size_t total, const std::string& key)> progress;
-    /// When true, compiles LuaLum scripts into stripped Lua 5.4 bytecode (`lua_dump(..., strip=1)`)
+    /// When true, compiles Pluto scripts into stripped Pluto bytecode (`lua_dump(..., strip=1)`)
     /// and packs + encrypts scripts and game files into `Game/Game.lpak` (XChaCha20-Poly1305),
-    /// omitting plain-text `.lualum`/`.luau`/`.lua` files from the exported folder.
+    /// omitting plain-text `.pluto` files from the exported folder.
     bool packAndEncrypt = false;
     /// Optional custom encryption key for `Game.lpak` (empty = built-in runtime key + random salt).
     std::string encryptionPassphrase;
@@ -65,3 +65,4 @@ struct GameExport {
 [[nodiscard]] Result<std::filesystem::path> exportGame(const GameExport& request);
 
 } // namespace lumora::app
+

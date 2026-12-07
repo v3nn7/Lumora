@@ -53,7 +53,7 @@ public:
                            glm::vec3* outTarget)>
             setCamera;
         std::function<void(const QString& relativePath)> onMaterialWritten;
-        std::function<bool(const std::string& code, std::string& error)> runLuauConsole;
+        std::function<bool(const std::string& code, std::string& error)> runPlutoConsole;
         app::LogBridge* logBridge = nullptr;
     };
 
@@ -105,3 +105,4 @@ private:
 };
 
 } // namespace lumora::editor
+

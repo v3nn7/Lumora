@@ -8,7 +8,7 @@
 #include "editor/MaterialEditor.hpp"
 #include "assets/AssetLibrary.hpp"
 #include "common/ProjectUi.hpp"
-#include "runtime/LuaScript.hpp"
+#include "runtime/PlutoScript.hpp"
 #include "scene/ComponentRegistry.hpp"
 #include "scene/Prefab.hpp"
 #include "scene/Scene.hpp"
@@ -286,7 +286,7 @@ void InspectorPanel::setProject(AssetLibrary* assets, QString projectRoot) {
 
 void InspectorPanel::showAsset(const QString& absolutePath) {
     const bool material = absolutePath.endsWith(QString::fromLatin1(kMaterialExtension));
-    const bool luaObj = absolutePath.endsWith(QLatin1String(".lobj"), Qt::CaseInsensitive);
+    const bool luaObj = absolutePath.endsWith(QLatin1String(".pobj"), Qt::CaseInsensitive);
     if (!material && !luaObj && assetPath_.isEmpty()) return;  // nothing to show for this file
     assetPath_ = (material || luaObj) ? absolutePath : QString();
     connect(&ctx_, &EditorContext::mode2DChanged, this, [this](bool) { rebuild(); });
@@ -342,11 +342,11 @@ void InspectorPanel::buildMaterialAsset() {
 
 namespace {
 
-void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<LuaParamDecl>& decls,
+void buildPlutoExportsForm(QWidget* owner, QFormLayout* form, const std::vector<PlutoParamDecl>& decls,
                          const nlohmann::json& valuesObj, const std::vector<std::pair<std::string, float>>& legacyParams,
                          const Scene* scene, const QString& projectRoot,
                          std::function<void(const std::string&, const nlohmann::json&)> onWrite) {
-    auto readNumber = [&](const LuaParamDecl& d) -> float {
+    auto readNumber = [&](const PlutoParamDecl& d) -> float {
         if (valuesObj.is_object() && valuesObj.contains(d.name) && valuesObj[d.name].is_number()) {
             return valuesObj[d.name].get<float>();
         }
@@ -358,13 +358,13 @@ void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<Lu
         }
         return d.defaultValue;
     };
-    auto readString = [&](const LuaParamDecl& d) -> std::string {
+    auto readString = [&](const PlutoParamDecl& d) -> std::string {
         if (valuesObj.is_object() && valuesObj.contains(d.name) && valuesObj[d.name].is_string()) {
             return valuesObj[d.name].get<std::string>();
         }
         return d.defaultString;
     };
-    auto readVec3 = [&](const LuaParamDecl& d) -> glm::vec3 {
+    auto readVec3 = [&](const PlutoParamDecl& d) -> glm::vec3 {
         if (valuesObj.is_object() && valuesObj.contains(d.name) && valuesObj[d.name].is_array() &&
             valuesObj[d.name].size() == 3) {
             const auto& a = valuesObj[d.name];
@@ -375,13 +375,13 @@ void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<Lu
         return {d.defaultVec3[0], d.defaultVec3[1], d.defaultVec3[2]};
     };
 
-    for (const LuaParamDecl& decl : decls) {
+    for (const PlutoParamDecl& decl : decls) {
         const std::string key = decl.name;
         const QString label = QString::fromStdString(decl.name);
         switch (decl.kind) {
-            case LuaParamDecl::Kind::Bool: {
+            case PlutoParamDecl::Kind::Bool: {
                 auto* cb = new QCheckBox;
-                cb->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                cb->setObjectName(QStringLiteral("plutoParam_%1").arg(label));
                 cb->setChecked(readNumber(decl) != 0.0f);
                 QObject::connect(cb, &QCheckBox::toggled, owner, [onWrite, key](bool checked) {
                     onWrite(key, nlohmann::json(checked));
@@ -389,10 +389,10 @@ void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<Lu
                 form->addRow(label, cb);
                 break;
             }
-            case LuaParamDecl::Kind::Number: {
+            case PlutoParamDecl::Kind::Number: {
                 const float initial = readNumber(decl);
                 auto* spin = new QDoubleSpinBox;
-                spin->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                spin->setObjectName(QStringLiteral("plutoParam_%1").arg(label));
                 spin->setDecimals(3);
                 spin->setRange(decl.hasRange ? decl.minValue : -1e6, decl.hasRange ? decl.maxValue : 1e6);
                 spin->setSingleStep(decl.hasRange ? (decl.maxValue - decl.minValue) * 0.02 : 0.25);
@@ -437,16 +437,16 @@ void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<Lu
                 }
                 break;
             }
-            case LuaParamDecl::Kind::String: {
+            case PlutoParamDecl::Kind::String: {
                 auto* edit = new QLineEdit(QString::fromStdString(readString(decl)));
-                edit->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                edit->setObjectName(QStringLiteral("plutoParam_%1").arg(label));
                 QObject::connect(edit, &QLineEdit::editingFinished, owner, [edit, onWrite, key] {
                     onWrite(key, nlohmann::json(edit->text().toStdString()));
                 });
                 form->addRow(label, edit);
                 break;
             }
-            case LuaParamDecl::Kind::Vec3: {
+            case PlutoParamDecl::Kind::Vec3: {
                 const glm::vec3 v = readVec3(decl);
                 auto* row = new QHBoxLayout;
                 row->setContentsMargins(0, 0, 0, 0);
@@ -470,10 +470,10 @@ void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<Lu
                 form->addRow(label, row);
                 break;
             }
-            case LuaParamDecl::Kind::Color: {
+            case PlutoParamDecl::Kind::Color: {
                 glm::vec3 c = glm::clamp(readVec3(decl), glm::vec3(0.0f), glm::vec3(1.0f));
                 auto* btn = new QPushButton;
-                btn->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                btn->setObjectName(QStringLiteral("plutoParam_%1").arg(label));
                 auto updateBtn = [btn](const glm::vec3& col) {
                     const QColor qc = QColor::fromRgbF(col.x, col.y, col.z);
                     btn->setText(qc.name(QColor::HexRgb));
@@ -492,9 +492,9 @@ void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<Lu
                 form->addRow(label, btn);
                 break;
             }
-            case LuaParamDecl::Kind::Entity: {
+            case PlutoParamDecl::Kind::Entity: {
                 auto* combo = new QComboBox;
-                combo->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                combo->setObjectName(QStringLiteral("plutoParam_%1").arg(label));
                 combo->addItem(QObject::tr("(None)"), QString());
                 const std::string curRef = readString(decl);
                 if (scene != nullptr) {
@@ -513,14 +513,14 @@ void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<Lu
                 form->addRow(label, combo);
                 break;
             }
-            case LuaParamDecl::Kind::Prefab:
-            case LuaParamDecl::Kind::Object: {
-                const bool isObj = decl.kind == LuaParamDecl::Kind::Object;
+            case PlutoParamDecl::Kind::Prefab:
+            case PlutoParamDecl::Kind::Object: {
+                const bool isObj = decl.kind == PlutoParamDecl::Kind::Object;
                 auto* row = new QHBoxLayout;
                 row->setContentsMargins(0, 0, 0, 0);
                 row->setSpacing(4);
                 auto* edit = new QLineEdit(QString::fromStdString(readString(decl)));
-                edit->setObjectName(QStringLiteral("luaParam_%1").arg(label));
+                edit->setObjectName(QStringLiteral("plutoParam_%1").arg(label));
                 auto* browse = new QPushButton(QObject::tr("…"));
                 browse->setFixedWidth(28);
                 QObject::connect(edit, &QLineEdit::editingFinished, owner, [edit, onWrite, key] {
@@ -528,7 +528,7 @@ void buildLuaExportsForm(QWidget* owner, QFormLayout* form, const std::vector<Lu
                 });
                 QObject::connect(browse, &QPushButton::clicked, owner, [owner, edit, projectRoot, isObj, onWrite, key] {
                     const QString start = projectRoot.isEmpty() ? QDir::currentPath() : projectRoot;
-                    const QString filter = isObj ? QObject::tr("LuaLum Objects (*.lobj)") : QObject::tr("Prefabs (*.lprefab)");
+                    const QString filter = isObj ? QObject::tr("Pluto Objects (*.pobj)") : QObject::tr("Prefabs (*.lprefab)");
                     const QString picked = QFileDialog::getOpenFileName(owner, QObject::tr("Choose Asset"), start, filter);
                     if (picked.isEmpty()) return;
                     QString rel = projectRoot.isEmpty() ? picked : QDir(projectRoot).relativeFilePath(picked);
@@ -557,9 +557,9 @@ void InspectorPanel::rebuild() {
     ++rebuildCount_;
     clearContent();
     if (!assetPath_.isEmpty()) {
-        if (assetPath_.endsWith(QLatin1String(".lobj"), Qt::CaseInsensitive)) {
+        if (assetPath_.endsWith(QLatin1String(".pobj"), Qt::CaseInsensitive)) {
             const QString relative = QDir(projectRoot_).relativeFilePath(assetPath_);
-            auto* title = new QLabel(QFileInfo(assetPath_).completeBaseName() + QStringLiteral("  (LuaLumObject)"));
+            auto* title = new QLabel(QFileInfo(assetPath_).completeBaseName() + QStringLiteral("  (PlutoObject)"));
             title->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 11pt; padding: 2px;"));
             contentLayout_->addWidget(title);
             auto* pathLbl = new QLabel(relative);
@@ -576,14 +576,14 @@ void InspectorPanel::rebuild() {
                 }
             }
             const std::string scriptRel = doc.value("script", std::string{});
-            auto* section = new Section(tr("LuaLum Object Data"), app::theme::icon(QStringLiteral("code")), false);
+            auto* section = new Section(tr("Pluto Object Data"), app::theme::icon(QStringLiteral("code")), false);
             auto* form = makeForm(section->body());
 
             auto* scriptRow = new QHBoxLayout;
             scriptRow->setContentsMargins(0, 0, 0, 0);
             scriptRow->setSpacing(4);
             auto* scriptEdit = new QLineEdit(QString::fromStdString(scriptRel));
-            scriptEdit->setObjectName(QStringLiteral("lobjScriptEdit"));
+            scriptEdit->setObjectName(QStringLiteral("pobjScriptEdit"));
             auto* browseScript = new QPushButton(tr("…"));
             browseScript->setFixedWidth(28);
             auto saveDoc = [assetPath = assetPath_](const nlohmann::json& updated) {
@@ -605,7 +605,7 @@ void InspectorPanel::rebuild() {
             connect(browseScript, &QPushButton::clicked, this, [this, doc, scriptEdit, saveDoc]() mutable {
                 const QString start = projectRoot_.isEmpty() ? QDir::currentPath() : projectRoot_;
                 const QString picked =
-                    QFileDialog::getOpenFileName(this, tr("Choose LuaLum Script"), start, tr("Scripts (*.lualum *.luau *.lua)"));
+                    QFileDialog::getOpenFileName(this, tr("Choose Pluto Script"), start, tr("Scripts (*.pluto *.lua)"));
                 if (picked.isEmpty()) return;
                 QString rel = projectRoot_.isEmpty() ? picked : QDir(projectRoot_).relativeFilePath(picked);
                 rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
@@ -626,10 +626,10 @@ void InspectorPanel::rebuild() {
                 if (sf.open(QIODevice::ReadOnly | QIODevice::Text)) {
                     const QByteArray bytes = sf.readAll();
                     const auto decls =
-                        parseLuaLumParams(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+                        parsePlutoParams(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
                     const nlohmann::json vals =
                         (doc.contains("values") && doc["values"].is_object()) ? doc["values"] : nlohmann::json::object();
-                    buildLuaExportsForm(this, form, decls, vals, {}, ctx_.scene(), projectRoot_,
+                    buildPlutoExportsForm(this, form, decls, vals, {}, ctx_.scene(), projectRoot_,
                                         [assetPath = assetPath_](const std::string& key, const nlohmann::json& val) {
                                             nlohmann::json cur = nlohmann::json::object();
                                             {
@@ -909,7 +909,7 @@ void InspectorPanel::buildEntity() {
             actions->setContentsMargins(0, 2, 0, 0);
             actions->setSpacing(6);
             auto* choose = new QPushButton(app::theme::icon(QStringLiteral("open")), tr("Choose Script…"));
-            choose->setToolTip(tr("Choose a LuaLum (.lualum/.lua) or Visual Script (.lgraph) file"));
+            choose->setToolTip(tr("Choose a Pluto (.pluto/.lua) or Visual Script (.lgraph) file"));
             auto* open = new QPushButton(app::theme::icon(QStringLiteral("code")), tr("Edit Script"));
             open->setObjectName(QStringLiteral("editScript"));
             auto updateOpen = [this, id, open] {
@@ -917,7 +917,7 @@ void InspectorPanel::buildEntity() {
                 const entt::entity ent = s ? s->findByUuid(id) : entt::entity{entt::null};
                 const auto* sc = ent != entt::null ? s->registry().try_get<ScriptComponent>(ent) : nullptr;
                 const bool valid = sc != nullptr &&
-                                   (sc->behaviour.ends_with(".lualum") || sc->behaviour.ends_with(".luau") || sc->behaviour.ends_with(".lua") || sc->behaviour.ends_with(".lgraph"));
+                                   (sc->behaviour.ends_with(".pluto") || sc->behaviour.ends_with(".lua") || sc->behaviour.ends_with(".lgraph"));
                 open->setEnabled(valid && !projectRoot_.isEmpty());
             };
             updateOpen();
@@ -948,14 +948,14 @@ void InspectorPanel::buildEntity() {
             actions->addWidget(open);
             form->addRow(QString(), actions);
 
-            // Auto-generated Inspector controls for LuaLum `--@export` / `--@param` / `self:param(...)` declarations.
+            // Auto-generated Inspector controls for Pluto `--@export` / `--@param` / `self:param(...)` declarations.
             if (const auto* sc = scene.registry().try_get<ScriptComponent>(e);
                 sc != nullptr && !sc->behaviour.empty() && !projectRoot_.isEmpty() &&
-                (sc->behaviour.ends_with(".lualum") || sc->behaviour.ends_with(".luau") || sc->behaviour.ends_with(".lua"))) {
+                (sc->behaviour.ends_with(".pluto") || sc->behaviour.ends_with(".lua"))) {
                 QFile scriptFile(QDir(projectRoot_).filePath(QString::fromStdString(sc->behaviour)));
                 if (scriptFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
                     const QByteArray bytes = scriptFile.readAll();
-                    const auto decls = parseLuaLumParams(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+                    const auto decls = parsePlutoParams(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
                     const FieldDesc* paramsField = desc.findField("parameters");
                     const FieldDesc* exportsField = desc.findField("exportedJson");
                     if (!decls.empty() && (paramsField != nullptr || exportsField != nullptr)) {
@@ -965,10 +965,10 @@ void InspectorPanel::buildEntity() {
                             const auto parsed = nlohmann::json::parse(sc->exportedJson, nullptr, false);
                             if (parsed.is_object()) existingJson = parsed;
                         }
-                        auto* header = new QLabel(tr("LuaLum Fields (@export / @param)"));
+                        auto* header = new QLabel(tr("Pluto Fields (@export / @param)"));
                         header->setProperty("muted", true);
                         form->addRow(header);
-                        buildLuaExportsForm(
+                        buildPlutoExportsForm(
                             this, form, decls, existingJson, existing, &scene, projectRoot_,
                             [this, id, &desc, paramsField, exportsField, decls](const std::string& key, const nlohmann::json& val) {
                                 Scene* s = ctx_.scene();
@@ -976,9 +976,9 @@ void InspectorPanel::buildEntity() {
                                 const auto* cur = ent != entt::null ? s->registry().try_get<ScriptComponent>(ent) : nullptr;
                                 if (cur == nullptr) return;
                                 bool isNumericOrBool = false;
-                                for (const LuaParamDecl& d : decls) {
+                                for (const PlutoParamDecl& d : decls) {
                                     if (d.name == key &&
-                                        (d.kind == LuaParamDecl::Kind::Number || d.kind == LuaParamDecl::Kind::Bool)) {
+                                        (d.kind == PlutoParamDecl::Kind::Number || d.kind == PlutoParamDecl::Kind::Bool)) {
                                         isNumericOrBool = true;
                                         break;
                                     }
@@ -1352,3 +1352,4 @@ void openPhysicsLayersDialog(EditorContext& ctx, QWidget* parent) {
 }
 
 } // namespace lumora::editor
+

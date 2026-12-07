@@ -24,8 +24,8 @@
 namespace lumora {
 
 class AnimationSystem;
-class LuaHost;
-class LuaInstance;
+class PlutoHost;
+class PlutoInstance;
 namespace visual {
 class Graph;
 class GraphInstance;
@@ -44,12 +44,12 @@ struct ScriptComponent;
 
 /// The behaviour instances of one simulation: one per entity with a ScriptComponent. A
 /// behaviour is one of two kinds, chosen by the Behaviour field:
-///   - "Scripts/Player.lua": a Lua script (runtime/LuaScript.hpp), reloaded when the file changes;
+///   - "Scripts/Player.pluto": a Pluto script (runtime/PlutoScript.hpp), reloaded when the file changes;
 ///   - "Content/Door.lgraph": a visual script (runtime/VisualScript.hpp), reloaded likewise.
 /// Instances are created (and start() runs) on the first update.
 class ScriptRunner {
 public:
-    enum class Kind { Lua, Graph, Unsupported };
+    enum class Kind { Pluto, Graph, Unsupported };
     [[nodiscard]] static Kind kindOf(std::string_view behaviour) noexcept;
 
     ScriptRunner(Scene& scene, const InputState* input);
@@ -82,7 +82,7 @@ public:
     /// 1 if a behaviour asked for the game menu since the last call, 2 for its settings page, else 0.
     [[nodiscard]] int takeMenuRequest() noexcept { return std::exchange(context_.menuRequested, 0); }
     void setMenuOpen(bool open) noexcept { context_.menuOpen = open; }
-    /// Per-frame LuaLum VM & scripting telemetry exposed to the editor Profiler.
+    /// Per-frame Pluto VM & scripting telemetry exposed to the editor Profiler.
     struct Stats {
         double updateMs = 0.0;
         double gcMs = 0.0;
@@ -100,11 +100,11 @@ public:
     bool openUiDocument(const std::string& key, UiDocument document) {
         return context_.screens.openDocument(key, std::move(document));
     }
-    /// Immediately hot-reloads a Luau (.luau/.lua) script or shared module in a running simulation
+    /// Immediately hot-reloads a Pluto (.pluto) script or shared module in a running simulation
     /// without stopping Play mode. Returns true if at least one behaviour was reloaded.
     bool reloadScript(const std::filesystem::path& file);
-    /// Executes a Luau snippet inside this runner's LuaHost (creating it if needed).
-    bool runLua(const std::string& code, std::string& error);
+    /// Executes a Pluto snippet inside this runner's PlutoHost (creating it if needed).
+    bool runPluto(const std::string& code, std::string& error);
     /// Destroys every behaviour instance; new ones are created on the next update (after the
     /// scene was replaced).
     void restart();
@@ -145,7 +145,7 @@ private:
         std::uint64_t entity;
         std::string behaviour;
         Kind kind;
-        std::unique_ptr<LuaInstance> lua;
+        std::unique_ptr<PlutoInstance> pluto;
         std::unique_ptr<visual::GraphInstance> graph;
     };
     // Lua and visual script behaviours behind one interface; false = failed (then disabled).
@@ -171,7 +171,7 @@ private:
     Scene& scene_;
     Context context_;
     script::EngineApi api_{};
-    std::unique_ptr<LuaHost> lua_;  // created with the first Lua behaviour
+    std::unique_ptr<PlutoHost> pluto_;  // created with the first Pluto behaviour
     struct GraphEntry {
         std::shared_ptr<const visual::Graph> graph;  // null: failed to load
         std::filesystem::file_time_type modified;

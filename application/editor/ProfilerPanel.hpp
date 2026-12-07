@@ -32,7 +32,7 @@ private:
     std::deque<double> samples_;
 };
 
-/// CPU/GPU timings (GPU per render-graph pass from timestamp queries), draw statistics, LuaLum VM and VRAM.
+/// CPU/GPU timings (GPU per render-graph pass from timestamp queries), draw statistics, Pluto VM and VRAM.
 class LUMORA_EDITOR_API ProfilerPanel final : public QWidget {
     Q_OBJECT
 public:
@@ -62,7 +62,7 @@ private:
     QLabel* fps_ = nullptr;
     QLabel* cpu_ = nullptr;
     QLabel* gpu_ = nullptr;
-    QLabel* lualum_ = nullptr;
+    QLabel* Pluto_ = nullptr;
     QLabel* scene_ = nullptr;
     QTreeWidget* passes_ = nullptr;
     QProgressBar* vram_ = nullptr;
@@ -73,3 +73,4 @@ private:
 };
 
 } // namespace lumora::editor
+

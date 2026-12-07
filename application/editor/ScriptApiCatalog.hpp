@@ -18,7 +18,7 @@ struct ScriptApiEntry {
         Tag,          // "Player", "Enemy", "Ground", ...
         PhysicsLayer, // "Default", "Player", "Enemy", "Projectile", "Ground", ...
         AudioBus,     // "Master", "Music", "SFX", "UI", "Voice"
-        LuaLumMember, // LuaLum.extend, LuaLum.Signal, LuaLum.Tween, ...
+        PlutoMember, // Pluto.extend, Pluto.Signal, Pluto.Tween, ...
     };
     Scope scope;
     const char* name;       // what is typed and matched
@@ -29,3 +29,4 @@ struct ScriptApiEntry {
 [[nodiscard]] LUMORA_EDITOR_API std::span<const ScriptApiEntry> scriptApi();
 
 } // namespace lumora::editor
+

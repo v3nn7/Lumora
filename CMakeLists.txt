@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 project(Lumora
-    VERSION 0.4.0
+    VERSION 0.4.1
     DESCRIPTION "Lumora Engine - high-fidelity real-time 3D engine"
     LANGUAGES CXX)
 

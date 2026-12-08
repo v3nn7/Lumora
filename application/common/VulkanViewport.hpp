@@ -166,6 +166,8 @@ private:
     bool clickFocus_ = false;  // last click landed in the viewport
     bool pressConsumed_ = false;
     bool looking_ = false;
+    bool scriptCursorLocked_ = false;
+    bool scriptCursorVisible_ = true;
     bool canWarpCursor_ = false;
     bool failed_ = false;
     bool vsync_ = true;

@@ -333,4 +333,54 @@ entt::entity Scene::cloneRecursive(entt::entity source, entt::entity newParent) 
     return copy;
 }
 
+void Scene::setProceduralMesh(const std::string& key, MeshData data) {
+    auto shared = std::make_shared<const MeshData>(std::move(data));
+    auto it = proceduralMeshes_.find(key);
+    if (it == proceduralMeshes_.end()) {
+        proceduralMeshes_.emplace(key, ProceduralMeshEntry{std::move(shared), 1});
+    } else {
+        it->second.data = std::move(shared);
+        ++it->second.version;
+    }
+}
+
+const Scene::ProceduralMeshEntry* Scene::proceduralMesh(const std::string& key) const {
+    const auto it = proceduralMeshes_.find(key);
+    return it != proceduralMeshes_.end() ? &it->second : nullptr;
+}
+
+void Scene::setProceduralInstances(entt::entity entity, std::vector<ProceduralInstance> instances) {
+    if (instances.empty()) {
+        proceduralInstances_.erase(entity);
+    } else {
+        proceduralInstances_[entity] = std::move(instances);
+    }
+}
+
+const std::vector<Scene::ProceduralInstance>* Scene::proceduralInstances(entt::entity entity) const {
+    const auto it = proceduralInstances_.find(entity);
+    return it != proceduralInstances_.end() ? &it->second : nullptr;
+}
+
+void Scene::clearProceduralInstances(entt::entity entity) { proceduralInstances_.erase(entity); }
+
+void Scene::setProceduralTexture(const std::string& key, std::uint32_t width, std::uint32_t height,
+                                 std::vector<std::uint8_t> rgba) {
+    auto shared = std::make_shared<const std::vector<std::uint8_t>>(std::move(rgba));
+    auto it = proceduralTextures_.find(key);
+    if (it == proceduralTextures_.end()) {
+        proceduralTextures_.emplace(key, ProceduralTextureEntry{width, height, std::move(shared), 1});
+    } else {
+        it->second.width = width;
+        it->second.height = height;
+        it->second.rgba = std::move(shared);
+        ++it->second.version;
+    }
+}
+
+const Scene::ProceduralTextureEntry* Scene::proceduralTexture(const std::string& key) const {
+    const auto it = proceduralTextures_.find(key);
+    return it != proceduralTextures_.end() ? &it->second : nullptr;
+}
+
 } // namespace lumora

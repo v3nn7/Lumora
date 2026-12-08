@@ -507,9 +507,10 @@ struct OscillatorComponent {
 
 /// Runs a Luau script (Scripts/Player.luau / .lua) or Visual Script (Content/Logic.lgraph) while the simulation runs.
 struct ScriptComponent {
-    std::string behaviour;     // project-relative path to a .lualum, .luau, .lua, or .lgraph file
+    std::string behaviour;     // project-relative path to a .pluto, .lua, or .lgraph file
     std::string parameters;    // "speed=4, jump=6": numbers the behaviour reads with param()
     std::string exportedJson;  // JSON object of typed --@export field overrides
+    bool enabled = true;
 };
 
 /// Shares the entity between the players of a network game (runtime/net/NetSession.hpp): its
@@ -604,6 +605,7 @@ struct ColliderComponent {
     glm::vec3 offset{0.0f};  // local-space centre offset
     /// A trigger does not block anything; touching it is reported to scripts (onCollision).
     bool isTrigger = false;
+    bool enabled = true;
 };
 
 /// 2D rigid body simulated in the XY plane (Z position and X/Y rotations locked).
@@ -623,6 +625,7 @@ struct BoxCollider2DComponent {
     glm::vec2 size{1.0f, 1.0f};
     glm::vec2 offset{0.0f, 0.0f};
     bool isTrigger = false;
+    bool enabled = true;
 };
 
 /// 2D circle collider in the entity's local XY plane.
@@ -630,6 +633,7 @@ struct CircleCollider2DComponent {
     float radius = 0.5f;
     glm::vec2 offset{0.0f, 0.0f};
     bool isTrigger = false;
+    bool enabled = true;
 };
 
 /// Scene-wide settings stored alongside entities.

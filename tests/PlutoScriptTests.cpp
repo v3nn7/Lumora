@@ -949,3 +949,130 @@ end
     EXPECT_NEAR(w.scene.registry().get<TransformComponent>(e).position.y, 2.0f, 1e-4f);
 }
 
+TEST(PlutoScript, CustomRuntimeMeshBuffersCanBeCreatedAndUpdated) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/ProcMesh.pluto", R"(
+function start()
+    local ok = setMesh(
+        { vec3(0, 0, 0), vec3(1, 0, 0), vec3(0, 1, 0) },
+        { 0, 1, 2 }
+    )
+    assert(ok)
+    local bad = setMesh({ 0, 0, 0, 1, 0, 0, 0, 1, 0 }, { 0, 1, 99 })
+    assert(not bad)
+    self_other = instance.new("Empty")
+    assert(setMeshOf(self_other, { 0,0,0, 2,0,0, 2,0,2, 0,0,2 }, { 0,1,2, 0,2,3 }))
+end
+
+function update(dt)
+    setMesh({ vec3(0, 0, 0), vec3(2, 0, 0), vec3(0, 2, 0) }, { 0, 1, 2 })
+end
+)");
+    const entt::entity e = w.add("Proc", "Scripts/ProcMesh.pluto");
+    w.start();
+    w.sim->step();
+    const auto& mr = w.scene.registry().get<MeshRendererComponent>(e);
+    ASSERT_TRUE(mr.meshAsset.starts_with("runtime://mesh/"));
+    const auto* proc = w.scene.proceduralMesh(mr.meshAsset);
+    ASSERT_NE(proc, nullptr);
+    ASSERT_NE(proc->data, nullptr);
+    EXPECT_EQ(proc->data->vertices.size(), 3u);
+    EXPECT_EQ(proc->data->indices.size(), 3u);
+    EXPECT_GE(proc->version, 2u);
+    EXPECT_FLOAT_EQ(proc->data->bounds.max.x, 2.0f);
+}
+
+TEST(PlutoScript, CursorInstancingScaleOfAndVisibilityEnabledWork) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/EngineExtras.pluto", R"(
+function start()
+    setCursorLocked(true)
+    assert(cursorLocked())
+    setCursorVisible(false)
+    assert(not cursorVisible())
+
+    local box = instance.new("Cube")
+    setScaleOf(box, vec3(2, 3, 4))
+    local sc = scaleOf(box)
+    assert(sc.x == 2 and sc.y == 3 and sc.z == 4)
+
+    setVisibleOf(box, false)
+    assert(not isVisible(box))
+    setVisibleOf(box, true)
+    assert(isVisible(box))
+
+    setEnabledOf(box, false)
+    assert(not isEnabled(box))
+
+    assert(setInstancesOf(box, { vec3(0, 0, 0), vec3(5, 0, 0), vec3(10, 0, 0) },
+                               { vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, 0, 1) }))
+end
+)");
+    const entt::entity e = w.add("Driver", "Scripts/EngineExtras.pluto");
+    (void)e;
+    w.start();
+    w.sim->step();
+    EXPECT_TRUE(w.scene.cursorLocked());
+    EXPECT_FALSE(w.scene.cursorVisible());
+}
+
+TEST(PlutoScript, HierarchyLightCameraOverlapTextureAndCapsuleWork) {
+    LuaWorld w;
+    write(w.dir.path() / "Scripts/FullEngine.pluto", R"(
+function start()
+    local cap = instance.new("Capsule")
+    setPositionOf(cap, vec3(10, 0, 0))
+    local child = instance.new("Cube")
+    setPositionOf(child, vec3(0, 2, 0))
+    assert(setParent(cap, child))
+    assert(parentOf(child) == cap)
+    assert(#childrenOf(cap) == 1)
+    local wp = worldPosition(child)
+    assert(wp.x == 10 and wp.y == 2)
+
+    local light = instance.new("Light")
+    assert(setLightColor(vec3(1, 0.5, 0.25), light))
+    assert(setLightIntensity(8, light))
+    assert(setLightRange(25, light))
+
+    local cam = instance.new("Camera")
+    assert(setCameraFov(90, cam))
+    assert(cameraFov(cam) == 90)
+    assert(setMainCamera(cam))
+
+    assert(setTextureData(2, 2, {
+        255,0,0,255, 0,255,0,255,
+        0,0,255,255, 255,255,255,255
+    }, child))
+end
+
+function update(dt)
+    local hits = overlapSphere(vec3(10, 0, 0), 3.0)
+    setPosition(vec3(#hits, 0, 0))
+end
+)");
+    const entt::entity driver = w.add("Driver", "Scripts/FullEngine.pluto");
+    w.start();
+    w.sim->step();
+    w.sim->step();
+    EXPECT_EQ(w.sim->scriptInstances(), 1u);
+    EXPECT_GE(w.position(driver).x, 1.0f);
+    auto findNamed = [&](std::string_view n) -> entt::entity {
+        for (auto [ent, nc] : w.scene.registry().view<NameComponent>().each()) {
+            if (nc.name == n) return ent;
+        }
+        return entt::null;
+    };
+    const entt::entity cap = findNamed("Capsule");
+    ASSERT_TRUE(cap != entt::null);
+    EXPECT_EQ(w.scene.registry().get<MeshRendererComponent>(cap).mesh, MeshPrimitive::Capsule);
+    const entt::entity child = findNamed("Cube");
+    ASSERT_TRUE(child != entt::null);
+    const auto& mr = w.scene.registry().get<MeshRendererComponent>(child);
+    ASSERT_TRUE(mr.baseColorTexture.starts_with("runtime://tex/"));
+    const auto* pt = w.scene.proceduralTexture(mr.baseColorTexture);
+    ASSERT_NE(pt, nullptr);
+    EXPECT_EQ(pt->width, 2u);
+    EXPECT_EQ(pt->height, 2u);
+}
+

@@ -22,6 +22,8 @@
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -1209,8 +1211,9 @@ struct PhysicsWorld::Impl {
     void syncBodies() {
         auto& reg = scene.registry();
         auto hasAnyCollider = [&](entt::entity e) {
-            return reg.all_of<ColliderComponent>(e) || reg.all_of<BoxCollider2DComponent>(e) ||
-                   reg.all_of<CircleCollider2DComponent>(e) ||
+            return (reg.all_of<ColliderComponent>(e) && reg.get<ColliderComponent>(e).enabled) ||
+                   (reg.all_of<BoxCollider2DComponent>(e) && reg.get<BoxCollider2DComponent>(e).enabled) ||
+                   (reg.all_of<CircleCollider2DComponent>(e) && reg.get<CircleCollider2DComponent>(e).enabled) ||
                    (reg.all_of<TilemapComponent>(e) && reg.get<TilemapComponent>(e).generateColliders);
         };
         JPH::BodyInterface& bi = system.GetBodyInterface();
@@ -1246,19 +1249,19 @@ struct PhysicsWorld::Impl {
             ++it;
         }
         for (auto e : reg.view<ColliderComponent>()) {
-            if (!bodies.contains(e)) {
+            if (reg.get<ColliderComponent>(e).enabled && !bodies.contains(e)) {
                 createBody(e);
                 changed = true;
             }
         }
         for (auto e : reg.view<BoxCollider2DComponent>()) {
-            if (!bodies.contains(e)) {
+            if (reg.get<BoxCollider2DComponent>(e).enabled && !bodies.contains(e)) {
                 createBody2D(e);
                 changed = true;
             }
         }
         for (auto e : reg.view<CircleCollider2DComponent>()) {
-            if (!bodies.contains(e)) {
+            if (reg.get<CircleCollider2DComponent>(e).enabled && !bodies.contains(e)) {
                 createBody2D(e);
                 changed = true;
             }
@@ -1505,6 +1508,65 @@ bool PhysicsWorld::addForce(entt::entity entity, const glm::vec3& force, bool im
     }
     bi.ActivateBody(it->second.id);
     return true;
+}
+
+glm::vec3 PhysicsWorld::angularVelocity(entt::entity entity) const {
+    const auto it = impl_->bodies.find(entity);
+    if (it == impl_->bodies.end() || it->second.motion != BodyMotion::Dynamic) return glm::vec3(0.0f);
+    return fromJolt(impl_->system.GetBodyInterface().GetAngularVelocity(it->second.id));
+}
+
+bool PhysicsWorld::setAngularVelocity(entt::entity entity, const glm::vec3& velocity) {
+    auto it = impl_->bodies.find(entity);
+    if (it == impl_->bodies.end()) {
+        impl_->syncBodies();
+        it = impl_->bodies.find(entity);
+    }
+    if (it == impl_->bodies.end() || it->second.motion != BodyMotion::Dynamic) return false;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    bi.SetAngularVelocity(it->second.id, toJolt(velocity));
+    bi.ActivateBody(it->second.id);
+    return true;
+}
+
+bool PhysicsWorld::addTorque(entt::entity entity, const glm::vec3& torque, bool impulse) {
+    auto it = impl_->bodies.find(entity);
+    if (it == impl_->bodies.end()) {
+        impl_->syncBodies();
+        it = impl_->bodies.find(entity);
+    }
+    if (it == impl_->bodies.end() || it->second.motion != BodyMotion::Dynamic) return false;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    if (impulse) {
+        bi.AddAngularImpulse(it->second.id, toJolt(torque));
+    } else {
+        bi.AddTorque(it->second.id, toJolt(torque));
+    }
+    bi.ActivateBody(it->second.id);
+    return true;
+}
+
+std::vector<entt::entity> PhysicsWorld::overlapSphere(const glm::vec3& origin, float radius,
+                                                      std::uint32_t layerMask) const {
+    std::vector<entt::entity> hits;
+    if (radius <= 0.0f || layerMask == 0u) return hits;
+    const JPH::SphereShape sphere(radius);
+    JPH::CollideShapeSettings settings;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+    const LayerMaskObjectFilter layerFilter(layerMask);
+    impl_->system.GetNarrowPhaseQuery().CollideShape(
+        &sphere, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(toJolt(origin)), settings, JPH::RVec3::sZero(),
+        collector, {}, layerFilter);
+    for (const JPH::CollideShapeResult& r : collector.mHits) {
+        JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), r.mBodyID2);
+        if (!lock.Succeeded()) continue;
+        const auto raw = static_cast<std::uint32_t>(lock.GetBody().GetUserData());
+        const entt::entity e = static_cast<entt::entity>(raw);
+        if (impl_->scene.registry().valid(e) && std::find(hits.begin(), hits.end(), e) == hits.end()) {
+            hits.push_back(e);
+        }
+    }
+    return hits;
 }
 
 std::optional<PhysicsWorld::RayHit> PhysicsWorld::raycast(const glm::vec3& origin, const glm::vec3& direction,

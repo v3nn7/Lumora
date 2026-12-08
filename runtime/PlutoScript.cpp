@@ -762,6 +762,381 @@ int lCreateEntity(lua_State* L) {
     return 1;
 }
 
+bool readVec3Array(lua_State* L, int idx, std::vector<float>& out) {
+    if (!lua_istable(L, idx)) return false;
+    const lua_Integer n = luaL_len(L, idx);
+    if (n <= 0) return false;
+    lua_rawgeti(L, idx, 1);
+    const bool nested = lua_istable(L, -1);
+    lua_pop(L, 1);
+    if (nested) {
+        out.reserve(static_cast<std::size_t>(n) * 3);
+        for (lua_Integer i = 1; i <= n; ++i) {
+            lua_rawgeti(L, idx, i);
+            if (!lua_istable(L, -1)) {
+                lua_pop(L, 1);
+                return false;
+            }
+            lua_getfield(L, -1, "x");
+            const bool hasNamed = lua_isnumber(L, -1);
+            if (hasNamed) {
+                const float x = static_cast<float>(lua_tonumber(L, -1));
+                lua_getfield(L, -2, "y");
+                const float y = static_cast<float>(lua_tonumber(L, -1));
+                lua_getfield(L, -3, "z");
+                const float z = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 4);
+                out.push_back(x);
+                out.push_back(y);
+                out.push_back(z);
+            } else {
+                lua_pop(L, 1);
+                for (int c = 1; c <= 3; ++c) {
+                    lua_rawgeti(L, -1, c);
+                    out.push_back(static_cast<float>(lua_tonumber(L, -1)));
+                    lua_pop(L, 1);
+                }
+                lua_pop(L, 1);
+            }
+        }
+        return true;
+    }
+    if ((n % 3) != 0) return false;
+    out.reserve(static_cast<std::size_t>(n));
+    for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, idx, i);
+        out.push_back(static_cast<float>(lua_tonumber(L, -1)));
+        lua_pop(L, 1);
+    }
+    return true;
+}
+
+bool readVec2Array(lua_State* L, int idx, std::vector<float>& out) {
+    if (!lua_istable(L, idx)) return false;
+    const lua_Integer n = luaL_len(L, idx);
+    if (n <= 0) return false;
+    lua_rawgeti(L, idx, 1);
+    const bool nested = lua_istable(L, -1);
+    lua_pop(L, 1);
+    if (nested) {
+        out.reserve(static_cast<std::size_t>(n) * 2);
+        for (lua_Integer i = 1; i <= n; ++i) {
+            lua_rawgeti(L, idx, i);
+            if (!lua_istable(L, -1)) {
+                lua_pop(L, 1);
+                return false;
+            }
+            lua_rawgeti(L, -1, 1);
+            const float u = static_cast<float>(lua_tonumber(L, -1));
+            lua_rawgeti(L, -2, 2);
+            const float v = static_cast<float>(lua_tonumber(L, -1));
+            lua_pop(L, 3);
+            out.push_back(u);
+            out.push_back(v);
+        }
+        return true;
+    }
+    if ((n % 2) != 0) return false;
+    out.reserve(static_cast<std::size_t>(n));
+    for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, idx, i);
+        out.push_back(static_cast<float>(lua_tonumber(L, -1)));
+        lua_pop(L, 1);
+    }
+    return true;
+}
+
+int lSetMesh(lua_State* L) {
+    if (api(L).setMesh == nullptr) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const Entity e = checkEntity(L, 1);
+    std::vector<float> positions;
+    if (!readVec3Array(L, 2, positions)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const int vertexCount = static_cast<int>(positions.size() / 3);
+    if (!lua_istable(L, 3)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const lua_Integer idxLen = luaL_len(L, 3);
+    if (idxLen <= 0 || (idxLen % 3) != 0) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    std::vector<std::uint32_t> indices(static_cast<std::size_t>(idxLen));
+    for (lua_Integer i = 1; i <= idxLen; ++i) {
+        lua_rawgeti(L, 3, i);
+        const lua_Integer val = lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        if (val < 0 || val >= vertexCount) {
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+        indices[static_cast<std::size_t>(i - 1)] = static_cast<std::uint32_t>(val);
+    }
+    std::vector<float> normals;
+    const float* normalsPtr = nullptr;
+    if (lua_istable(L, 4) && readVec3Array(L, 4, normals) && static_cast<int>(normals.size() / 3) == vertexCount) {
+        normalsPtr = normals.data();
+    }
+    std::vector<float> uvs;
+    const float* uvsPtr = nullptr;
+    if (lua_istable(L, 5) && readVec2Array(L, 5, uvs) && static_cast<int>(uvs.size() / 2) == vertexCount) {
+        uvsPtr = uvs.data();
+    }
+    const int ok = api(L).setMesh(ctx(L), e, positions.data(), vertexCount, normalsPtr, uvsPtr, indices.data(),
+                                  static_cast<int>(indices.size()));
+    lua_pushboolean(L, ok != 0 ? 1 : 0);
+    return 1;
+}
+
+int lSetInstances(lua_State* L) {
+    if (api(L).setInstances == nullptr) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const Entity e = checkEntity(L, 1);
+    if (lua_isnoneornil(L, 2)) {
+        return pushBool(L, api(L).setInstances(ctx(L), e, nullptr, 0, nullptr) != 0);
+    }
+    if (!lua_istable(L, 2)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const lua_Integer n = luaL_len(L, 2);
+    if (n <= 0) {
+        return pushBool(L, api(L).setInstances(ctx(L), e, nullptr, 0, nullptr) != 0);
+    }
+    std::vector<float> matrices(static_cast<std::size_t>(n) * 16, 0.0f);
+    for (lua_Integer i = 1; i <= n; ++i) {
+        float* m = matrices.data() + static_cast<std::size_t>(i - 1) * 16;
+        lua_rawgeti(L, 2, i);
+        if (!lua_istable(L, -1)) {
+            lua_pop(L, 1);
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+        const lua_Integer elemLen = luaL_len(L, -1);
+        if (elemLen >= 16) {
+            for (int k = 1; k <= 16; ++k) {
+                lua_rawgeti(L, -1, k);
+                m[k - 1] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+            }
+        } else {
+            m[0] = 1.0f;
+            m[5] = 1.0f;
+            m[10] = 1.0f;
+            m[15] = 1.0f;
+            lua_getfield(L, -1, "x");
+            if (lua_isnumber(L, -1)) {
+                m[12] = static_cast<float>(lua_tonumber(L, -1));
+                lua_getfield(L, -2, "y");
+                m[13] = static_cast<float>(lua_tonumber(L, -1));
+                lua_getfield(L, -3, "z");
+                m[14] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 3);
+            } else {
+                lua_pop(L, 1);
+                for (int c = 1; c <= 3; ++c) {
+                    lua_rawgeti(L, -1, c);
+                    m[11 + c] = static_cast<float>(lua_tonumber(L, -1));
+                    lua_pop(L, 1);
+                }
+            }
+        }
+        lua_pop(L, 1);
+    }
+    std::vector<float> colors;
+    const float* colorsPtr = nullptr;
+    if (lua_istable(L, 3) && readVec3Array(L, 3, colors) && static_cast<lua_Integer>(colors.size() / 3) == n) {
+        colorsPtr = colors.data();
+    }
+    return pushBool(L, api(L).setInstances(ctx(L), e, matrices.data(), static_cast<int>(n), colorsPtr) != 0);
+}
+
+int lSetVisible(lua_State* L) {
+    if (api(L).setVisible == nullptr) return pushBool(L, false);
+    const Entity e = checkEntity(L, 1);
+    if (lua_isnoneornil(L, 2)) return pushBool(L, api(L).setVisible(ctx(L), e, -1) != 0);
+    return pushBool(L, api(L).setVisible(ctx(L), e, lua_toboolean(L, 2) ? 1 : 0) != 0);
+}
+
+int lSetEnabled(lua_State* L) {
+    if (api(L).setEnabled == nullptr) return pushBool(L, false);
+    const Entity e = checkEntity(L, 1);
+    if (lua_isnoneornil(L, 2)) return pushBool(L, api(L).setEnabled(ctx(L), e, -1) != 0);
+    return pushBool(L, api(L).setEnabled(ctx(L), e, lua_toboolean(L, 2) ? 1 : 0) != 0);
+}
+
+int lCursor(lua_State* L) {
+    if (api(L).cursor == nullptr) return pushBool(L, false);
+    const int cmd = static_cast<int>(luaL_checkinteger(L, 1));
+    const int val = lua_isnoneornil(L, 2) ? 0 : (lua_toboolean(L, 2) ? 1 : 0);
+    return pushBool(L, api(L).cursor(ctx(L), cmd, val) != 0);
+}
+
+int lSetParent(lua_State* L) {
+    if (api(L).setParent == nullptr) return pushBool(L, false);
+    const Entity child = checkEntity(L, 1);
+    const Entity parent = lua_isnoneornil(L, 2) ? kNoEntity : checkEntity(L, 2);
+    return pushBool(L, api(L).setParent(ctx(L), child, parent) != 0);
+}
+
+int lParentOf(lua_State* L) {
+    if (api(L).parentOf == nullptr) {
+        lua_pushnil(L);
+        return 1;
+    }
+    pushEntity(L, api(L).parentOf(ctx(L), checkEntity(L, 1)));
+    return 1;
+}
+
+int lChildrenOf(lua_State* L) {
+    lua_newtable(L);
+    if (api(L).childrenOf == nullptr) return 1;
+    const Entity e = checkEntity(L, 1);
+    std::vector<Entity> buf(16);
+    const int total = api(L).childrenOf(ctx(L), e, buf.data(), static_cast<int>(buf.size()));
+    if (total > static_cast<int>(buf.size())) {
+        buf.resize(static_cast<std::size_t>(total));
+        api(L).childrenOf(ctx(L), e, buf.data(), total);
+    }
+    const int n = std::min(total, static_cast<int>(buf.size()));
+    for (int i = 0; i < n; ++i) {
+        lua_pushinteger(L, static_cast<lua_Integer>(buf[static_cast<std::size_t>(i)]));
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
+int lWorldPosition(lua_State* L) {
+    float xyz[3]{};
+    if (api(L).worldPosition == nullptr || api(L).worldPosition(ctx(L), checkEntity(L, 1), xyz) == 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushnumber(L, xyz[0]);
+    lua_pushnumber(L, xyz[1]);
+    lua_pushnumber(L, xyz[2]);
+    return 3;
+}
+
+int lLightControl(lua_State* L) {
+    if (api(L).lightControl == nullptr) return pushBool(L, false);
+    const Entity e = checkEntity(L, 1);
+    const int cmd = static_cast<int>(luaL_checkinteger(L, 2));
+    const float vals[3] = {num(L, 3), lua_isnumber(L, 4) ? num(L, 4) : 0.0f, lua_isnumber(L, 5) ? num(L, 5) : 0.0f};
+    return pushBool(L, api(L).lightControl(ctx(L), e, cmd, vals) != 0);
+}
+
+int lCameraControl(lua_State* L) {
+    if (api(L).cameraControl == nullptr) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const Entity e = checkEntity(L, 1);
+    const int cmd = static_cast<int>(luaL_checkinteger(L, 2));
+    const float val = lua_isnumber(L, 3) ? num(L, 3) : 0.0f;
+    const int res = api(L).cameraControl(ctx(L), e, cmd, val);
+    if (cmd == 1) {
+        lua_pushinteger(L, res);
+        return 1;
+    }
+    return pushBool(L, res != 0);
+}
+
+int lAngularMotion(lua_State* L) {
+    if (api(L).angularMotion == nullptr) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const Entity e = checkEntity(L, 1);
+    const int cmd = static_cast<int>(luaL_checkinteger(L, 2));
+    float xyz[3]{};
+    if (cmd == 0) {
+        if (api(L).angularMotion(ctx(L), e, 0, xyz) == 0) {
+            lua_pushnumber(L, 0.0);
+            lua_pushnumber(L, 0.0);
+            lua_pushnumber(L, 0.0);
+            return 3;
+        }
+        lua_pushnumber(L, xyz[0]);
+        lua_pushnumber(L, xyz[1]);
+        lua_pushnumber(L, xyz[2]);
+        return 3;
+    }
+    xyz[0] = num(L, 3);
+    xyz[1] = num(L, 4);
+    xyz[2] = num(L, 5);
+    return pushBool(L, api(L).angularMotion(ctx(L), e, cmd, xyz) != 0);
+}
+
+int lOverlapSphere(lua_State* L) {
+    lua_newtable(L);
+    if (api(L).overlapSphere == nullptr) return 1;
+    const float origin[3] = {num(L, 1), num(L, 2), num(L, 3)};
+    const float radius = num(L, 4);
+    const std::uint32_t mask =
+        lua_isnumber(L, 5) ? static_cast<std::uint32_t>(lua_tointeger(L, 5)) : 0xFFFFFFFFu;
+    std::vector<Entity> buf(32);
+    const int total = api(L).overlapSphere(ctx(L), origin, radius, mask, buf.data(), static_cast<int>(buf.size()));
+    if (total > static_cast<int>(buf.size())) {
+        buf.resize(static_cast<std::size_t>(total));
+        api(L).overlapSphere(ctx(L), origin, radius, mask, buf.data(), total);
+    }
+    const int n = std::min(total, static_cast<int>(buf.size()));
+    for (int i = 0; i < n; ++i) {
+        lua_pushinteger(L, static_cast<lua_Integer>(buf[static_cast<std::size_t>(i)]));
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
+int lSoundControl(lua_State* L) {
+    if (api(L).soundControl == nullptr) return pushBool(L, false);
+    const int cmd = static_cast<int>(luaL_checkinteger(L, 1));
+    if (cmd == 0) {
+        const char* clip = luaL_checkstring(L, 2);
+        const float pos[3] = {num(L, 3), num(L, 4), num(L, 5)};
+        const float vol = lua_isnumber(L, 6) ? num(L, 6) : 1.0f;
+        return pushBool(L, api(L).soundControl(ctx(L), kNoEntity, 0, clip, pos, vol) != 0);
+    }
+    const Entity e = checkEntity(L, 2);
+    const float val = num(L, 3);
+    return pushBool(L, api(L).soundControl(ctx(L), e, cmd, nullptr, nullptr, val) != 0);
+}
+
+int lSetTexture(lua_State* L) {
+    if (api(L).setTexture == nullptr) return pushBool(L, false);
+    const Entity e = checkEntity(L, 1);
+    const int w = static_cast<int>(luaL_checkinteger(L, 2));
+    const int h = static_cast<int>(luaL_checkinteger(L, 3));
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return pushBool(L, false);
+    const std::size_t need = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4;
+    if (lua_isstring(L, 4)) {
+        std::size_t len = 0;
+        const char* s = lua_tolstring(L, 4, &len);
+        if (len < need) return pushBool(L, false);
+        return pushBool(L, api(L).setTexture(ctx(L), e, w, h, reinterpret_cast<const std::uint8_t*>(s)) != 0);
+    }
+    if (!lua_istable(L, 4)) return pushBool(L, false);
+    const lua_Integer n = luaL_len(L, 4);
+    if (n < static_cast<lua_Integer>(need)) return pushBool(L, false);
+    std::vector<std::uint8_t> rgba(need);
+    for (std::size_t i = 0; i < need; ++i) {
+        lua_rawgeti(L, 4, static_cast<lua_Integer>(i + 1));
+        const lua_Integer v = lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        rgba[i] = static_cast<std::uint8_t>(std::clamp<lua_Integer>(v, 0, 255));
+    }
+    return pushBool(L, api(L).setTexture(ctx(L), e, w, h, rgba.data()) != 0);
+}
+
 const luaL_Reg kEngine[] = {
     {"log", lLog}, {"find", lFind}, {"findAll", lFindAll}, {"name", lName},
     {"getTransform", lGetTransform}, {"setTransform", lSetTransform}, {"keyDown", lKeyDown}, {"time", lTime},
@@ -781,7 +1156,11 @@ const luaL_Reg kEngine[] = {
     {"getTag", lGetTag}, {"setTag", lSetTag}, {"findWithTag", lFindWithTag}, {"findAllWithTag", lFindAllWithTag},
     {"getLayer", lGetLayer}, {"setLayer", lSetLayer}, {"findLayer", lFindLayer}, {"getLayerName", lGetLayerName},
     {"getLayersCollide", lGetLayersCollide}, {"setLayersCollide", lSetLayersCollide},
-    {"loadObject", lLoadObject}, {"createEntity", lCreateEntity},
+    {"loadObject", lLoadObject}, {"createEntity", lCreateEntity}, {"setMesh", lSetMesh},
+    {"setInstances", lSetInstances}, {"setVisible", lSetVisible}, {"setEnabled", lSetEnabled}, {"cursor", lCursor},
+    {"setParent", lSetParent}, {"parentOf", lParentOf}, {"childrenOf", lChildrenOf}, {"worldPosition", lWorldPosition},
+    {"lightControl", lLightControl}, {"cameraControl", lCameraControl}, {"angularMotion", lAngularMotion},
+    {"overlapSphere", lOverlapSphere}, {"soundControl", lSoundControl}, {"setTexture", lSetTexture},
     {nullptr, nullptr},
 };
 

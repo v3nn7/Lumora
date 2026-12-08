@@ -217,6 +217,25 @@ struct EngineApi {
                          std::uint32_t layerMask, RayHit* out);
     // ABI 10: Dynamic runtime entity creation (`instance.new("Cube" | "Sphere" | "Light" | "Camera" | "Sprite" | "Empty", parent?)`).
     Entity (*createEntity)(void* context, const char* kind, Entity parent);
+    // ABI 11: Dynamic runtime vertex/index buffer mesh creation & update.
+    int (*setMesh)(void* context, Entity entity, const float* positions, int vertexCount, const float* normals,
+                   const float* uvs, const std::uint32_t* indices, int indexCount);
+    // ABI 12: GPU instancing, cursor lock/visibility, and entity visibility/enabled state.
+    int (*setInstances)(void* context, Entity entity, const float* matrices16, int count, const float* colors3);
+    int (*setVisible)(void* context, Entity entity, int visible);  // visible < 0 queries current state
+    int (*setEnabled)(void* context, Entity entity, int enabled);  // enabled < 0 queries current state
+    int (*cursor)(void* context, int command, int value);          // 0 setLocked, 1 getLocked, 2 setVisible, 3 getVisible
+    // ABI 13: Hierarchy, world position, light/camera control, angular physics, overlapSphere, 3D one-shot audio, procedural textures.
+    int (*setParent)(void* context, Entity child, Entity parent);  // parent == kNoEntity detaches to root
+    Entity (*parentOf)(void* context, Entity entity);
+    int (*childrenOf)(void* context, Entity entity, Entity* out, int capacity);  // returns total child count
+    int (*worldPosition)(void* context, Entity entity, float* xyz);
+    int (*lightControl)(void* context, Entity entity, int command, const float* values);  // 0 color, 1 intensity, 2 range
+    int (*cameraControl)(void* context, Entity entity, int command, float value);  // 0 setFov, 1 getFov, 2 setPrimary
+    int (*angularMotion)(void* context, Entity entity, int command, float* xyz);  // 0 getAngVel, 1 setAngVel, 2 addTorque, 3 addAngImpulse
+    int (*overlapSphere)(void* context, const float origin[3], float radius, std::uint32_t layerMask, Entity* out, int capacity);
+    int (*soundControl)(void* context, Entity entity, int command, const char* clip, const float* pos, float value);  // 0 playAt, 1 setVol, 2 setPitch
+    int (*setTexture)(void* context, Entity entity, int width, int height, const std::uint8_t* rgba);
 };
 
 class Behaviour;

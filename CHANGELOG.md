@@ -20,6 +20,18 @@ built-in `Pluto` gameplay framework), plus mobile Hub and Android stability fixe
     `extends`, `new`, `continue`, `export`, etc.).
   - Fixed Linux linking for `lumora_pluto_soup` (`resolv`) and plain-table behaviour inheritance
     with Pluto's default table metatable.
+  - Added runtime procedural meshes (`setMesh`, `setMeshOf`), procedural RGBA8 textures
+    (`setTextureData`), GPU instancing (`setInstances`, `setInstancesOf`, `clearInstances`),
+    cursor lock/visibility (`setCursorLocked`, `setCursorVisible`), hierarchy & world position
+    (`setParent`, `parentOf`, `childrenOf`, `worldPosition`), `scaleOf`/`setScaleOf`,
+    `setVisible`/`setEnabled` (with live collider & script toggling), runtime Light/Camera controls,
+    angular velocity/torque, `overlapSphere`, and 3D one-shot audio (`playSoundAt`, `setSoundVolume`,
+    `setSoundPitch`).
+- **Primitives & VSM Shadows**:
+  - Added `Capsule` as a built-in mesh primitive (`MeshPrimitive::Capsule`, `makeCapsule`, Editor Create
+    menu, and `instance.new("Capsule")`).
+  - Fixed Virtual Shadow Map (VSM) self-shadowing stripes and uninitialized black page tiles
+    (`VirtualShadowPoolInit` clear + blocker-search receiver-plane slope bias).
 - **Android & Mobile Hub**:
   - Fixed Android ARM64 startup crash and adapted the Lumora Hub UI for phone viewports without
     clipping.

@@ -3,6 +3,14 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.4.1 — Android Hub Startup & Phone Editor Layout Fixes
+
+Patch release for Android and mobile editor ergonomics:
+
+- **Android Hub & Mobile Editor**:
+  - Skipped the 3D PBR hero render on Android Hub startup to keep launch fast and reliable.
+  - Avoided dock crowding on phone viewports and skipped desktop Discord RPC initialization on Android.
+
 ## 0.4.0 — Pluto Scripting VM, Android Startup Fix & Phone-Adaptive Hub UI
 
 Feature and platform release migrating gameplay scripting from LuaLum to the vendored **Pluto**

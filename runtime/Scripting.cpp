@@ -1073,7 +1073,7 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
         } else if (lower == "cylinder") {
             reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cylinder;
         } else if (lower == "capsule") {
-            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cylinder;
+            reg.emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Capsule;
             reg.emplace<ColliderComponent>(e).shape = ColliderShape::Capsule;
         } else if (lower == "light" || lower == "pointlight" || lower == "directionallight" || lower == "spotlight") {
             auto& l = reg.emplace<LightComponent>(e);
@@ -1087,6 +1087,306 @@ ScriptRunner::ScriptRunner(Scene& scene, const InputState* input) : scene_(scene
         }
         c->scene->updateWorldTransforms();
         return static_cast<script::Entity>(entt::to_integral(e));
+    };
+    api_.setMesh = [](void* raw, script::Entity entity, const float* positions, int vertexCount, const float* normals,
+                      const float* uvs, const std::uint32_t* indices, int indexCount) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || positions == nullptr || vertexCount <= 0 || indices == nullptr ||
+            indexCount <= 0 || (indexCount % 3) != 0) {
+            return 0;
+        }
+        const entt::entity e = toEntity(entity);
+        if (!c->scene->registry().valid(e)) return 0;
+
+        MeshData data;
+        data.vertices.resize(static_cast<std::size_t>(vertexCount));
+        data.indices.assign(indices, indices + indexCount);
+        for (const std::uint32_t idx : data.indices) {
+            if (idx >= static_cast<std::uint32_t>(vertexCount)) return 0;
+        }
+
+        glm::vec3 bmin(positions[0], positions[1], positions[2]);
+        glm::vec3 bmax = bmin;
+        for (int i = 0; i < vertexCount; ++i) {
+            Vertex& v = data.vertices[static_cast<std::size_t>(i)];
+            v.position = {positions[i * 3 + 0], positions[i * 3 + 1], positions[i * 3 + 2]};
+            bmin = glm::min(bmin, v.position);
+            bmax = glm::max(bmax, v.position);
+            if (normals != nullptr) {
+                const glm::vec3 n(normals[i * 3 + 0], normals[i * 3 + 1], normals[i * 3 + 2]);
+                const float len = glm::length(n);
+                v.normal = len > 1e-6f ? (n / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+            } else {
+                v.normal = {0.0f, 0.0f, 0.0f};
+            }
+            if (uvs != nullptr) {
+                v.uv = {uvs[i * 2 + 0], uvs[i * 2 + 1]};
+            }
+        }
+        if (normals == nullptr) {
+            for (std::size_t t = 0; t + 2 < data.indices.size(); t += 3) {
+                const glm::vec3& p0 = data.vertices[data.indices[t + 0]].position;
+                const glm::vec3& p1 = data.vertices[data.indices[t + 1]].position;
+                const glm::vec3& p2 = data.vertices[data.indices[t + 2]].position;
+                const glm::vec3 fn = glm::cross(p1 - p0, p2 - p0);
+                data.vertices[data.indices[t + 0]].normal += fn;
+                data.vertices[data.indices[t + 1]].normal += fn;
+                data.vertices[data.indices[t + 2]].normal += fn;
+            }
+            for (Vertex& v : data.vertices) {
+                const float len = glm::length(v.normal);
+                v.normal = len > 1e-6f ? (v.normal / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+            }
+        }
+        for (Vertex& v : data.vertices) {
+            const glm::vec3 ref = std::abs(v.normal.y) < 0.99f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+            const glm::vec3 t = glm::normalize(glm::cross(ref, v.normal));
+            v.tangent = {t.x, t.y, t.z, 1.0f};
+        }
+        data.bounds = {bmin, bmax};
+
+        const std::string key = "runtime://mesh/" + std::to_string(entity);
+        c->scene->setProceduralMesh(key, std::move(data));
+        auto& reg = c->scene->registry();
+        auto& mr = reg.all_of<MeshRendererComponent>(e) ? reg.get<MeshRendererComponent>(e) : reg.emplace<MeshRendererComponent>(e);
+        mr.meshAsset = key;
+        return 1;
+    };
+    api_.setInstances = [](void* raw, script::Entity entity, const float* matrices16, int count,
+                           const float* colors3) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || count < 0) return 0;
+        const entt::entity e = toEntity(entity);
+        if (!c->scene->registry().valid(e)) return 0;
+        if (count == 0 || matrices16 == nullptr) {
+            c->scene->clearProceduralInstances(e);
+            return 1;
+        }
+        std::vector<Scene::ProceduralInstance> out(static_cast<std::size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            glm::mat4 m(1.0f);
+            std::memcpy(&m[0][0], matrices16 + static_cast<std::size_t>(i) * 16, sizeof(float) * 16);
+            out[static_cast<std::size_t>(i)].world = m;
+            if (colors3 != nullptr) {
+                out[static_cast<std::size_t>(i)].color = {
+                    colors3[i * 3 + 0], colors3[i * 3 + 1], colors3[i * 3 + 2]};
+                out[static_cast<std::size_t>(i)].hasColor = true;
+            }
+        }
+        c->scene->setProceduralInstances(e, std::move(out));
+        auto& reg = c->scene->registry();
+        if (!reg.all_of<MeshRendererComponent>(e)) reg.emplace<MeshRendererComponent>(e);
+        return 1;
+    };
+    api_.setVisible = [](void* raw, script::Entity entity, int visible) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return 0;
+        const entt::entity e = toEntity(entity);
+        auto& reg = c->scene->registry();
+        if (!reg.valid(e)) return 0;
+        if (visible < 0) {
+            if (const auto* mr = reg.try_get<MeshRendererComponent>(e)) return mr->visible ? 1 : 0;
+            if (const auto* sr = reg.try_get<SpriteRendererComponent>(e)) return sr->visible ? 1 : 0;
+            return 1;
+        }
+        const bool v = visible != 0;
+        if (auto* mr = reg.try_get<MeshRendererComponent>(e)) mr->visible = v;
+        if (auto* sr = reg.try_get<SpriteRendererComponent>(e)) sr->visible = v;
+        return 1;
+    };
+    api_.setEnabled = [](void* raw, script::Entity entity, int enabled) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return 0;
+        const entt::entity e = toEntity(entity);
+        auto& reg = c->scene->registry();
+        if (!reg.valid(e)) return 0;
+        if (enabled < 0) {
+            if (const auto* sc = reg.try_get<ScriptComponent>(e)) return sc->enabled ? 1 : 0;
+            if (const auto* col = reg.try_get<ColliderComponent>(e)) return col->enabled ? 1 : 0;
+            if (const auto* b2 = reg.try_get<BoxCollider2DComponent>(e)) return b2->enabled ? 1 : 0;
+            if (const auto* c2 = reg.try_get<CircleCollider2DComponent>(e)) return c2->enabled ? 1 : 0;
+            if (const auto* mr = reg.try_get<MeshRendererComponent>(e)) return mr->visible ? 1 : 0;
+            return 1;
+        }
+        const bool on = enabled != 0;
+        if (auto* mr = reg.try_get<MeshRendererComponent>(e)) mr->visible = on;
+        if (auto* sr = reg.try_get<SpriteRendererComponent>(e)) sr->visible = on;
+        if (auto* col = reg.try_get<ColliderComponent>(e)) col->enabled = on;
+        if (auto* b2 = reg.try_get<BoxCollider2DComponent>(e)) b2->enabled = on;
+        if (auto* c2 = reg.try_get<CircleCollider2DComponent>(e)) c2->enabled = on;
+        if (auto* sc = reg.try_get<ScriptComponent>(e)) sc->enabled = on;
+        return 1;
+    };
+    api_.cursor = [](void* raw, int command, int value) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return 0;
+        switch (command) {
+            case 0: c->scene->setCursorLocked(value != 0); return c->scene->cursorLocked() ? 1 : 0;
+            case 1: return c->scene->cursorLocked() ? 1 : 0;
+            case 2: c->scene->setCursorVisible(value != 0); return c->scene->cursorVisible() ? 1 : 0;
+            case 3: return c->scene->cursorVisible() ? 1 : 0;
+            default: return 0;
+        }
+    };
+    api_.setParent = [](void* raw, script::Entity child, script::Entity parent) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return 0;
+        const entt::entity childEnt = toEntity(child);
+        if (!c->scene->registry().valid(childEnt)) return 0;
+        const entt::entity parentEnt = (parent != script::kNoEntity && c->scene->registry().valid(toEntity(parent)))
+                                           ? toEntity(parent)
+                                           : entt::entity{entt::null};
+        const bool ok = c->scene->setParent(childEnt, parentEnt);
+        if (ok) c->scene->updateWorldTransforms();
+        return ok ? 1 : 0;
+    };
+    api_.parentOf = [](void* raw, script::Entity entity) -> script::Entity {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return script::kNoEntity;
+        const entt::entity e = toEntity(entity);
+        if (!c->scene->registry().valid(e)) return script::kNoEntity;
+        const entt::entity p = c->scene->parentOf(e);
+        return p != entt::null ? static_cast<script::Entity>(entt::to_integral(p)) : script::kNoEntity;
+    };
+    api_.childrenOf = [](void* raw, script::Entity entity, script::Entity* out, int capacity) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return 0;
+        const entt::entity e = toEntity(entity);
+        if (!c->scene->registry().valid(e)) return 0;
+        const auto& kids = c->scene->childrenOf(e);
+        const int total = static_cast<int>(kids.size());
+        if (out != nullptr && capacity > 0) {
+            const int n = std::min(total, capacity);
+            for (int i = 0; i < n; ++i) out[i] = static_cast<script::Entity>(entt::to_integral(kids[i]));
+        }
+        return total;
+    };
+    api_.worldPosition = [](void* raw, script::Entity entity, float* xyz) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || xyz == nullptr) return 0;
+        const entt::entity e = toEntity(entity);
+        if (!c->scene->registry().valid(e)) return 0;
+        const glm::mat4 m = c->scene->worldMatrix(e);
+        xyz[0] = m[3][0];
+        xyz[1] = m[3][1];
+        xyz[2] = m[3][2];
+        return 1;
+    };
+    api_.lightControl = [](void* raw, script::Entity entity, int command, const float* values) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || values == nullptr) return 0;
+        const entt::entity e = toEntity(entity);
+        auto* l = c->scene->registry().try_get<LightComponent>(e);
+        if (l == nullptr) return 0;
+        switch (command) {
+            case 0: l->color = {values[0], values[1], values[2]}; return 1;
+            case 1: l->intensity = std::max(values[0], 0.0f); return 1;
+            case 2: l->range = std::max(values[0], 0.01f); return 1;
+            default: return 0;
+        }
+    };
+    api_.cameraControl = [](void* raw, script::Entity entity, int command, float value) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return 0;
+        const entt::entity e = toEntity(entity);
+        auto* cam = c->scene->registry().try_get<CameraComponent>(e);
+        if (cam == nullptr) return 0;
+        switch (command) {
+            case 0: cam->fovDeg = std::clamp(value, 5.0f, 175.0f); return 1;
+            case 1: return static_cast<int>(std::lround(cam->fovDeg));
+            case 2:
+                for (auto [otherEnt, otherCam] : c->scene->registry().view<CameraComponent>().each()) {
+                    otherCam.primary = (otherEnt == e);
+                }
+                return 1;
+            default: return 0;
+        }
+    };
+    api_.angularMotion = [](void* raw, script::Entity entity, int command, float* xyz) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->physics == nullptr || xyz == nullptr) return 0;
+        const entt::entity e = toEntity(entity);
+        switch (command) {
+            case 0: {
+                const glm::vec3 w = c->physics->angularVelocity(e);
+                xyz[0] = w.x;
+                xyz[1] = w.y;
+                xyz[2] = w.z;
+                return 1;
+            }
+            case 1: return c->physics->setAngularVelocity(e, {xyz[0], xyz[1], xyz[2]}) ? 1 : 0;
+            case 2: return c->physics->addTorque(e, {xyz[0], xyz[1], xyz[2]}, false) ? 1 : 0;
+            case 3: return c->physics->addTorque(e, {xyz[0], xyz[1], xyz[2]}, true) ? 1 : 0;
+            default: return 0;
+        }
+    };
+    api_.overlapSphere = [](void* raw, const float origin[3], float radius, std::uint32_t layerMask,
+                            script::Entity* out, int capacity) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->physics == nullptr || origin == nullptr || radius <= 0.0f) return 0;
+        const auto hits = c->physics->overlapSphere({origin[0], origin[1], origin[2]}, radius, layerMask);
+        const int total = static_cast<int>(hits.size());
+        if (out != nullptr && capacity > 0) {
+            const int n = std::min(total, capacity);
+            for (int i = 0; i < n; ++i) out[i] = static_cast<script::Entity>(entt::to_integral(hits[i]));
+        }
+        return total;
+    };
+    api_.soundControl = [](void* raw, script::Entity entity, int command, const char* clip, const float* pos,
+                           float value) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr) return 0;
+        if (command == 0) {
+            if (c->audio == nullptr || clip == nullptr || clip[0] == '\0') return 0;
+            const entt::entity e = c->scene->createEntity("__OneShotAudio");
+            if (pos != nullptr) {
+                c->scene->registry().get<TransformComponent>(e).position = {pos[0], pos[1], pos[2]};
+            }
+            auto& src = c->scene->registry().emplace<AudioSourceComponent>(e);
+            src.clip = clip;
+            src.spatial = pos != nullptr;
+            src.loop = false;
+            src.playOnStart = false;
+            src.volume = std::max(value, 0.0f);
+            c->scene->updateWorldTransforms();
+            if (!c->audio->play(e)) {
+                c->scene->destroyEntity(e);
+                return 0;
+            }
+            c->oneShotAudio.push_back(e);
+            return 1;
+        }
+        const entt::entity e = toEntity(entity);
+        auto* src = c->scene->registry().try_get<AudioSourceComponent>(e);
+        if (src == nullptr) return 0;
+        if (command == 1) {
+            src->volume = std::max(value, 0.0f);
+            return 1;
+        }
+        if (command == 2) {
+            src->pitch = std::clamp(value, 0.05f, 4.0f);
+            return 1;
+        }
+        return 0;
+    };
+    api_.setTexture = [](void* raw, script::Entity entity, int width, int height, const std::uint8_t* rgba) -> int {
+        auto* c = static_cast<ScriptRunner::Context*>(raw);
+        if (c == nullptr || c->scene == nullptr || rgba == nullptr || width <= 0 || height <= 0 ||
+            width > 4096 || height > 4096) {
+            return 0;
+        }
+        const entt::entity e = toEntity(entity);
+        auto& reg = c->scene->registry();
+        if (!reg.valid(e)) return 0;
+        const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4;
+        std::vector<std::uint8_t> copy(rgba, rgba + bytes);
+        const std::string key = "runtime://tex/" + std::to_string(entity);
+        c->scene->setProceduralTexture(key, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+                                       std::move(copy));
+        auto& mr = reg.all_of<MeshRendererComponent>(e) ? reg.get<MeshRendererComponent>(e)
+                                                        : reg.emplace<MeshRendererComponent>(e);
+        mr.baseColorTexture = key;
+        return 1;
     };
 }
 
@@ -1267,6 +1567,16 @@ void ScriptRunner::finishStep() {
     auto pending = std::exchange(context_.pendingDestroy, {});
     for (entt::entity e : pending) {
         if (scene_.registry().valid(e)) scene_.destroyEntity(e);
+    }
+    if (context_.audio != nullptr && !context_.oneShotAudio.empty()) {
+        std::erase_if(context_.oneShotAudio, [&](entt::entity e) {
+            if (!scene_.registry().valid(e)) return true;
+            if (!context_.audio->isPlaying(e)) {
+                scene_.destroyEntity(e);
+                return true;
+            }
+            return false;
+        });
     }
     // Their instances (and those of destroyed children) stop.
     for (auto it = instances_.begin(); it != instances_.end();) {
@@ -1472,8 +1782,13 @@ void ScriptRunner::update(float dt, double simulatedSeconds) {
     const auto tUpdateStart = std::chrono::steady_clock::now();
     for (std::size_t i = 0; i < instances_.size();) {
         Instance& instance = instances_[i];
-        if (!scene_.registry().valid(toEntity(instance.entity))) {
+        const entt::entity ent = toEntity(instance.entity);
+        if (!scene_.registry().valid(ent)) {
             ++i;  // removed by finishStep
+            continue;
+        }
+        if (const auto* sc = scene_.registry().try_get<ScriptComponent>(ent); sc != nullptr && !sc->enabled) {
+            ++i;
             continue;
         }
         if (!callUpdate(instance, dt)) {

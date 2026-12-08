@@ -171,8 +171,10 @@ VulkanViewport::~VulkanViewport() { releaseTarget(); }  // also waits for a fram
 
 void VulkanViewport::stopLooking() {
     if (pointerLock_) pointerLock_->unlock();
-    if (!looking_) return;
+    scriptCursorLocked_ = false;
+    if (!looking_ && scriptCursorVisible_) return;
     looking_ = false;
+    scriptCursorVisible_ = true;
     unsetCursor();
     if (inputContainer_ != nullptr) inputContainer_->unsetCursor();
 }
@@ -411,7 +413,7 @@ void VulkanViewport::renderFrame() {
 
     if (pointerLock_) {
         const glm::vec2 motion = pointerLock_->takeMotion();  // locked: the only source of motion
-        if (looking_ && (motion.x != 0.0f || motion.y != 0.0f)) input_.addMouseDelta(motion);
+        if ((looking_ || scriptCursorLocked_) && (motion.x != 0.0f || motion.y != 0.0f)) input_.addMouseDelta(motion);
     }
     gamepad_->poll(input_);  // controllers work without window focus too, like other games
     client_.viewportTick(static_cast<float>(dt), input_, isActive());
@@ -419,6 +421,31 @@ void VulkanViewport::renderFrame() {
 
     const Scene* scene = client_.viewportScene();
     if (scene == nullptr) scene = emptyScene_.get();
+    const bool wantScriptLock = isActive() && scene->cursorLocked();
+    const bool wantScriptVisible = wantScriptLock ? false : scene->cursorVisible();
+    if (wantScriptLock != scriptCursorLocked_) {
+        scriptCursorLocked_ = wantScriptLock;
+        if (scriptCursorLocked_) {
+            if (pointerLock_) pointerLock_->lock();
+            if (canWarpCursor_ && width() > 0 && height() > 0) {
+                const QPoint center(width() / 2, height() / 2);
+                QCursor::setPos(mapToGlobal(center));
+                lastMouse_ = QPointF(center);
+            }
+        } else if (!looking_) {
+            if (pointerLock_) pointerLock_->unlock();
+        }
+    }
+    if (!looking_ && wantScriptVisible != scriptCursorVisible_) {
+        scriptCursorVisible_ = wantScriptVisible;
+        if (scriptCursorVisible_) {
+            unsetCursor();
+            if (inputContainer_ != nullptr) inputContainer_->unsetCursor();
+        } else {
+            setCursor(Qt::BlankCursor);
+            if (inputContainer_ != nullptr) inputContainer_->setCursor(Qt::BlankCursor);
+        }
+    }
     const VkExtent2D extent = pixelExtent();
     const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
 
@@ -679,7 +706,7 @@ void VulkanViewport::mouseMoveEvent(QMouseEvent* e) {
     if ((e->buttons() & Qt::LeftButton) && (pos - pressPos_).manhattanLength() > 4.0) {
         leftDragged_ = true;
     }
-    if (looking_ && canWarpCursor_) {
+    if ((looking_ || scriptCursorLocked_) && canWarpCursor_) {
         const QPoint center(width() / 2, height() / 2);
         if ((pos - QPointF(center)).manhattanLength() > 50.0) {
             QCursor::setPos(mapToGlobal(center));

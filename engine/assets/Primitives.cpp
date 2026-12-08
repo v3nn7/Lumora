@@ -59,6 +59,7 @@ std::string_view toString(MeshPrimitive primitive) noexcept {
         case MeshPrimitive::Sphere: return "Sphere";
         case MeshPrimitive::Plane: return "Plane";
         case MeshPrimitive::Cylinder: return "Cylinder";
+        case MeshPrimitive::Capsule: return "Capsule";
         case MeshPrimitive::Count: break;
     }
     return "Unknown";
@@ -187,6 +188,55 @@ MeshData makeCylinder(float radius, float height, std::uint32_t segments) {
     return mesh;
 }
 
+MeshData makeCapsule(float radius, float height, std::uint32_t segments, std::uint32_t rings) {
+    MeshData mesh;
+    const float halfH = height * 0.5f;
+    const std::uint32_t hemi = std::max<std::uint32_t>(rings, 2u);
+    const std::uint32_t totalRings = hemi * 2 + 1;
+    const std::uint32_t stride = segments + 1;
+    mesh.vertices.reserve(static_cast<std::size_t>(totalRings + 1) * stride);
+    mesh.indices.reserve(static_cast<std::size_t>(totalRings) * segments * 6);
+
+    auto pushRing = [&](float y, float ringRadius, float ny, float nr, float vCoord) {
+        for (std::uint32_t s = 0; s <= segments; ++s) {
+            const float u = static_cast<float>(s) / static_cast<float>(segments);
+            const float theta = u * glm::two_pi<float>();
+            const float cx = std::cos(theta);
+            const float sz = -std::sin(theta);
+            mesh.vertices.push_back({{cx * ringRadius, y, sz * ringRadius},
+                                     glm::normalize(glm::vec3{cx * nr, ny, sz * nr}),
+                                     {u, vCoord}});
+        }
+    };
+
+    // Top hemisphere (pole -> equator at +halfH)
+    for (std::uint32_t r = 0; r <= hemi; ++r) {
+        const float t = static_cast<float>(r) / static_cast<float>(hemi);
+        const float phi = t * glm::half_pi<float>();
+        const float sinPhi = std::sin(phi);
+        const float cosPhi = std::cos(phi);
+        pushRing(halfH + radius * cosPhi, radius * sinPhi, cosPhi, sinPhi, t * 0.35f);
+    }
+    // Bottom hemisphere (equator at -halfH -> bottom pole)
+    for (std::uint32_t r = 0; r <= hemi; ++r) {
+        const float t = static_cast<float>(r) / static_cast<float>(hemi);
+        const float phi = t * glm::half_pi<float>();
+        const float sinPhi = std::sin(phi);
+        const float cosPhi = std::cos(phi);
+        pushRing(-halfH - radius * sinPhi, radius * cosPhi, -sinPhi, cosPhi, 0.65f + t * 0.35f);
+    }
+
+    for (std::uint32_t r = 0; r < totalRings; ++r) {
+        for (std::uint32_t s = 0; s < segments; ++s) {
+            const std::uint32_t a = r * stride + s;
+            const std::uint32_t b = a + stride;
+            mesh.indices.insert(mesh.indices.end(), {a, b, a + 1, a + 1, b, b + 1});
+        }
+    }
+    mesh.bounds = computeBounds(mesh.vertices);
+    return mesh;
+}
+
 MeshData makePrimitive(MeshPrimitive primitive) {
     MeshData mesh;
     switch (primitive) {
@@ -194,6 +244,7 @@ MeshData makePrimitive(MeshPrimitive primitive) {
         case MeshPrimitive::Sphere: mesh = makeUvSphere(); break;
         case MeshPrimitive::Plane: mesh = makePlane(1.0f, 1); break;
         case MeshPrimitive::Cylinder: mesh = makeCylinder(); break;
+        case MeshPrimitive::Capsule: mesh = makeCapsule(); break;
         case MeshPrimitive::Count: mesh = makeCube(); break;
     }
     generateTangents(mesh);

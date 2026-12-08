@@ -166,6 +166,9 @@ void populateCreateMenu(QMenu& menu, EditorContext& ctx, bool asChild) {
     menu.addAction(icon(QStringLiteral("cylinder")), QObject::tr("Cylinder"), [&ctx, asChild] {
         ctx.createEntity(QObject::tr("Cylinder"), meshInit(MeshPrimitive::Cylinder, 0.5f), asChild);
     });
+    menu.addAction(icon(QStringLiteral("cylinder")), QObject::tr("Capsule"), [&ctx, asChild] {
+        ctx.createEntity(QObject::tr("Capsule"), meshInit(MeshPrimitive::Capsule, 1.0f), asChild);
+    });
     menu.addAction(icon(QStringLiteral("plane")), QObject::tr("Plane"), [&ctx, asChild] {
         ctx.createEntity(QObject::tr("Plane"), [](Scene& scene, entt::entity e) {
             scene.registry().emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Plane;
@@ -373,7 +376,8 @@ QIcon entityIcon(const Scene& scene, entt::entity e) {
         switch (mesh->mesh) {
             case MeshPrimitive::Sphere: return icon(QStringLiteral("sphere"));
             case MeshPrimitive::Plane: return icon(QStringLiteral("plane"));
-            case MeshPrimitive::Cylinder: return icon(QStringLiteral("cylinder"));
+            case MeshPrimitive::Cylinder:
+            case MeshPrimitive::Capsule: return icon(QStringLiteral("cylinder"));
             default: return icon(QStringLiteral("cube"));
         }
     }

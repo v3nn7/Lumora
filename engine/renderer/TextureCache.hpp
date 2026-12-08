@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -63,6 +64,9 @@ public:
     void forgetFailures() { failed_.clear(); }
     /// Drops textures read from a file (absolute, generic form); the GPU must be idle.
     std::size_t invalidateFile(const std::string& file);
+    /// Uploads or updates a runtime procedural RGBA8 texture; returns its bindless index.
+    [[nodiscard]] std::uint32_t procedural(const std::string& key, std::uint64_t version, std::uint32_t width,
+                                           std::uint32_t height, std::span<const std::uint8_t> rgba);
 
 private:
     struct Entry {
@@ -98,6 +102,11 @@ private:
 
     RenderContext& ctx_;
     std::unordered_map<std::string, Entry> textures_;
+    struct ProceduralEntry {
+        std::uint64_t version = 0;
+        Entry entry;
+    };
+    std::unordered_map<std::string, ProceduralEntry> procedural_;
     std::unordered_set<std::string> failed_;
     std::vector<Retired> retired_;
     std::uint64_t frame_ = 1;

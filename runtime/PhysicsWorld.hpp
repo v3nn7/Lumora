@@ -50,6 +50,13 @@ public:
     bool setLinearVelocity(entt::entity entity, const glm::vec3& velocity);
     /// Force (N) applied during the next step, or an instant impulse (N s). Dynamic bodies only.
     bool addForce(entt::entity entity, const glm::vec3& force, bool impulse);
+    /// Angular velocity (rad/s) and torque / angular impulse for dynamic 3D bodies.
+    [[nodiscard]] glm::vec3 angularVelocity(entt::entity entity) const;
+    bool setAngularVelocity(entt::entity entity, const glm::vec3& velocity);
+    bool addTorque(entt::entity entity, const glm::vec3& torque, bool impulse);
+    /// All entities whose colliders overlap a sphere at `origin` with `radius`, filtered by `layerMask`.
+    [[nodiscard]] std::vector<entt::entity> overlapSphere(const glm::vec3& origin, float radius,
+                                                          std::uint32_t layerMask = 0xFFFFFFFFu) const;
 
     struct RayHit {
         entt::entity entity = entt::null;

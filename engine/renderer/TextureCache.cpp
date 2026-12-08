@@ -360,4 +360,27 @@ TextureCache::Stats TextureCache::stats() const {
     return s;
 }
 
+std::uint32_t TextureCache::procedural(const std::string& key, std::uint64_t version, std::uint32_t width,
+                                       std::uint32_t height, std::span<const std::uint8_t> rgba) {
+    if (width == 0 || height == 0 || rgba.size() < static_cast<std::size_t>(width) * height * 4) return UINT32_MAX;
+    auto& slot = procedural_[key];
+    if (slot.version == version && slot.entry.bindless != UINT32_MAX) {
+        slot.entry.lastUsed = frame_;
+        return slot.entry.bindless;
+    }
+    retire(slot.entry);
+    slot.entry.name = key;
+    slot.entry.width = width;
+    slot.entry.height = height;
+    slot.entry.format = nvrhi::Format::RGBA8_UNORM;
+    const std::array<std::span<const std::byte>, 1> level = {std::as_bytes(rgba)};
+    nvrhi::TextureHandle texture =
+        ctx_.createTexture(level, width, height, nvrhi::Format::RGBA8_UNORM, key.c_str());
+    slot.entry.texture = texture;
+    slot.entry.bindless = ctx_.bindless().registerTexture(texture);
+    slot.entry.lastUsed = frame_;
+    slot.version = version;
+    return slot.entry.bindless;
+}
+
 } // namespace lumora::render

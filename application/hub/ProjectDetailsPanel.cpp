@@ -132,6 +132,19 @@ ProjectDetailsPanel::ProjectDetailsPanel(QWidget* parent) : QWidget(parent) {
     connect(remove, &QPushButton::clicked, this, [this] { emit removeRequested(descriptor_); });
 }
 
+void ProjectDetailsPanel::setCompact(bool compact) {
+    if (compact) {
+        setMinimumWidth(0);
+        setMaximumWidth(QWIDGETSIZE_MAX);
+        setMaximumHeight(230);
+        if (thumbnail_) thumbnail_->hide();
+    } else {
+        setFixedWidth(330);
+        setMaximumHeight(QWIDGETSIZE_MAX);
+        if (thumbnail_) thumbnail_->show();
+    }
+}
+
 void ProjectDetailsPanel::showProject(const QModelIndex& index) {
     if (!index.isValid()) {
         hide();

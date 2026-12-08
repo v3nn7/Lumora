@@ -42,14 +42,27 @@ struct FeatureChain {
     VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan14Features v14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
 
-    FeatureChain() { link(); }
+    FeatureChain() = default;
     FeatureChain(const FeatureChain&) = delete;
-    void link() {
-        core.pNext = &v11;
-        v11.pNext = &v12;
-        v12.pNext = &v13;
-        v13.pNext = &v14;
-        v14.pNext = nullptr;
+    void link(std::uint32_t apiVersion) {
+        void** tail = &core.pNext;
+        if (apiVersion >= VK_API_VERSION_1_1) {
+            *tail = &v11;
+            tail = &v11.pNext;
+        }
+        if (apiVersion >= VK_API_VERSION_1_2) {
+            *tail = &v12;
+            tail = &v12.pNext;
+        }
+        if (apiVersion >= VK_API_VERSION_1_3) {
+            *tail = &v13;
+            tail = &v13.pNext;
+        }
+        if (apiVersion >= VK_API_VERSION_1_4) {
+            *tail = &v14;
+            tail = &v14.pNext;
+        }
+        *tail = nullptr;
     }
 };
 
@@ -91,11 +104,15 @@ std::vector<DeviceCandidate> enumerateDevices(VkInstance instance, bool requireS
         c.physical = devices[i];
         c.index = i;
 
+        VkPhysicalDeviceProperties coreProps{};
+        vkGetPhysicalDeviceProperties(devices[i], &coreProps);
         VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceVulkan12Properties props12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
-        driver.pNext = &props12;
+        if (coreProps.apiVersion >= VK_API_VERSION_1_2) {
+            driver.pNext = &props12;
+        }
         VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        props.pNext = &driver;
+        props.pNext = coreProps.apiVersion >= VK_API_VERSION_1_1 ? static_cast<void*>(&driver) : nullptr;
         vkGetPhysicalDeviceProperties2(devices[i], &props);
 
         GpuCapabilities& caps = c.caps;
@@ -133,6 +150,7 @@ std::vector<DeviceCandidate> enumerateDevices(VkInstance instance, bool requireS
         caps.meshShader = has(VK_EXT_MESH_SHADER_EXTENSION_NAME);
 
         FeatureChain features;
+        features.link(caps.apiVersion);
         vkGetPhysicalDeviceFeatures2(devices[i], &features.core);
         caps.samplerAnisotropy = features.core.features.samplerAnisotropy == VK_TRUE;
         caps.textureCompressionBC = features.core.features.textureCompressionBC == VK_TRUE;
@@ -207,8 +225,10 @@ Device::Device(const Instance& instance, const DeviceSelection& selection) : ins
 
     // Enable required features plus optional ones that are supported.
     FeatureChain supported;
+    supported.link(caps_.apiVersion);
     vkGetPhysicalDeviceFeatures2(physical_, &supported.core);
     FeatureChain enable;
+    enable.link(caps_.apiVersion);
     enable.core.features.samplerAnisotropy = supported.core.features.samplerAnisotropy;
     enable.core.features.textureCompressionBC = supported.core.features.textureCompressionBC;
     enable.core.features.fillModeNonSolid = supported.core.features.fillModeNonSolid;

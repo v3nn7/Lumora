@@ -4,11 +4,14 @@
 
 #include <QWidget>
 
+class QBoxLayout;
 class QButtonGroup;
 class QLabel;
 class QLineEdit;
 class QListView;
+class QResizeEvent;
 class QStackedWidget;
+class QVBoxLayout;
 
 namespace lumora::app {
 
@@ -38,13 +41,16 @@ signals:
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
 
 private:
     QWidget* buildSidebar();
+    QWidget* buildMobileNav();
     QWidget* buildProjectsPage();
     QWidget* buildAboutPage();
+    void applyResponsiveLayout(bool force = false);
     void newProject();
     void openFromDisk();
     void showContextMenu(const QPoint& pos);
@@ -74,6 +80,17 @@ private:
     bool updateChecked_ = false;
     EditorsPage* editorsPage_ = nullptr;
     QButtonGroup* nav_ = nullptr;
+    QButtonGroup* mobileNavGroup_ = nullptr;
+    QBoxLayout* rootLayout_ = nullptr;
+    QWidget* sidebar_ = nullptr;
+    QWidget* mobileNav_ = nullptr;
+    QVBoxLayout* projectsLayout_ = nullptr;
+    QVBoxLayout* heroLayout_ = nullptr;
+    QBoxLayout* headerLayout_ = nullptr;
+    QBoxLayout* browserLayout_ = nullptr;
+    QLineEdit* searchEdit_ = nullptr;
+    QLabel* heroSubtitle_ = nullptr;
+    bool compactMode_ = false;
 };
 
 } // namespace lumora::app

@@ -2237,3 +2237,34 @@ TEST_F(EditorUiTest, EditorWindowFitsInside1280x720WithoutClippingDocks) {
         << "Inspector dock must stay completely inside the window bounds";
 }
 
+TEST_F(EditorUiTest, HubWindowAdaptsToPhoneViewportWithoutClipping) {
+    application_->showHub();
+    processEvents();
+    ASSERT_NE(application_->hub(), nullptr);
+    auto* hub = application_->hub();
+
+    // Phone portrait viewport (380x780): sidebar hides, bottom mobile nav shows, no horizontal overflow.
+    hub->setMinimumSize(320, 480);
+    hub->resize(380, 780);
+    processEvents();
+
+    auto* sidebar = hub->findChild<QWidget*>(QStringLiteral("hubSidebar"));
+    auto* mobileNav = hub->findChild<QWidget*>(QStringLiteral("hubMobileNav"));
+    auto* list = hub->findChild<QListView*>(QStringLiteral("projectList"));
+    ASSERT_NE(sidebar, nullptr);
+    ASSERT_NE(mobileNav, nullptr);
+    ASSERT_NE(list, nullptr);
+
+    EXPECT_FALSE(sidebar->isVisible());
+    EXPECT_TRUE(mobileNav->isVisible());
+    EXPECT_LE(hub->width(), 380);
+    EXPECT_LE(mobileNav->geometry().right(), hub->width());
+    EXPECT_LE(mobileNav->geometry().bottom(), hub->height());
+    EXPECT_GE(list->width(), 300);
+
+    // Desktop viewport (1240x780): sidebar returns, mobile nav hides.
+    hub->resize(1240, 780);
+    processEvents();
+    EXPECT_TRUE(sidebar->isVisible());
+    EXPECT_FALSE(mobileNav->isVisible());
+}

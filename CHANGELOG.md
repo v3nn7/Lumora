@@ -3,6 +3,20 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.4.2 — Contact Shadow & Virtual Shadow Map Fixes
+
+Patch release fixing shadow striping and near-camera Virtual Shadow Map rendering:
+
+- **Contact Shadows (`shaders/contact_shadows.hlsl`)**:
+  - Unprojected depth samples using the exact full-resolution texel center matching the depth buffer
+    read instead of the half-resolution UV, eliminating depth-mismatch banding on flat/grazing surfaces.
+  - Switched the screen-space raymarch depth lookup to interpolated `SampleLevel` with a calibrated
+    self-shadowing bias (`max(0.015, 0.0025 * distance)`).
+- **Virtual Shadow Maps (`SceneRendererShadows.cpp`, `shaders/shadows.hlsli`)**:
+  - Recorded `VirtualShadowPages` sequentially to prevent missing near-camera VSM pages under
+    parallel command list recording.
+  - Tightened `minTexels` PCF clamp for distant VSM levels so small distant casters keep crisp shadows.
+
 ## 0.4.1 — Android Hub Startup & Phone Editor Layout Fixes
 
 Patch release for Android and mobile editor ergonomics:

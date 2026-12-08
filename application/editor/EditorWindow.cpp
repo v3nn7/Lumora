@@ -473,8 +473,13 @@ QDockWidget* makeDock(EditorWindow* window, DockDropOverlay* overlay, const QStr
     dock->setObjectName(objectName);
     dock->setProperty("panelIcon", iconName);  // the tab's icon in the main area
     dock->setWidget(content);
+#if defined(Q_OS_ANDROID)
+    dock->setMinimumWidth(140);
+    dock->setMinimumHeight(80);
+#else
     dock->setMinimumWidth(180);
     dock->setMinimumHeight(100);
+#endif
     dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
                       QDockWidget::DockWidgetClosable);
     dock->setTitleBarWidget(new DockTitleBar(window, dock, overlay, iconName));
@@ -498,7 +503,12 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     dockOverlay_ = new DockDropOverlay(this);
+#if defined(Q_OS_ANDROID)
+    setMinimumSize(320, 400);
+    resize(800, 480);
+#else
     resize(1600, 960);
+#endif
 
     client_->onSimulate = [this](float dt) {
         client_->pixelRatio = static_cast<float>(viewport_->devicePixelRatio());
@@ -591,6 +601,7 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
         ctx_.setDirty(true);
     }
     setMode2D(project_.is2D());
+#if !defined(Q_OS_ANDROID)
     // Discord Rich Presence, as chosen in Hub > Settings (needs a build with a Discord application id).
     const auto discordMode = app::Preferences::load().discordActivity;
     const QString discordApplication = app::discord::applicationId();
@@ -600,6 +611,7 @@ EditorWindow::EditorWindow(app::AppContext& app, Project project, QWidget* paren
                                                                                         : tr("Making a game");
         discord_->connectNow();
     }
+#endif
     initMcpServer();
     updatePlayState();
     updateSessionUi();
@@ -1588,6 +1600,14 @@ void EditorWindow::restoreLayout() {
         if (auto* dock = findChild<QDockWidget*>(name)) setDockInMainArea(dock, true);
     }
     if (centerTabs_->count() > 0) centerTabs_->setCurrentIndex(0);  // start on the scene
+#if defined(Q_OS_ANDROID)
+    if (!settings.contains(QStringLiteral("editor/state"))) {
+        // Keep the 3D viewport full-screen on phones by default; panels remain one tap away in View.
+        for (QDockWidget* dock : findChildren<QDockWidget*>()) {
+            dock->hide();
+        }
+    }
+#endif
     // Self-heal saved layouts where a side dock (e.g. Inspector) was crushed/clipped off-screen
     // on HiDPI or smaller displays by older panel minimum widths.
     QTimer::singleShot(0, this, [this] {

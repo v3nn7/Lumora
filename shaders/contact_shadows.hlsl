@@ -23,13 +23,14 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     const int2 fullSize = int2(gFrame.viewportSize.xy);
     const float2 uv = (float2(p) + 0.5) / float2(outSize);
     const int2 fullP = clamp(int2(uv * gFrame.viewportSize.xy), int2(0, 0), fullSize - 1);
+    const float2 fullUv = (float2(fullP) + 0.5) / gFrame.viewportSize.xy;
     Texture2D depthTex = gTextures[gPush.index0];
     const float depth = depthTex.Load(int3(fullP, 0)).r;
     if (depth <= 0.0 || gFrame.sunDirection.w <= 0.0) {
         gOut[p] = 1.0;
         return;
     }
-    float4 w = mul(gFrame.inverseViewProjection, float4(uv * 2.0 - 1.0, depth, 1.0));
+    float4 w = mul(gFrame.inverseViewProjection, float4(fullUv * 2.0 - 1.0, depth, 1.0));
     const float3 position = w.xyz / w.w;
     const float3 camera = gFrame.cameraPositionTime.xyz;
     const float distance = length(position - camera);
@@ -49,12 +50,12 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         if (any(quv <= 0.0) || any(quv >= 1.0)) {
             break;
         }
-        float sceneDepth = depthTex.Load(int3(int2(quv * gFrame.viewportSize.xy), 0)).r;
+        float sceneDepth = depthTex.SampleLevel(gSamplers[0], quv, 0.0).r;
         float rayDistance = clip.w;
         float sceneDistance = sceneDepth > 0.0 ? near / sceneDepth : 1e9;
         float behind = rayDistance - sceneDistance;
         // Behind a surface, but not so far that the ray passed under a separate object.
-        if (behind > 0.008 * distance / 10.0 && behind < 0.06 + 0.03 * sceneDistance) {
+        if (behind > max(0.015, 0.0025 * distance) && behind < 0.06 + 0.03 * sceneDistance) {
             float2 edge = smoothstep(0.0, 0.05, min(quv, 1.0 - quv));
             visibility = 1.0 - edge.x * edge.y * smoothstep(1.0, 0.15, t);
             break;

@@ -192,7 +192,7 @@ void SceneRenderer::addShadowPasses(SceneFrame& f) {
             std::size_t pageDraws = 0;
             for (const auto& list : pageCasters) pageDraws += list.size() + 1;
             stats.drawCalls += static_cast<std::uint32_t>(pageDraws);
-            const bool parallelPages = pageDraws >= settings.parallelRecordingMinDraws;
+            const bool parallelPages = false;
             stats.parallelRecording = stats.parallelRecording || parallelPages;
             graph.addRasterPass(
                 "VirtualShadowPages",

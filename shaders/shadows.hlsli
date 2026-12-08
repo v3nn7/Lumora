@@ -266,7 +266,7 @@ bool vsmLevel(uint level, float3 worldPosition, float3 normal, float ndotl, floa
     // world instead of shrinking with the level's texel size; never narrower than what one screen
     // pixel covers, which is what keeps distant shadows free of the texel grid.
     float blockerWorld = max(depth - blockerSum / blockerCount, 0.0) / gFrame.vsmDepth.y;
-    float minTexels = clamp(1.5 * pixelWorld / texelWorld, 1.5, 6.0);
+    float minTexels = clamp(1.0 * pixelWorld / texelWorld, 1.25, 4.0);
     float radius = clamp(0.015 * blockerWorld / texelWorld, minTexels, 8.0);
     float sum = 0.0;
     [unroll] for (int i = 0; i < 8; ++i) {

@@ -55,15 +55,15 @@ constexpr int kReplaceDotRole = Qt::UserRole + 3;  // rewrite preceding '.' to '
 
 const QStringList& luaKeywords() {
     static const QStringList words = {
-        "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for", "function",
-        "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "type", "typeof",
-        "until", "while"};
+        "and", "as", "begin", "break", "case", "class", "continue", "default", "do", "else", "elseif", "end",
+        "enum", "export", "extends", "false", "for", "function", "global", "goto", "if", "in", "instanceof",
+        "local", "new", "nil", "not", "or", "parent", "repeat", "return", "switch", "then", "true", "type",
+        "typeof", "until", "while"};
     return words;
 }
 
 bool isPlutoScript(const QString& path) {
     return path.endsWith(QLatin1String(".pluto"), Qt::CaseInsensitive) ||
-           path.endsWith(QLatin1String(".pluto"), Qt::CaseInsensitive) ||
            path.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive);
 }
 

@@ -22,6 +22,9 @@ if(WIN32)
 elseif(UNIX AND NOT APPLE)
     find_package(Threads REQUIRED)
     target_link_libraries(lumora_pluto_soup PUBLIC Threads::Threads)
+    if(NOT ANDROID)
+        target_link_libraries(lumora_pluto_soup PUBLIC resolv)
+    endif()
 endif()
 
 file(GLOB PLUTO_VM_SOURCES CONFIGURE_DEPENDS

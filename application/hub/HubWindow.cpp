@@ -246,6 +246,11 @@ void HubWindow::checkForHubUpdate() {
 }
 
 void HubWindow::renderHero() {
+#if defined(Q_OS_ANDROID)
+    // On Android, keep the built-in gradient HeroBanner in the Hub instead of spinning up the
+    // full desktop 3D PBR Vulkan renderer 60 ms after launch (prevents driver crashes on mobile GPUs).
+    return;
+#endif
     // Warm up Vulkan and capture the hero banner off the UI thread so cold NVIDIA shader
     // compilation never freezes the Hub window with "Not Responding" right after launch.
     if (QGuiApplication::platformName() == QLatin1String("offscreen")) return;

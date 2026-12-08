@@ -740,6 +740,8 @@ json McpServer::callTool(const std::string& name, const json& args) {
                     s.registry().emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Plane;
                 } else if (primitive == "cylinder") {
                     s.registry().emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Cylinder;
+                } else if (primitive == "capsule") {
+                    s.registry().emplace<MeshRendererComponent>(e).mesh = MeshPrimitive::Capsule;
                 } else if (primitive == "light") {
                     s.registry().emplace<LightComponent>(e);
                 } else if (primitive == "point_light") {

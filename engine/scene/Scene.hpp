@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/MeshData.hpp"
 #include "core/Uuid.hpp"
 #include "scene/Components.hpp"
 
@@ -86,6 +87,42 @@ public:
     [[nodiscard]] EnvironmentSettings& environment() noexcept { return environment_; }
     [[nodiscard]] const EnvironmentSettings& environment() const noexcept { return environment_; }
 
+    /// Runtime procedural meshes created/updated by scripts ("runtime://..."), keyed by meshAsset.
+    struct ProceduralMeshEntry {
+        std::shared_ptr<const MeshData> data;
+        std::uint64_t version = 1;
+    };
+    void setProceduralMesh(const std::string& key, MeshData data);
+    [[nodiscard]] const ProceduralMeshEntry* proceduralMesh(const std::string& key) const;
+    void clearProceduralMeshes() noexcept { proceduralMeshes_.clear(); }
+
+    /// Runtime GPU-instanced transforms/colors attached to an entity ("setInstances").
+    struct ProceduralInstance {
+        glm::mat4 world{1.0f};
+        glm::vec3 color{1.0f};
+        bool hasColor = false;
+    };
+    void setProceduralInstances(entt::entity entity, std::vector<ProceduralInstance> instances);
+    [[nodiscard]] const std::vector<ProceduralInstance>* proceduralInstances(entt::entity entity) const;
+    void clearProceduralInstances(entt::entity entity);
+
+    /// Runtime procedural textures created/updated by scripts ("runtime://tex/...").
+    struct ProceduralTextureEntry {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::shared_ptr<const std::vector<std::uint8_t>> rgba;
+        std::uint64_t version = 1;
+    };
+    void setProceduralTexture(const std::string& key, std::uint32_t width, std::uint32_t height,
+                              std::vector<std::uint8_t> rgba);
+    [[nodiscard]] const ProceduralTextureEntry* proceduralTexture(const std::string& key) const;
+
+    /// Runtime cursor lock & visibility state driven by gameplay scripts.
+    [[nodiscard]] bool cursorLocked() const noexcept { return cursorLocked_; }
+    void setCursorLocked(bool locked) noexcept { cursorLocked_ = locked; }
+    [[nodiscard]] bool cursorVisible() const noexcept { return cursorVisible_; }
+    void setCursorVisible(bool visible) noexcept { cursorVisible_ = visible; }
+
     /// Replaces `out` with a copy of this scene that has only the components listed (plus the
     /// identifiers, UUID index, roots, name and environment): the same entity values, and each
     /// component storage in the same order, so views over the copy visit entities in the order
@@ -104,6 +141,11 @@ public:
         out.tags_ = tags_;
         out.physicsLayers_ = physicsLayers_;
         out.environment_ = environment_;
+        out.proceduralMeshes_ = proceduralMeshes_;
+        out.proceduralTextures_ = proceduralTextures_;
+        out.proceduralInstances_ = proceduralInstances_;
+        out.cursorLocked_ = cursorLocked_;
+        out.cursorVisible_ = cursorVisible_;
     }
 
     /// Depth-first traversal in hierarchy order.
@@ -151,6 +193,11 @@ private:
     std::unordered_map<Uuid, entt::entity> uuidMap_;
     std::vector<entt::entity> roots_;
     EnvironmentSettings environment_;
+    std::unordered_map<std::string, ProceduralMeshEntry> proceduralMeshes_;
+    std::unordered_map<std::string, ProceduralTextureEntry> proceduralTextures_;
+    std::unordered_map<entt::entity, std::vector<ProceduralInstance>> proceduralInstances_;
+    bool cursorLocked_ = false;
+    bool cursorVisible_ = true;
 };
 
 } // namespace lumora

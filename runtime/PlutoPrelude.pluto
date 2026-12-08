@@ -195,6 +195,12 @@ function Behaviour:rotationOf(e) return getT(e, 1) end
 function Behaviour:setPosition(v) engine.setTransform(self.entity, 0, vecArgs(v)) end
 function Behaviour:setRotation(v) engine.setTransform(self.entity, 1, vecArgs(v)) end
 function Behaviour:setScale(v) engine.setTransform(self.entity, 2, vecArgs(v)) end
+function Behaviour:scaleOf(e) return vec3(engine.getTransform(e, 2)) end
+function Behaviour:setScaleOf(e, v) engine.setTransform(e, 2, vecArgs(v)) end
+function Behaviour:worldPosition(e) return vec3(engine.worldPosition(e or self.entity)) end
+function Behaviour:setParent(parent, child) return engine.setParent(child or self.entity, parent) end
+function Behaviour:parentOf(e) return engine.parentOf(e or self.entity) end
+function Behaviour:childrenOf(e) return engine.childrenOf(e or self.entity) end
 function Behaviour:setPositionOf(e, v) engine.setTransform(e, 0, vecArgs(v)) end
 function Behaviour:setRotationOf(e, v) engine.setTransform(e, 1, vecArgs(v)) end
 function Behaviour:moveBy(v) self:setPosition(self:position() + v) end
@@ -252,6 +258,13 @@ function Behaviour:breakJoint(e)
     return engine.sprite2d(e or self.entity, 10, 0, 0, 0, 0) ~= 0
 end
 function Behaviour:addImpulse(v, e) engine.addForce(e or self.entity, v.x, v.y, v.z, true) end
+function Behaviour:angularVelocity(e) return vec3(engine.angularMotion(e or self.entity, 0)) end
+function Behaviour:setAngularVelocity(v, e) return engine.angularMotion(e or self.entity, 1, vecArgs(v)) end
+function Behaviour:addTorque(v, e) return engine.angularMotion(e or self.entity, 2, vecArgs(v)) end
+function Behaviour:addAngularImpulse(v, e) return engine.angularMotion(e or self.entity, 3, vecArgs(v)) end
+function Behaviour:overlapSphere(origin, radius, layerMask)
+    return engine.overlapSphere(origin.x, origin.y, origin.z, radius, normalizeLayerMask(self, layerMask))
+end
 --- Returns nil, or { entity, point, normal, distance }.
 function Behaviour:raycast(origin, direction, maxDistance, layerMask)
     local d = direction:normalized()
@@ -280,6 +293,10 @@ function Behaviour:mousePressed(button) return engine.inputEdge(0, index(mouseBu
 function Behaviour:mouseReleased(button) return engine.inputEdge(1, index(mouseButtons, button or "Left", "mouse button")) end
 function Behaviour:mouseDelta() local x, y = engine.mouseDelta(); return vec3(x, y, 0) end
 function Behaviour:mousePosition() local x, y = engine.mousePosition(); return vec3(x, y, 0) end
+function Behaviour:setCursorLocked(locked) return engine.cursor(0, locked ~= false) end
+function Behaviour:cursorLocked() return engine.cursor(1) end
+function Behaviour:setCursorVisible(visible) return engine.cursor(2, visible ~= false) end
+function Behaviour:cursorVisible() return engine.cursor(3) end
 function Behaviour:action(name) return engine.input(0, 0, name) ~= 0 end
 function Behaviour:actionPressed(name) return engine.input(1, 0, name) ~= 0 end
 function Behaviour:axis(name) return engine.input(2, 0, name) end
@@ -333,6 +350,12 @@ end
 function Behaviour:playSound(e) engine.sound(e or self.entity, 1) end
 function Behaviour:stopSound(e) engine.sound(e or self.entity, 0) end
 function Behaviour:soundPlaying(e) return engine.sound(e or self.entity, 2) end
+function Behaviour:playSoundAt(clip, pos, volume)
+    local p = pos or self:position()
+    return engine.soundControl(0, clip, p.x, p.y, p.z, volume or 1)
+end
+function Behaviour:setSoundVolume(volume, e) return engine.soundControl(1, e or self.entity, volume) end
+function Behaviour:setSoundPitch(pitch, e) return engine.soundControl(2, e or self.entity, pitch) end
 function Behaviour:playAnimation(clip) return engine.animation(self.entity, clip or "", 1) end
 function Behaviour:stopAnimation() engine.animation(self.entity, "", 0) end
 function Behaviour:animationPlaying() return engine.animation(self.entity, "", 2) end
@@ -347,6 +370,36 @@ function Behaviour:setParticlesPlaying(playing, e) engine.particles(e or self.en
 function Behaviour:particleCount(e) return engine.particles(e or self.entity, 3, 0) end
 function Behaviour:setColor(rgb, e) engine.setColor(e or self.entity, rgb.x, rgb.y, rgb.z) end
 function Behaviour:setMaterial(path, e) return engine.setMaterial(e or self.entity, path or "") end
+function Behaviour:setMesh(positions, indices, normals, uvs, e)
+    return engine.setMesh(e or self.entity, positions, indices, normals, uvs)
+end
+function Behaviour:setMeshOf(e, positions, indices, normals, uvs)
+    return engine.setMesh(e, positions, indices, normals, uvs)
+end
+function Behaviour:setInstances(transformsOrPositions, colors, e)
+    return engine.setInstances(e or self.entity, transformsOrPositions, colors)
+end
+function Behaviour:setInstancesOf(e, transformsOrPositions, colors)
+    return engine.setInstances(e, transformsOrPositions, colors)
+end
+function Behaviour:clearInstances(e)
+    return engine.setInstances(e or self.entity, nil)
+end
+function Behaviour:setVisible(visible, e) return engine.setVisible(e or self.entity, visible ~= false) end
+function Behaviour:setVisibleOf(e, visible) return engine.setVisible(e, visible ~= false) end
+function Behaviour:isVisible(e) return engine.setVisible(e or self.entity) end
+function Behaviour:setEnabled(enabled, e) return engine.setEnabled(e or self.entity, enabled ~= false) end
+function Behaviour:setEnabledOf(e, enabled) return engine.setEnabled(e, enabled ~= false) end
+function Behaviour:isEnabled(e) return engine.setEnabled(e or self.entity) end
+function Behaviour:setLightColor(rgb, e) return engine.lightControl(e or self.entity, 0, rgb.x, rgb.y, rgb.z) end
+function Behaviour:setLightIntensity(intensity, e) return engine.lightControl(e or self.entity, 1, intensity) end
+function Behaviour:setLightRange(range, e) return engine.lightControl(e or self.entity, 2, range) end
+function Behaviour:setCameraFov(fovDeg, e) return engine.cameraControl(e or self.entity, 0, fovDeg) end
+function Behaviour:cameraFov(e) return engine.cameraControl(e or self.entity, 1) end
+function Behaviour:setMainCamera(e) return engine.cameraControl(e or self.entity, 2) end
+function Behaviour:setTextureData(width, height, rgba, e)
+    return engine.setTexture(e or self.entity, width, height, rgba)
+end
 
 -- HUD (pixels, origin top-left; colours are vec3 0..1)
 local white = { x = 1, y = 1, z = 1 }

@@ -242,14 +242,18 @@ bool vsmLevel(uint level, float3 worldPosition, float3 normal, float ndotl, floa
     float2 inPage = (pageCoords - page) * texels;  // texels inside the page
     float depth = (ls.z - gFrame.vsmDepth.x) * gFrame.vsmDepth.y - texelWorld * 0.85 * gFrame.vsmDepth.y;
     float phi = shadowDiskAngle(worldPosition);
+    float2 biasScale = slope * texelWorld * gFrame.vsmDepth.y;
+    float biasLimit = texelWorld * 32.0 * gFrame.vsmDepth.y;
     const float kSearch = 8.0;  // texels: at least the widest kernel, so the lit early-out has no edge
     float blockerSum = 0.0;
     float blockerCount = 0.0;
     [unroll] for (int b = 0; b < 16; ++b) {
-        float2 uv = vsmTap(inPage + shadowVogelDisk(b, 16, phi) * kSearch, level, page, physical);
+        float2 tb = shadowVogelDisk(b, 16, phi) * kSearch;
+        float2 uv = vsmTap(inPage + tb, level, page, physical);
         int2 coord = clamp(int2(uv * poolTexels), int2(0, 0), int2(poolTexels - 1, poolTexels - 1));
         float occDepth = gTextures[gPush.index1].Load(int3(coord, 0)).r;
-        if (occDepth < depth) {
+        float bBias = clamp(dot(tb, biasScale), -biasLimit, biasLimit);
+        if (occDepth < depth + bBias) {
             blockerSum += occDepth;
             blockerCount += 1.0;
         }
@@ -264,8 +268,6 @@ bool vsmLevel(uint level, float3 worldPosition, float3 normal, float ndotl, floa
     float blockerWorld = max(depth - blockerSum / blockerCount, 0.0) / gFrame.vsmDepth.y;
     float minTexels = clamp(1.5 * pixelWorld / texelWorld, 1.5, 6.0);
     float radius = clamp(0.015 * blockerWorld / texelWorld, minTexels, 8.0);
-    float2 biasScale = slope * texelWorld * gFrame.vsmDepth.y;
-    float biasLimit = texelWorld * 12.0 * gFrame.vsmDepth.y;
     float sum = 0.0;
     [unroll] for (int i = 0; i < 8; ++i) {
         float2 t = shadowVogelDisk(i * 8, 64, phi) * radius;

@@ -31,6 +31,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <deque>
 #include <optional>
 #include <span>
 #include <string>
@@ -213,15 +214,37 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
         morphVertices.insert(morphVertices.end(), morphScratch.begin(), morphScratch.end());
         return &out;
     };
+    std::deque<MeshRendererComponent> runtimeInstanceLooks;
+    std::deque<glm::mat4> runtimeInstanceWorlds;
     for (auto [e, mesh, world] : reg.view<MeshRendererComponent, WorldTransformComponent>().each()) {
         if (!mesh.visible) continue;
-        const GpuMesh* gpuMeshPtr = meshFor(mesh, settings.assets, settings.blockOnAssets);
+        const GpuMesh* gpuMeshPtr = nullptr;
+        if (mesh.meshAsset.starts_with("runtime://")) {
+            if (const auto* proc = scene.proceduralMesh(mesh.meshAsset); proc != nullptr && proc->data != nullptr) {
+                gpuMeshPtr = ctx_.meshes().procedural(mesh.meshAsset, proc->version, [&] { return *proc->data; });
+            }
+        } else {
+            gpuMeshPtr = meshFor(mesh, settings.assets, settings.blockOnAssets);
+        }
         if (gpuMeshPtr == nullptr) continue;  // still loading, or unresolved (already reported)
         if (const auto* morph = reg.try_get<MorphWeightsComponent>(e)) {
             if (const GpuMesh* deformed = morphed(mesh, *gpuMeshPtr, morph->weights)) gpuMeshPtr = deformed;
         }
         std::shared_ptr<const MaterialAsset> material;
         if (!mesh.material.empty() && settings.assets != nullptr) material = settings.assets->material(mesh.material);
+        if (const auto* instList = scene.proceduralInstances(e); instList != nullptr && !instList->empty()) {
+            for (const Scene::ProceduralInstance& inst : *instList) {
+                const MeshRendererComponent* lookPtr = &mesh;
+                if (inst.hasColor) {
+                    MeshRendererComponent& custom = runtimeInstanceLooks.emplace_back(mesh);
+                    custom.baseColor = inst.color;
+                    lookPtr = &custom;
+                }
+                const glm::mat4& wMat = runtimeInstanceWorlds.emplace_back(world.matrix * inst.world);
+                candidates.push_back({e, lookPtr, &wMat, gpuMeshPtr, material});
+            }
+            continue;
+        }
         candidates.push_back({e, &mesh, &world.matrix, gpuMeshPtr, std::move(material)});
     }
 
@@ -311,7 +334,15 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
                                      ? TextureCache::kFullResolution
                                      : 2.0f * static_cast<float>(extent.height) *
                                            screenCoverage(glm::length(p.extent), glm::length(p.center - camera.position), camera.fovYRadians);
-            obj.textures = glm::uvec4(textures.index(*settings.assets, baseMap, TextureKind::Color, block, wanted),
+            std::uint32_t baseTexIdx = kNoTexture;
+            if (baseMap.starts_with("runtime://")) {
+                if (const auto* pt = scene.proceduralTexture(baseMap); pt != nullptr && pt->rgba != nullptr) {
+                    baseTexIdx = textures.procedural(baseMap, pt->version, pt->width, pt->height, *pt->rgba);
+                }
+            } else {
+                baseTexIdx = textures.index(*settings.assets, baseMap, TextureKind::Color, block, wanted);
+            }
+            obj.textures = glm::uvec4(baseTexIdx,
                                       textures.index(*settings.assets, mrMap, TextureKind::Data, block, wanted),
                                       textures.index(*settings.assets, emissiveMap, TextureKind::Color, block, wanted),
                                       textures.index(*settings.assets, normalMap, TextureKind::Normal, block, wanted));
@@ -331,10 +362,21 @@ void SceneRenderer::gatherObjects(SceneFrame& f) {
             const MaterialAsset* m = candidates[i].material.get();
             const std::string& baseMap = m != nullptr ? m->baseColorTexture : candidates[i].mesh->baseColorTexture;
             constexpr float kShadowTexels = 256.0f;
-            obj.textures.x = ctx_.textures().index(*settings.assets, baseMap, TextureKind::Color, settings.blockOnAssets, kShadowTexels);
+            if (baseMap.starts_with("runtime://")) {
+                if (const auto* pt = scene.proceduralTexture(baseMap); pt != nullptr && pt->rgba != nullptr) {
+                    obj.textures.x = ctx_.textures().procedural(baseMap, pt->version, pt->width, pt->height, *pt->rgba);
+                }
+            } else {
+                obj.textures.x = ctx_.textures().index(*settings.assets, baseMap, TextureKind::Color, settings.blockOnAssets, kShadowTexels);
+            }
         } else if (p.visible) {
             const MeshRendererComponent& mesh = *candidates[i].mesh;
             const MaterialAsset* m = candidates[i].material.get();
+            if (mesh.baseColorTexture.starts_with("runtime://")) {
+                if (const auto* pt = scene.proceduralTexture(mesh.baseColorTexture); pt != nullptr && pt->rgba != nullptr) {
+                    obj.textures.x = ctx_.textures().procedural(mesh.baseColorTexture, pt->version, pt->width, pt->height, *pt->rgba);
+                }
+            }
             const float dirtAmt = std::clamp(m != nullptr ? m->dirtAmount : mesh.dirtAmount, 0.0f, 1.0f);
             const float dirtRough = std::clamp(m != nullptr ? m->dirtRoughness : mesh.dirtRoughness, 0.02f, 1.0f);
             const float dirtTile = std::max(m != nullptr ? m->dirtTiling : mesh.dirtTiling, 0.01f);

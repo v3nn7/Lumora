@@ -22,6 +22,7 @@
 #include "renderer/RenderThread.hpp"
 #include "scene/Scene.hpp"
 
+#include <QBoxLayout>
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QDragEnterEvent>
@@ -40,6 +41,8 @@
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
+#include <QResizeEvent>
+#include <QScrollArea>
 #include <QScroller>
 #include <QSettings>
 #include <QStackedWidget>
@@ -97,23 +100,88 @@ HubWindow::HubWindow(AppContext& app, QWidget* parent) : QWidget(parent), app_(a
     setAttribute(Qt::WA_StyledBackground);
     setStyleSheet(QStringLiteral("#hubRoot { background: #0f1014; }"));
 
-    auto* root = new QHBoxLayout(this);
-    root->setContentsMargins(0, 0, 0, 0);
-    root->setSpacing(0);
-    root->addWidget(buildSidebar());
+    rootLayout_ = new QBoxLayout(QBoxLayout::LeftToRight, this);
+    rootLayout_->setContentsMargins(0, 0, 0, 0);
+    rootLayout_->setSpacing(0);
+    sidebar_ = buildSidebar();
+    rootLayout_->addWidget(sidebar_);
 
     pages_ = new QStackedWidget;
     pages_->addWidget(buildProjectsPage());
     editorsPage_ = new EditorsPage;
     pages_->addWidget(editorsPage_);
+
+    auto wrapScroll = [](QWidget* inner) {
+        auto* scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setStyleSheet(QStringLiteral("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }"));
+        scroll->setWidget(inner);
+        QScroller::grabGesture(scroll->viewport(), QScroller::TouchGesture);
+        return scroll;
+    };
+
     auto* settings = new HubSettingsPage(app_);
     connect(settings, &HubSettingsPage::recentProjectsChanged, this, &HubWindow::refresh);
-    pages_->addWidget(settings);
-    pages_->addWidget(buildAboutPage());
+    pages_->addWidget(wrapScroll(settings));
+    pages_->addWidget(wrapScroll(buildAboutPage()));
     setAcceptDrops(true);
     refresh();
-    root->addWidget(pages_, 1);
+    rootLayout_->addWidget(pages_, 1);
+    mobileNav_ = buildMobileNav();
+    mobileNav_->hide();
+    rootLayout_->addWidget(mobileNav_);
     updateEmptyState();
+    applyResponsiveLayout(true);
+}
+
+void HubWindow::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    applyResponsiveLayout(false);
+}
+
+void HubWindow::applyResponsiveLayout(bool force) {
+    const bool compact = width() > 0 && width() < 760;
+    if (!force && compact == compactMode_) return;
+    compactMode_ = compact;
+
+    if (rootLayout_) {
+        rootLayout_->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    }
+    if (sidebar_) sidebar_->setVisible(!compact);
+    if (mobileNav_) mobileNav_->setVisible(compact);
+
+    if (projectsLayout_) {
+        projectsLayout_->setContentsMargins(compact ? 14 : 30, compact ? 12 : 26, compact ? 14 : 30, compact ? 10 : 18);
+        projectsLayout_->setSpacing(compact ? 12 : 18);
+    }
+    if (hero_) hero_->setMinimumHeight(compact ? 132 : 176);
+    if (heroLayout_) heroLayout_->setContentsMargins(compact ? 16 : 30, compact ? 14 : 24, compact ? 16 : 30, compact ? 14 : 24);
+    if (heroTitle_) {
+        heroTitle_->setStyleSheet(compact ? QStringLiteral("font-size: 15pt; font-weight: 700; color: #ffffff; background: transparent;")
+                                          : QStringLiteral("font-size: 21pt; font-weight: 700; color: #ffffff; background: transparent;"));
+    }
+    if (heroSubtitle_) heroSubtitle_->setVisible(!compact);
+    if (headerLayout_) {
+        headerLayout_->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        headerLayout_->setSpacing(compact ? 8 : 6);
+    }
+    if (searchEdit_) {
+        if (compact) {
+            searchEdit_->setMinimumWidth(120);
+            searchEdit_->setMaximumWidth(QWIDGETSIZE_MAX);
+        } else {
+            searchEdit_->setFixedWidth(260);
+        }
+    }
+    if (browserLayout_) {
+        browserLayout_->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        browserLayout_->setSpacing(compact ? 8 : 14);
+    }
+    if (details_) {
+        details_->setCompact(compact);
+    }
 }
 
 void HubWindow::showEvent(QShowEvent* event) {
@@ -130,6 +198,9 @@ void HubWindow::showEvent(QShowEvent* event) {
 }
 
 void HubWindow::checkForHubUpdate() {
+#if defined(Q_OS_ANDROID)
+    return;
+#endif
     const QString feed = launcher::EditorRegistry::feedUrl();
     // Headless test runs and builds without a feed never ask.
     if (feed.isEmpty() || QGuiApplication::platformName() == QLatin1String("offscreen") ||
@@ -284,6 +355,7 @@ QWidget* HubWindow::buildSidebar() {
     nav_ = group;
     connect(group, &QButtonGroup::idClicked, this, [this](int page) {
         pages_->setCurrentIndex(page);
+        if (mobileNavGroup_ && mobileNavGroup_->button(page)) mobileNavGroup_->button(page)->setChecked(true);
         if (page == 3) updateAbout();
     });
 
@@ -305,27 +377,69 @@ QWidget* HubWindow::buildSidebar() {
     return sidebar;
 }
 
+QWidget* HubWindow::buildMobileNav() {
+    auto* bar = new QWidget;
+    bar->setObjectName(QStringLiteral("hubMobileNav"));
+    bar->setAttribute(Qt::WA_StyledBackground);
+    bar->setMinimumHeight(56);
+    bar->setStyleSheet(QStringLiteral(
+        "#hubMobileNav { background: #14171d; border-top: 1px solid #252932; }"
+        "#hubMobileNav QPushButton { border: none; border-radius: 8px; padding: 6px 4px;"
+        "  background: transparent; color: #9aa1ad; font-size: 9pt; font-weight: 600; min-height: 40px; }"
+        "#hubMobileNav QPushButton:checked { background: #1f2b42; color: #ffffff; }"));
+    auto* row = new QHBoxLayout(bar);
+    row->setContentsMargins(6, 4, 6, 6);
+    row->setSpacing(4);
+
+    auto* group = new QButtonGroup(this);
+    const std::pair<const char*, const char*> navItems[] = {
+        {"Projects", "folder"}, {"Editors", "cube"}, {"Settings", "settings"}, {"About", "info"}};
+    int id = 0;
+    for (const auto& [text, iconName] : navItems) {
+        auto* btn = new QPushButton(theme::icon(QString::fromLatin1(iconName)), tr(text));
+        btn->setCheckable(true);
+        btn->setIconSize(QSize(18, 18));
+        group->addButton(btn, id++);
+        row->addWidget(btn, 1);
+    }
+    group->button(0)->setChecked(true);
+    mobileNavGroup_ = group;
+    connect(group, &QButtonGroup::idClicked, this, [this](int page) {
+        pages_->setCurrentIndex(page);
+        if (nav_ && nav_->button(page)) nav_->button(page)->setChecked(true);
+        if (page == 3) updateAbout();
+    });
+    return bar;
+}
+
 QWidget* HubWindow::buildProjectsPage() {
     auto* page = new QWidget;
-    auto* layout = new QVBoxLayout(page);
+    projectsLayout_ = new QVBoxLayout(page);
+    auto* layout = projectsLayout_;
     layout->setContentsMargins(30, 26, 30, 18);
     layout->setSpacing(18);
 
     // Hero
     hero_ = new HeroBanner;
-    auto* heroLayout = new QVBoxLayout(hero_);
+    heroLayout_ = new QVBoxLayout(hero_);
+    auto* heroLayout = heroLayout_;
     heroLayout->setContentsMargins(30, 24, 30, 24);
     heroLayout->setSpacing(6);
     heroTitle_ = label(tr("Welcome to Lumora"), "font-size: 21pt; font-weight: 700; color: #ffffff; background: transparent;");
+    heroTitle_->setWordWrap(true);
     heroLayout->addWidget(heroTitle_);
-    heroLayout->addWidget(label(tr("Build photoreal worlds on a Vulkan 1.4 renderer.\nCreate a project or pick up where you left off."),
-                                "font-size: 10.5pt; color: #c4cad4; background: transparent;"));
+    heroSubtitle_ = label(tr("Build photoreal worlds on a Vulkan 1.4 renderer.\nCreate a project or pick up where you left off."),
+                          "font-size: 10.5pt; color: #c4cad4; background: transparent;");
+    heroSubtitle_->setWordWrap(true);
+    heroLayout->addWidget(heroSubtitle_);
     heroLayout->addStretch();
     auto* heroButtons = new QHBoxLayout;
     heroButtons->setSpacing(10);
     auto* heroCreate = new QPushButton(theme::icon(QStringLiteral("plus")), tr("New Project"));
     heroCreate->setProperty("accent", true);
+    heroCreate->setMinimumHeight(34);
     auto* heroOpen = new QPushButton(theme::icon(QStringLiteral("open")), tr("Open Project…"));
+    heroOpen->setMinimumHeight(34);
     heroOpen->setStyleSheet(QStringLiteral("QPushButton { background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.18); color: #ffffff; }"
                                            "QPushButton:hover { background: rgba(255,255,255,0.18); }"));
     heroButtons->addWidget(heroCreate);
@@ -335,7 +449,8 @@ QWidget* HubWindow::buildProjectsPage() {
     layout->addWidget(hero_);
 
     // Section header
-    auto* header = new QHBoxLayout;
+    headerLayout_ = new QBoxLayout(QBoxLayout::LeftToRight);
+    auto* header = headerLayout_;
     auto* titleBox = new QVBoxLayout;
     titleBox->setSpacing(0);
     titleBox->addWidget(label(tr("Recent projects"), "font-size: 13pt; font-weight: 650; color: #eef0f3;"));
@@ -344,7 +459,10 @@ QWidget* HubWindow::buildProjectsPage() {
     titleBox->addWidget(countLabel_);
     header->addLayout(titleBox);
     header->addStretch();
-    auto* search = new QLineEdit;
+    auto* controls = new QHBoxLayout;
+    controls->setSpacing(8);
+    searchEdit_ = new QLineEdit;
+    auto* search = searchEdit_;
     search->setPlaceholderText(tr("Search projects"));
     search->addAction(theme::icon(QStringLiteral("search")), QLineEdit::LeadingPosition);
     search->setClearButtonEnabled(true);
@@ -353,8 +471,9 @@ QWidget* HubWindow::buildProjectsPage() {
     auto* sort = new QComboBox;
     sort->addItems({tr("Last opened"), tr("Name")});
     sort->setMinimumHeight(32);
-    header->addWidget(search);
-    header->addWidget(sort);
+    controls->addWidget(search, 1);
+    controls->addWidget(sort);
+    header->addLayout(controls);
     layout->addLayout(header);
 
     model_ = new ProjectListModel(app_.recentProjects(), this);
@@ -397,11 +516,11 @@ QWidget* HubWindow::buildProjectsPage() {
     details_ = new ProjectDetailsPanel;
     details_->hide();
     auto* browser = new QWidget;
-    auto* browserLayout = new QHBoxLayout(browser);
-    browserLayout->setContentsMargins(0, 0, 0, 0);
-    browserLayout->setSpacing(14);
-    browserLayout->addWidget(list_, 1);
-    browserLayout->addWidget(details_, 0, Qt::AlignTop);
+    browserLayout_ = new QBoxLayout(QBoxLayout::LeftToRight, browser);
+    browserLayout_->setContentsMargins(0, 0, 0, 0);
+    browserLayout_->setSpacing(14);
+    browserLayout_->addWidget(list_, 1);
+    browserLayout_->addWidget(details_);
 
     projectStack_ = new QStackedWidget;
     projectStack_->addWidget(browser);
@@ -466,6 +585,7 @@ void HubWindow::showEditorsPage(const QString& message) {
     show();
     raise();
     if (nav_ != nullptr) nav_->button(1)->setChecked(true);
+    if (mobileNavGroup_ != nullptr) mobileNavGroup_->button(1)->setChecked(true);
     pages_->setCurrentIndex(1);
     if (!message.isEmpty()) editorsPage_->showMessage(message, true);
 }

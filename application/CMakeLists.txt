@@ -161,8 +161,15 @@ foreach(app IN LISTS LUMORA_APP_TARGETS)
     if(WIN32)
         target_sources(${app} PRIVATE ${CMAKE_SOURCE_DIR}/packaging/windows/lumora.rc)
     elseif(ANDROID)
+        set(_android_pkg_dir "${CMAKE_BINARY_DIR}/android-pkg")
+        add_custom_target(lumora_android_assets ALL
+            DEPENDS lumora_shaders
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_android_pkg_dir}/assets/shaders"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/packaging/android" "${_android_pkg_dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${LUMORA_SHADER_OUTPUT_DIR}" "${_android_pkg_dir}/assets/shaders")
+        add_dependencies(${app} lumora_android_assets)
         set_target_properties(${app} PROPERTIES
-            QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_SOURCE_DIR}/packaging/android"
+            QT_ANDROID_PACKAGE_SOURCE_DIR "${_android_pkg_dir}"
             QT_ANDROID_MIN_SDK_VERSION 28
             QT_ANDROID_TARGET_SDK_VERSION 34
             QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"

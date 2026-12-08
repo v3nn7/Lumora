@@ -20,7 +20,10 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
 #include <QMessageBox>
+#include <QStandardPaths>
 #include <QTimer>
 
 #include <cstdio>
@@ -44,6 +47,27 @@ int runGui(int argc, char** argv, lumora::app::AppOptions options, lumora::app::
     QApplication qtApp(argc, argv);
     QApplication::setApplicationName(QStringLiteral("Lumora"));
     QApplication::setOrganizationName(QStringLiteral("Lumora"));
+#if defined(__ANDROID__)
+    {
+        const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        const QString shadersDir = cache + QStringLiteral("/shaders");
+        QDir().mkpath(shadersDir);
+        const QDir assetsShaders(QStringLiteral("assets:/shaders"));
+        for (const QString& name : assetsShaders.entryList(QStringList{QStringLiteral("*.spv")}, QDir::Files)) {
+            const QString dst = shadersDir + QLatin1Char('/') + name;
+            if (!QFile::exists(dst)) {
+                QFile::copy(assetsShaders.filePath(name), dst);
+            }
+        }
+        lumora::paths::setAndroidAppDirs(
+            toPath(appData + QStringLiteral("/config")),
+            toPath(cache),
+            toPath(appData + QStringLiteral("/logs")),
+            toPath(appData + QStringLiteral("/Projects")),
+            toPath(shadersDir));
+    }
+#endif
     Preferences::load().applyTo(options);  // needs the application/organisation names set
     QApplication::setApplicationVersion(QString::fromLatin1(lumora::version::kString));
     QApplication::setWindowIcon(theme::icon(QStringLiteral("logo")));

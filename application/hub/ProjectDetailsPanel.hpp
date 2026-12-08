@@ -17,6 +17,7 @@ class LUMORA_HUB_API ProjectDetailsPanel final : public QWidget {
 public:
     explicit ProjectDetailsPanel(QWidget* parent = nullptr);
     void showProject(const QModelIndex& index);
+    void setCompact(bool compact);
 
 signals:
     void openRequested(const QString& descriptor);

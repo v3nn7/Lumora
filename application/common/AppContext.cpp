@@ -22,8 +22,8 @@ namespace {
 std::vector<std::string> surfaceExtensions() {
     const auto available = rhi::Instance::availableExtensions();
     std::vector<std::string> result;
-    for (const char* name : {"VK_KHR_surface", "VK_KHR_wayland_surface", "VK_KHR_xcb_surface", "VK_KHR_xlib_surface",
-                             "VK_KHR_win32_surface"}) {
+    for (const char* name : {"VK_KHR_surface", "VK_KHR_android_surface", "VK_KHR_wayland_surface",
+                             "VK_KHR_xcb_surface", "VK_KHR_xlib_surface", "VK_KHR_win32_surface"}) {
         if (std::ranges::find(available, name) != available.end()) result.emplace_back(name);
     }
     return result;

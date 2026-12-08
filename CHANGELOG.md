@@ -3,6 +3,27 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.4.0 — Pluto Scripting VM, Android Startup Fix & Phone-Adaptive Hub UI
+
+Feature and platform release migrating gameplay scripting from LuaLum to the vendored **Pluto**
+VM (Lua 5.4 fork with optional types, classes, `switch`, `enum`, compound assignment, and
+built-in `Pluto` gameplay framework), plus mobile Hub and Android stability fixes:
+
+- **Pluto Gameplay Scripting (`.pluto` / `.lua` + `.pobj`)**:
+  - Replaced LuaLum with vendored **Pluto** (`third_party/pluto`), `PlutoHost` / `PlutoInstance`
+    runtime, `PlutoPrelude.pluto` (`Behaviour`, `Pluto.Signal`, `Pluto.Tween`, `Pluto.Timer`,
+    `Pluto.StateMachine`, `Pluto.Pool`, `Pluto.BehaviorTree`, `Pluto.Quest`), and `PlutoObject`
+    (`.pobj`) data assets.
+  - Updated the Code Editor, `PlutoAnalyzer` diagnostics, `ScriptApiCatalog` autocomplete,
+    `GameExporter` (`Game.lpak`), `CollabServer`, and MCP tools (`analyze_pluto`,
+    `run_pluto_console`) for Pluto syntax and keywords (`class`, `switch`, `case`, `enum`,
+    `extends`, `new`, `continue`, `export`, etc.).
+  - Fixed Linux linking for `lumora_pluto_soup` (`resolv`) and plain-table behaviour inheritance
+    with Pluto's default table metatable.
+- **Android & Mobile Hub**:
+  - Fixed Android ARM64 startup crash and adapted the Lumora Hub UI for phone viewports without
+    clipping.
+
 ## 0.3.0 — Android ARM64 APK, Strict 2D/3D Workspace Isolation, Overhauled Colliders, LZ4 Game.lpak, AgX Tonemapping & Editor Productivity Suite
 
 Major feature release introducing unified Android ARM64 builds, strict 2D vs 3D editor workspace

@@ -83,7 +83,8 @@ HubSettingsPage::HubSettingsPage(AppContext& app, QWidget* parent)
     }
     gpu_ = new QComboBox;
     gpu_->setObjectName(QStringLiteral("gpu"));
-    gpu_->setMinimumWidth(360);
+    gpu_->setMinimumWidth(140);
+    gpu_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     activeGpu_ = new QLabel;
     activeGpu_->setProperty("muted", true);
     validation_ = new QComboBox;

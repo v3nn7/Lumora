@@ -17,4 +17,9 @@ namespace lumora::paths {
 /// User's home/documents directory used as default project location.
 [[nodiscard]] std::filesystem::path defaultProjectsDir();
 
+/// Overrides platform directories on Android using Qt's writable app sandbox paths.
+void setAndroidAppDirs(std::filesystem::path configDir, std::filesystem::path cacheDir,
+                       std::filesystem::path logDir, std::filesystem::path projectsDir,
+                       std::filesystem::path shaderDir);
+
 } // namespace lumora::paths

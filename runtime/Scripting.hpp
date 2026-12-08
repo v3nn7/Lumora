@@ -121,6 +121,7 @@ public:
         std::filesystem::path projectRoot;
         std::unordered_map<std::string, std::shared_ptr<const nlohmann::json>> prefabs;  // loaded once
         std::vector<entt::entity> pendingDestroy;
+        std::vector<entt::entity> oneShotAudio;
         std::string pendingScene;  // loadScene() request, handled by the Simulation
         GameUi ui;
         UiScreens screens;  // UI documents (.lui) opened by behaviours

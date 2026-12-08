@@ -120,7 +120,9 @@ void SceneRenderer::addShadowPasses(SceneFrame& f) {
     RGImage vsmPool{};
     RGImage vsmPageTable{};
     if (virtualShadows) {
+        bool vsmPoolFresh = false;
         if (!vsmPool_) {
+            vsmPoolFresh = true;
             nvrhi::TextureDesc desc;
             desc.width = desc.height = VirtualShadowMap::poolSize();
             desc.format = ctx_.depthFormat();
@@ -154,6 +156,12 @@ void SceneRenderer::addShadowPasses(SceneFrame& f) {
             [texture = vsmPageTable_, table = std::move(table)](PassContext& ctx) {
                 ctx.cmd->writeTexture(texture, 0, 0, table.data(), VirtualShadowMap::kPagesPerLevel * 4 * sizeof(float));
             });
+        if (vsmPoolFresh) {
+            graph.addRasterPass(
+                "VirtualShadowPoolInit",
+                [&](PassBuilder& b) { b.writeDepth(vsmPool, LoadOp::Clear, 1.0f); },
+                [](PassContext&) {});
+        }
         if (!vsmFrame.render.empty()) {
             // Casters per page, by their light-space rectangle.
             struct LightRect {

@@ -18,6 +18,11 @@ void fitColliderToMesh(ColliderComponent& collider, const MeshRendererComponent&
             collider.shape = ColliderShape::Sphere;
             collider.radius = 0.5f;
             break;
+        case MeshPrimitive::Capsule:
+            collider.shape = ColliderShape::Capsule;
+            collider.radius = 0.5f;
+            collider.height = 1.0f;
+            break;
         case MeshPrimitive::Plane:
             collider.shape = ColliderShape::Box;
             collider.size = {1.0f, 0.02f, 1.0f};

@@ -506,7 +506,7 @@ function print(...)
 end
 
 ---------------------------------------------------------------------------------------------
--- Pluto: Official Lumora Luau Gameplay Framework (Signal, Tween, Timer, StateMachine, Pool, Math)
+-- Pluto: Official Lumora Pluto Gameplay Framework (Signal, Tween, Timer, StateMachine, Pool, Math)
 ---------------------------------------------------------------------------------------------
 Pluto = {
     version = "0.2.5-beta.1",
@@ -828,7 +828,7 @@ function Pluto.Store:watch(key, fn)
     return self._watchers[key]:connect(fn)
 end
 
--- Pluto.BehaviorTree (Luau-native AI Behavior Tree builder)
+-- Pluto.BehaviorTree (Pluto-native AI Behavior Tree builder)
 Pluto.BehaviorTree = {}
 function Pluto.BehaviorTree.action(fn)
     return function(bb, dt) return fn(bb, dt) end
@@ -862,7 +862,7 @@ function Pluto.BehaviorTree.inverter(child)
     end
 end
 
--- Pluto.Quest (Luau-native quest & objective tracker with onCompleted signal)
+-- Pluto.Quest (Pluto-native quest & objective tracker with onCompleted signal)
 Pluto.Quest = {}
 Pluto.Quest.__index = Pluto.Quest
 function Pluto.Quest.new()

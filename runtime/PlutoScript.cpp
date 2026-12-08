@@ -2069,11 +2069,6 @@ std::string preprocessPlutoSource(std::string_view source) {
 
         bool rewrote = false;
         if (opPos != std::string_view::npos) {
-            auto trimSv = [](std::string_view sv) {
-                while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
-                while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
-                return sv;
-            };
             const std::string_view rawLhs = line.substr(0, opPos);
             const std::string_view lhs = trimSv(rawLhs);
             const std::string_view op = line.substr(opPos, opLen - 1);

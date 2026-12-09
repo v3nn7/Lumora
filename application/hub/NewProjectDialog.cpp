@@ -21,6 +21,10 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScroller>
+#include <QScreen>
+#include <QGuiApplication>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -32,10 +36,33 @@ constexpr QSize kPreviewSize{224, 126};
 
 NewProjectDialog::NewProjectDialog(AppContext& app, QWidget* parent) : QDialog(parent), app_(app) {
     setWindowTitle(tr("New Project"));
-    resize(820, 560);
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 22, 24, 18);
-    layout->setSpacing(14);
+    const QSize avail = screen() ? screen()->availableGeometry().size()
+                                 : (QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->availableGeometry().size()
+                                                                     : QSize(1280, 720));
+    const bool compact = avail.width() < 760;
+    if (compact) {
+        setMinimumSize(300, 380);
+        resize(std::max(300, avail.width() - 16), std::max(380, avail.height() - 32));
+    } else {
+        resize(820, 560);
+    }
+
+    auto* outer = new QVBoxLayout(this);
+    outer->setContentsMargins(compact ? 14 : 24, compact ? 14 : 22, compact ? 14 : 24, compact ? 12 : 18);
+    outer->setSpacing(12);
+
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet(QStringLiteral("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }"));
+    QScroller::grabGesture(scroll->viewport(), QScroller::TouchGesture);
+    auto* body = new QWidget;
+    auto* layout = new QVBoxLayout(body);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(compact ? 10 : 14);
+    scroll->setWidget(body);
+    outer->addWidget(scroll, 1);
 
     auto* title = new QLabel(tr("Create a new project"));
     title->setProperty("heading", true);
@@ -69,6 +96,7 @@ NewProjectDialog::NewProjectDialog(AppContext& app, QWidget* parent) : QDialog(p
     templates_->setWrapping(false);
     templates_->setFixedHeight(kPreviewSize.height() + 64);
     templates_->setSpacing(4);
+    QScroller::grabGesture(templates_->viewport(), QScroller::TouchGesture);
     templates_->setStyleSheet(QStringLiteral("QListWidget { background: transparent; } "
                                              "QListWidget::item { border-radius: 8px; padding: 6px; color: #d7dae0; } "
                                              "QListWidget::item:selected { background: #233a63; border: 1px solid #4f8cff; }"));
@@ -99,9 +127,11 @@ NewProjectDialog::NewProjectDialog(AppContext& app, QWidget* parent) : QDialog(p
 
     preview_ = new QLabel;
     preview_->setProperty("muted", true);
+    preview_->setWordWrap(true);
     preview_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(preview_);
     error_ = new QLabel;
+    error_->setWordWrap(true);
     error_->setStyleSheet(QStringLiteral("color: #ec6a5e;"));
     layout->addWidget(error_);
     layout->addStretch();
@@ -114,7 +144,7 @@ NewProjectDialog::NewProjectDialog(AppContext& app, QWidget* parent) : QDialog(p
     createButton_->setDefault(true);
     buttons->addWidget(cancel);
     buttons->addWidget(createButton_);
-    layout->addLayout(buttons);
+    outer->addLayout(buttons);
 
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(createButton_, &QPushButton::clicked, this, &NewProjectDialog::create);

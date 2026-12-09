@@ -90,6 +90,7 @@ private:
     QBoxLayout* browserLayout_ = nullptr;
     QLineEdit* searchEdit_ = nullptr;
     QLabel* heroSubtitle_ = nullptr;
+    QWidget* heroJoin_ = nullptr;
     bool compactMode_ = false;
 };
 

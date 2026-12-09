@@ -163,6 +163,7 @@ void HubWindow::applyResponsiveLayout(bool force) {
                                           : QStringLiteral("font-size: 21pt; font-weight: 700; color: #ffffff; background: transparent;"));
     }
     if (heroSubtitle_) heroSubtitle_->setVisible(!compact);
+    if (heroJoin_) heroJoin_->setVisible(compact);
     if (headerLayout_) {
         headerLayout_->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
         headerLayout_->setSpacing(compact ? 8 : 6);
@@ -447,8 +448,15 @@ QWidget* HubWindow::buildProjectsPage() {
     heroOpen->setMinimumHeight(34);
     heroOpen->setStyleSheet(QStringLiteral("QPushButton { background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.18); color: #ffffff; }"
                                            "QPushButton:hover { background: rgba(255,255,255,0.18); }"));
+    auto* heroJoinBtn = new QPushButton(theme::icon(QStringLiteral("users")), tr("Join"));
+    heroJoinBtn->setMinimumHeight(34);
+    heroJoinBtn->setStyleSheet(QStringLiteral("QPushButton { background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.18); color: #ffffff; }"
+                                              "QPushButton:hover { background: rgba(255,255,255,0.18); }"));
+    connect(heroJoinBtn, &QPushButton::clicked, this, &HubWindow::joinSessionRequested);
+    heroJoin_ = heroJoinBtn;
     heroButtons->addWidget(heroCreate);
     heroButtons->addWidget(heroOpen);
+    heroButtons->addWidget(heroJoinBtn);
     heroButtons->addStretch();
     heroLayout->addLayout(heroButtons);
     layout->addWidget(hero_);
@@ -577,6 +585,7 @@ QWidget* HubWindow::buildAboutPage() {
     layout->addSpacing(8);
     layout->addWidget(gpuTitle);
     aboutGpus_ = new QLabel(tr("Querying…"));
+    aboutGpus_->setWordWrap(true);
     aboutGpus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     aboutGpus_->setStyleSheet(QStringLiteral("font-family: monospace; background: #15171c; border: 1px solid #262a33;"
                                              "border-radius: 10px; padding: 14px; color: #c9ced6;"));

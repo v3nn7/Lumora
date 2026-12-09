@@ -2867,6 +2867,7 @@ TEST_F(RendererTest, ContactShadowsDarkenWhereObjectsMeetTheGround) {
     const CameraView view = cam.view(4.0f / 3.0f);
     RenderSettings s;
     s.bloom = false;
+    s.antiAliasing = false;      // FXAA edge blending can shift a boundary pixel by >8 when shadows change contrast
     s.virtualShadows = false;    // coarse cascades: what contact shadows are for
     s.shadowResolution = 256;
     s.contactShadows = false;

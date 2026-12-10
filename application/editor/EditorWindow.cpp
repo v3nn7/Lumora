@@ -1042,6 +1042,7 @@ void EditorWindow::buildDocks() {
     codeDock_ = makeDock(this, overlay, tr("Code"), QStringLiteral("dock.code"), QStringLiteral("code"), code_);
     connect(code_, &CodeEditorPanel::placementToggled, this, [this] { setCodeInMainArea(!codeInMainArea()); });
     connect(code_, &CodeEditorPanel::fileSaved, this, [this](const QString& file) {
+        if (inspector_) inspector_->refreshScript(file);
         if (simulation_ && simulation_->reloadScript(app::toPath(file))) {
             statusBar()->showMessage(tr("Hot-reloaded %1 in Play mode").arg(QFileInfo(file).fileName()), 3000);
         }
@@ -2182,6 +2183,14 @@ int EditorWindow::reloadChangedIn(const QString& dir) {
                 log::info("Editor", "reloaded {}", project_.relativePath(file));
                 ++reloaded;
             }
+        } else if (suffix == QLatin1String("pluto") || suffix == QLatin1String("lua") ||
+                   suffix == QLatin1String("lgraph")) {
+            if (code_) code_->reloadFileIfClean(path);
+            if (inspector_) inspector_->refreshScript(path);
+            if (simulation_ && simulation_->reloadScript(file)) {
+                statusBar()->showMessage(tr("Hot-reloaded %1 in Play mode").arg(f.fileName()), 3000);
+            }
+            ++reloaded;
         }
         thumbnails_->invalidate(path);
     }

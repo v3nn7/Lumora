@@ -161,6 +161,8 @@ public:
                              CodeEdit::StringListProvider layersProvider = {});
     /// Opens a file (or switches to it if it is open already).
     CodeEdit* openFile(const QString& path, int line = 0);
+    /// Reloads an already-open tab from disk if it has no unsaved local edits.
+    bool reloadFileIfClean(const QString& path);
     /// Runs Pluto syntax + type + lint analysis on `edit` (or the current tab); true if no errors.
     bool checkSyntax(CodeEdit* edit = nullptr);
     /// Toggles the `--!strict` header on the active Pluto script.

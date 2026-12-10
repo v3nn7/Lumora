@@ -1599,6 +1599,24 @@ void CodeEditorPanel::applyRemoteCodeEdit(const QString& relativePath, const QSt
     }
 }
 
+bool CodeEditorPanel::reloadFileIfClean(const QString& path) {
+    const QString absolute = QFileInfo(path).absoluteFilePath();
+    const std::string targetKey = pluto_debug::keyOf(app::toPath(absolute));
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto* edit = qobject_cast<CodeEdit*>(tabs_->widget(i));
+        if (edit == nullptr || pluto_debug::keyOf(app::toPath(edit->path())) != targetKey) continue;
+        if (edit->document()->isModified()) return false;
+        QFile file(absolute);
+        if (!file.open(QIODevice::ReadOnly)) return false;
+        const QString content = QString::fromUtf8(file.readAll());
+        if (content == edit->toPlainText()) return false;
+        edit->applyRemoteContent(content, true);
+        if (edit == current() && isPlutoScript(edit->path())) liveCheckTimer_->start();
+        return true;
+    }
+    return false;
+}
+
 CodeEdit* CodeEditorPanel::current() const { return qobject_cast<CodeEdit*>(tabs_->currentWidget()); }
 
 int CodeEditorPanel::openFileCount() const { return tabs_->count(); }

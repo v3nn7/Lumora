@@ -108,7 +108,8 @@ void SceneRenderer::addDepthPasses(SceneFrame& f) {
         cullConfig.frustumCulling = settings.frustumCulling;
         cullConfig.occlusionCulling = true;
         cullConfig.nearPlane = f.camera.nearPlane;
-        cullConfig.depthBias = 0.0f;
+        // Guard flat/coplanar AABBs and TAA subpixel jitter against self-occlusion in reversed-Z Hi-Z.
+        cullConfig.depthBias = 1e-4f;
 
         const auto instanceCount = static_cast<std::uint32_t>(instances.size());
         const glm::mat4 prevVp = gpuCullingPreviousViewProjection_;

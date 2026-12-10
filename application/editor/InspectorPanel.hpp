@@ -52,6 +52,8 @@ public:
     void setRemoteCollaborators(const QStringList& names);
     /// Number of full widget rebuilds performed (for tests verifying collab stability).
     [[nodiscard]] int rebuildCount() const noexcept { return rebuildCount_; }
+    /// Rebuilds the Inspector if the currently inspected entity/asset references `absolutePath`.
+    void refreshScript(const QString& absolutePath);
 
 signals:
     /// "Edit Material Graph" on an object using a material graph.
@@ -70,6 +72,7 @@ private:
         std::size_t selectionCount = 0;
         std::vector<std::string> componentIds;
         std::string meshMaterial;
+        std::string scriptBehaviour;
         bool operator==(const LayoutSignature&) const = default;
     };
 

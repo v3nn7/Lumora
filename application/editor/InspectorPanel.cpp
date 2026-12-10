@@ -222,7 +222,33 @@ InspectorPanel::LayoutSignature InspectorPanel::computeSignature() const {
     if (const auto* mesh = scene->registry().try_get<MeshRendererComponent>(e)) {
         sig.meshMaterial = mesh->material;
     }
+    if (const auto* script = scene->registry().try_get<ScriptComponent>(e)) {
+        sig.scriptBehaviour = script->behaviour;
+    }
     return sig;
+}
+
+void InspectorPanel::refreshScript(const QString& absolutePath) {
+    if (absolutePath.isEmpty()) return;
+    const QString target = QFileInfo(absolutePath).absoluteFilePath();
+    bool matches = false;
+    if (!assetPath_.isEmpty()) {
+        matches = assetPath_.endsWith(QLatin1String(".pobj"), Qt::CaseInsensitive);
+    } else if (Scene* scene = ctx_.scene(); scene != nullptr && !projectRoot_.isEmpty()) {
+        const entt::entity e = ctx_.selectedEntity();
+        if (e != entt::null) {
+            if (const auto* sc = scene->registry().try_get<ScriptComponent>(e); sc != nullptr && !sc->behaviour.empty()) {
+                const QString attached = QFileInfo(QDir(projectRoot_).filePath(QString::fromStdString(sc->behaviour))).absoluteFilePath();
+                matches = QString::compare(attached, target, Qt::CaseInsensitive) == 0;
+            }
+        }
+    }
+    if (!matches) return;
+    if (QApplication::activeModalWidget() != nullptr) {
+        pendingRebuild_ = true;
+        return;
+    }
+    rebuild();
 }
 
 void InspectorPanel::syncStructure() {

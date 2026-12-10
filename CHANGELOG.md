@@ -3,6 +3,19 @@
 Releases reach the Hub through the signed release feed, on the stable, beta and alpha channels.
 The README's [What works today](README.md#what-works-today) lists everything in detail.
 
+## 0.4.3 — Script Hot-Reload & Inspector Refresh
+
+Patch release ensuring updated scripts refresh everywhere in the editor and Play mode:
+
+- **Inspector & Script Refresh (`InspectorPanel`, `EditorWindow`)**:
+  - Tracked `ScriptComponent.behaviour` in `InspectorPanel::LayoutSignature` and added
+    `InspectorPanel::refreshScript` so `@export` / `@param` controls rebuild automatically when
+    an attached script is saved or modified on disk.
+- **Code Editor & Disk Watcher (`CodeEditorPanel`, `EditorWindow`)**:
+  - Added `CodeEditorPanel::reloadFileIfClean` so open tabs without unsaved edits reload from disk
+    when updated externally, and wired `.pluto` / `.lua` / `.lgraph` changes in `reloadChangedIn`
+    to refresh the open tab, Inspector, and active Play mode simulation.
+
 ## 0.4.2 — Contact Shadow & Virtual Shadow Map Fixes
 
 Patch release fixing shadow striping and near-camera Virtual Shadow Map rendering:
